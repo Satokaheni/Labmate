@@ -43,6 +43,17 @@ impl Capture {
         }
     }
 
+    /// Everything kept (head then tail), uncapped; a newline joins them when bytes were dropped.
+    fn full(&self) -> String {
+        let tail: Vec<u8> = self.tail.iter().copied().collect();
+        let mut text = String::from_utf8_lossy(&self.head).into_owned();
+        if self.dropped > 0 {
+            text.push('\n');
+        }
+        text.push_str(&String::from_utf8_lossy(&tail));
+        text
+    }
+
     /// Head and tail text, within `max_chars`, with a marker naming the omitted bytes.
     fn render(&self, max_chars: usize) -> String {
         let tail: Vec<u8> = self.tail.iter().copied().collect();
@@ -136,6 +147,10 @@ pub(crate) struct Captured {
     pub cancelled: bool,
     pub stdout: String,
     pub stderr: String,
+    /// All of stdout that was kept (head and rolling tail, uncapped), for parsers.
+    pub full_stdout: String,
+    /// True when stdout was longer than the capture buffers and bytes in the middle are lost.
+    pub stdout_truncated: bool,
     /// Set when the process could not be started or waited on.
     pub error: Option<String>,
 }
@@ -157,6 +172,8 @@ pub(crate) async fn run_captured(mut cmd: Command, ctx: &ToolCtx, timeout: Durat
                 cancelled: false,
                 stdout: String::new(),
                 stderr: String::new(),
+                full_stdout: String::new(),
+                stdout_truncated: false,
                 error: Some(format!("failed to start command: {e}")),
             };
         }
@@ -201,12 +218,20 @@ pub(crate) async fn run_captured(mut cmd: Command, ctx: &ToolCtx, timeout: Durat
     }
 
     let half = ctx.result_chars / 2;
+    // Take each lock once, outside the struct literal: its temporaries would live to the end of
+    // the statement and a second lock of the same mutex would deadlock.
+    let (stdout, full_stdout, stdout_truncated) = {
+        let g = out.lock().unwrap();
+        (g.render(half), g.full(), g.dropped > 0)
+    };
     let mut captured = Captured {
         exit_code: None,
         timed_out: false,
         cancelled: false,
-        stdout: out.lock().unwrap().render(half),
+        stdout,
         stderr: err.lock().unwrap().render(half),
+        full_stdout,
+        stdout_truncated,
         error: None,
     };
     match end {

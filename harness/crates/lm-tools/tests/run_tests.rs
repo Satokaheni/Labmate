@@ -178,3 +178,54 @@ async fn bad_arguments_are_errors() {
     assert!(run(json!({"runner": "jest"}), &c).await.is_error);
     assert!(run(json!({"timeout_s": "soon"}), &c).await.is_error);
 }
+
+#[tokio::test]
+async fn pytest_collection_error_is_an_error_not_a_pass() {
+    let ws = fixture("pytest_import_error");
+    let r = run(json!({}), &ctx(ws.path())).await;
+    assert_eq!(r.meta["passed"], false, "{}", r.content);
+    assert!(r.meta["errors"].as_u64().unwrap() >= 1, "{}", r.content);
+    assert!(r.content.starts_with("FAILED:"), "{}", r.content);
+}
+
+#[tokio::test]
+async fn all_skipped_pytest_run_is_not_a_pass() {
+    let ws = fixture("pytest_skipped");
+    let r = run(json!({}), &ctx(ws.path())).await;
+    assert_eq!(r.meta["passed"], false, "{}", r.content);
+    assert!(r.content.starts_with("NO TESTS:"), "{}", r.content);
+}
+
+#[tokio::test]
+async fn all_ignored_cargo_run_is_not_a_pass() {
+    if !have("cargo") {
+        eprintln!("skipping: cargo is not installed");
+        return;
+    }
+    let ws = fixture("cargo_ignored");
+    let r = run(json!({}), &ctx(ws.path())).await;
+    assert_eq!(r.meta["passed"], false, "{}", r.content);
+    assert!(r.content.starts_with("NO TESTS:"), "{}", r.content);
+}
+
+#[tokio::test]
+async fn cargo_counts_survive_output_longer_than_the_display_cap() {
+    if !have("cargo") {
+        eprintln!("skipping: cargo is not installed");
+        return;
+    }
+    let ws = fixture("cargo_many");
+    let r = run(json!({}), &ctx(ws.path())).await;
+    assert_eq!(r.meta["total"], 201, "{}", r.content);
+    assert_eq!(r.meta["failed"], 1, "{}", r.content);
+    assert!(
+        r.content.starts_with("FAILED: 1 of 201 tests (cargo)"),
+        "{}",
+        r.content
+    );
+    assert!(
+        r.content.contains("a_first_the_one_that_fails") && r.content.contains("tests/a_first.rs:"),
+        "{}",
+        r.content
+    );
+}

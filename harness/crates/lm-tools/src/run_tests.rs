@@ -39,6 +39,8 @@ impl Runner {
 #[derive(Default)]
 struct Results {
     total: u64,
+    /// Skipped (pytest) or ignored (cargo) tests: counted in `total`, but they did not run.
+    skipped: u64,
     failed: u64,
     errors: u64,
     compile_errors: u64,
@@ -167,7 +169,8 @@ fn finish(
 ) -> ToolOutput {
     let name = runner.name();
     let bad = results.failed + results.errors + results.compile_errors;
-    let passed = c.exit_code == Some(0) && results.total > 0 && bad == 0;
+    let ran = results.total.saturating_sub(results.skipped);
+    let passed = c.exit_code == Some(0) && ran > 0 && bad == 0;
     let m = meta(runner, passed, &results, &c);
 
     if c.cancelled {
@@ -185,14 +188,20 @@ fn finish(
             results.failed + results.errors,
             results.total
         )
-    } else if results.total == 0 && matches!(c.exit_code, Some(0) | Some(5)) {
+    } else if ran == 0 && matches!(c.exit_code, Some(0) | Some(5)) {
         format!("NO TESTS: {name} found no tests in {path}")
     } else if c.exit_code != Some(0) {
         // The runner failed without a test failing: usage error, bad manifest, crash.
         let code = c
             .exit_code
             .map_or_else(|| "a signal".to_string(), |c| format!("exit code {c}"));
-        let tail = tail_lines(&format!("{}\n{}", c.stderr, c.stdout), 20);
+        // cargo's stdout is JSON build records; its stderr holds the real diagnosis. For
+        // pytest, stderr goes last so it is what survives the line limit.
+        let text = match runner {
+            Runner::Cargo => c.stderr.clone(),
+            Runner::Pytest => format!("{}\n{}", c.stdout, c.stderr),
+        };
+        let tail = tail_lines(&text, 20);
         return ToolOutput::err(cap(
             &format!("{name} stopped with {code} without a test result\n{tail}"),
             ctx.result_chars,
@@ -205,6 +214,9 @@ fn finish(
     for line in results.failures.iter().take(MAX_FAILURES) {
         content.push_str("\n- ");
         content.push_str(line);
+    }
+    if c.stdout_truncated {
+        content.push_str("\n(output was too long to keep whole; counts may be incomplete)");
     }
     ToolOutput::ok(cap(&content, ctx.result_chars)).with_meta(m)
 }
@@ -299,6 +311,7 @@ fn parse_junit(xml: &str) -> Results {
         match event {
             Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"testsuite" => {
                 out.total += attr_u64(&e, "tests");
+                out.skipped += attr_u64(&e, "skipped");
                 out.failed += attr_u64(&e, "failures");
                 out.errors += attr_u64(&e, "errors");
             }
@@ -395,7 +408,7 @@ async fn run_cargo(
             format!("cargo could not be run: {e}")
         });
     }
-    let results = parse_cargo(&c.stdout);
+    let results = parse_cargo(&c.full_stdout);
     finish(Runner::Cargo, path, timeout, results, c, ctx)
 }
 
@@ -425,9 +438,13 @@ fn parse_cargo(stdout: &str) -> Results {
         }
         if let Some(m) = result_line.captures(line) {
             out.total += 1;
-            if &m[2] == "FAILED" {
-                out.failed += 1;
-                failed_tests.push(m[1].to_string());
+            match &m[2] {
+                "FAILED" => {
+                    out.failed += 1;
+                    failed_tests.push(m[1].to_string());
+                }
+                "ignored" => out.skipped += 1,
+                _ => {}
             }
             continue;
         }
