@@ -395,11 +395,13 @@ impl Guards {
 ///
 /// The exit code of a `;`/newline list is the exit code of its last statement, so only that
 /// statement is judged. The rule:
-/// 1. Line continuations are joined: a backslash followed by a newline (outside single quotes)
-///    is removed together with the newline.
+/// 1. `\r\n` is read as `\n`. Line continuations are joined: a backslash followed by a newline
+///    (outside single quotes) is removed together with the newline.
 /// 2. Heredoc bodies are dropped; structure is judged on the command lines only.
-/// 3. The remaining text is split into statements on `;` and newline outside quotes. Empty and
-///    whitespace-only statements are dropped, and only the LAST statement is judged.
+/// 3. The remaining text is split into statements on `;` and newline outside quotes. A newline
+///    after `&&`, `||` or `|` does not end a statement. `#` comments (a `#` at the start of a
+///    word, outside quotes) are ignored. Empty and whitespace-only statements are dropped, and
+///    only the LAST statement is judged.
 /// 4. That statement is split into segments on `&&`. A segment starts a test runner or an
 ///    interpreter when its first word, after leading `VAR=value` assignments, is one of:
 ///    - test runner (verifies by itself): `pytest`, `py.test`, `python[3] -m pytest|unittest`,
@@ -412,7 +414,7 @@ impl Guards {
 ///
 /// The exit code of a masked command belongs to something else, so it proves nothing.
 pub fn command_verifies(cmd: &str, edited: &[String]) -> bool {
-    let joined = join_continuations(cmd);
+    let joined = join_continuations(&cmd.replace("\r\n", "\n"));
     let lines = strip_heredoc_bodies(&joined);
     let Some(last) = split_statements(&lines)
         .into_iter()
@@ -441,19 +443,25 @@ pub fn command_verifies(cmd: &str, edited: &[String]) -> bool {
     false
 }
 
-/// Removes each backslash-newline pair that is not inside single quotes.
+/// True when a `#` here would start a shell comment: at the start of the text or after
+/// whitespace or one of `;`, `&`, `|`.
+fn comment_starts_after(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| p.is_whitespace() || matches!(p, ';' | '&' | '|'))
+}
+
+/// Removes each backslash-newline pair that is not inside single quotes. Comments are copied
+/// through untouched so an apostrophe in one does not open a quote.
 fn join_continuations(cmd: &str) -> String {
     let chars: Vec<char> = cmd.chars().collect();
     let mut out = String::with_capacity(cmd.len());
-    let mut in_single = false;
+    let mut quote: Option<char> = None;
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if in_single {
-            in_single = c != '\'';
-            out.push(c);
-        } else if c == '\'' {
-            in_single = true;
+        if quote == Some('\'') {
+            if c == '\'' {
+                quote = None;
+            }
             out.push(c);
         } else if c == '\\' && chars.get(i + 1) == Some(&'\n') {
             i += 1;
@@ -461,6 +469,20 @@ fn join_continuations(cmd: &str) -> String {
             out.push(c);
             out.push(chars[i + 1]);
             i += 1;
+        } else if quote == Some('"') {
+            if c == '"' {
+                quote = None;
+            }
+            out.push(c);
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+            out.push(c);
+        } else if c == '#' && comment_starts_after(out.chars().last()) {
+            while i < chars.len() && chars[i] != '\n' {
+                out.push(chars[i]);
+                i += 1;
+            }
+            continue;
         } else {
             out.push(c);
         }
@@ -469,7 +491,8 @@ fn join_continuations(cmd: &str) -> String {
     out
 }
 
-/// Splits command text into statements on `;` and newline outside quotes.
+/// Splits command text into statements on `;` and newline outside quotes. Comments are dropped.
+/// A newline after `&&`, `||` or `|` does not end the statement: the command goes on.
 fn split_statements(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut stmts = vec![String::new()];
@@ -496,6 +519,15 @@ fn split_statements(text: &str) -> Vec<String> {
             cur.push(c);
             cur.push(chars[i + 1]);
             i += 1;
+        } else if c == '#' && comment_starts_after(cur.chars().last()) {
+            while i + 1 < chars.len() && chars[i + 1] != '\n' {
+                i += 1;
+            }
+        } else if c == '\n' && {
+            let t = cur.trim_end();
+            t.ends_with("&&") || t.ends_with('|')
+        } {
+            cur.push(' ');
         } else if c == ';' || c == '\n' {
             stmts.push(String::new());
         } else {

@@ -25,7 +25,7 @@ Its counter-argument: exit 0 on an ad-hoc snippet proves the code ran, not that 
 
 Built (tasks 2 and 4, plus controller rulings):
 - the file name or stem must match as a whole word, not a substring;
-- only the last statement of the command is judged (the exit code of a `;` or newline list is its last statement's), and a pipe, `||` or background `&` after the runner means its exit code proves nothing;
+- only the last statement of the command is judged (the exit code of a `;` or newline list is its last statement's), and a pipe, `||` or background `&` after the runner means its exit code proves nothing; a line ending in `&&`, `||` or `|` continues onto the next line, and `#` comments are ignored;
 - `bash` and `sh` count only as a command word;
 - a workspace epoch is used by the loop guard;
 - `max_refusals` is 2, then an honest `blocked` ending.

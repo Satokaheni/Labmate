@@ -676,6 +676,29 @@ const VERIFYING: &[(&str, &str, &str)] = &[
         "cd /ws && python3 - <<'EOF'\nimport a\nEOF\n",
         "newline after the heredoc terminator",
     ),
+    ("a.py", "cd /ws &&\npytest -q", "newline after &&"),
+    (
+        "a.py",
+        "cd /ws &&\n  pytest -q\n",
+        "newline after && with indent",
+    ),
+    (
+        "a.py",
+        "pytest -q &&\necho ok",
+        "same as pytest -q && echo ok",
+    ),
+    ("a.py", "pytest -q  # run them", "trailing comment"),
+    (
+        "a.py",
+        "# Let's run the tests\npytest -q",
+        "apostrophe in a comment",
+    ),
+    (
+        "a.py",
+        "echo \"it's\" && \\\n  pytest -q",
+        "apostrophe in double quotes",
+    ),
+    ("a.py", "cd /ws && \\\r\n  pytest -q", "CRLF continuation"),
 ];
 
 const NOT_VERIFYING: &[(&str, &str)] = &[
@@ -700,6 +723,17 @@ const NOT_VERIFYING: &[(&str, &str)] = &[
     ("a.py", "pytest -q &\n"),
     ("a.py", "pytest -q | tail -5\n"),
     ("a.py", "echo 'pytest; x'"),
+    (
+        "a.py",
+        "cd /ws && python3 - <<'EOF'\nimport a\nEOF\necho done",
+    ),
+    ("a.py", "which pytest ||\npytest -q"),
+    ("a.py", "pytest -q |\ntail -3"),
+    (
+        "a.py",
+        "python3 a.py  # it's the main script\necho \"exit code: $?\"",
+    ),
+    ("a.py", "pytest -q\r\necho done"),
 ];
 
 #[test]
