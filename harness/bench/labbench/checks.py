@@ -1,4 +1,4 @@
-"""Outcome checks for goals g1-g5.
+"""Outcome checks for goals g1-g5 and e1.
 
 check() never raises: any failure is reported as "pass": False in the result.
 """
@@ -10,6 +10,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from labbench import e1
 from labbench.fixtures import FIXTURE_DIR, FIXTURE_NAMES
 
 URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
@@ -126,6 +127,8 @@ def check(goal: str, ws: Path, answer: str) -> dict:
             return _code_check(goal, ws, "ab_factorial.py", _factorial_ok)
         if goal == "g5":
             return _code_check(goal, ws, "ab_multi.py", _normalize_ok)
+        if goal == "e1":
+            return e1.check(ws)
     except Exception as exc:
         return {"goal": goal, "pass": False, "err": repr(exc)[:200]}
     raise ValueError(f"unknown goal: {goal!r}")

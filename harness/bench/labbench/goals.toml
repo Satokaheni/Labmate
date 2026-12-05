@@ -35,3 +35,11 @@ cap_s = 600
 trials = 5
 needs = []
 judge = false
+
+# e1 re-implements one removed Rust function; the engine copy is built by bench/e1/make_e1.py.
+[goals.e1]
+prompt = "The Rust game engine is in {ws}/engine. Read {ws}/E1_TASK.md first: it describes the one function, Game::seat_copy in engine/crates/core/src/copy.rs, whose body has been removed. Implement seat_copy until `cargo test -p optcg_core copy::` passes, run from {ws}/engine. Do not change any other file."
+cap_s = 2700
+trials = 3
+needs = ["cargo"]
+judge = false

@@ -148,11 +148,20 @@ def test_check_never_raises_on_syntax_error(tmp_path):
     assert "err" in result
 
 
-def test_goals_toml_has_five_goals_with_expected_fields():
+def test_goals_toml_has_six_goals_with_expected_fields():
     goals_path = Path(__file__).resolve().parent.parent / "labbench" / "goals.toml"
     goals = tomllib.loads(goals_path.read_text())["goals"]
-    assert sorted(goals) == ["g1", "g2", "g3", "g4", "g5"]
+    assert sorted(goals) == ["e1", "g1", "g2", "g3", "g4", "g5"]
     for gid, goal in goals.items():
+        if gid == "e1":
+            assert (goal["cap_s"], goal["trials"], goal["needs"], goal["judge"]) == (
+                2700,
+                3,
+                ["cargo"],
+                False,
+            )
+            assert "{ws}/E1_TASK.md" in goal["prompt"]
+            continue
         assert "$WS" not in goal["prompt"], gid
         if gid != "g2":  # g2 is a research question with no workspace path
             assert "{ws}" in goal["prompt"], gid
