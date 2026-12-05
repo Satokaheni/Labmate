@@ -32,6 +32,7 @@ fn alive(pid: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn runs_in_workspace_and_reports_exit_code() {
     let ws = tempfile::tempdir().unwrap();
@@ -64,6 +65,7 @@ async fn timeout_kills_grandchildren() {
     assert!(!alive(pid.trim()), "grandchild {} still alive", pid.trim());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn huge_output_keeps_head_and_tail() {
     let ws = tempfile::tempdir().unwrap();
@@ -103,4 +105,22 @@ async fn cancel_kills_the_tree() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let pid = std::fs::read_to_string(ws.path().join("child.pid")).unwrap();
     assert!(!alive(pid.trim()), "child {} still alive", pid.trim());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn output_past_capture_limit_keeps_real_tail_and_marker() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut c = ctx(ws.path());
+    c.result_chars = 2_000;
+    // ~30 MB, well past the capture limit, then a distinctive last line.
+    let r = run(
+        json!({"command": "head -c 30000000 /dev/zero | tr '\\0' 'a'; echo; echo REAL_LAST_LINE"}),
+        &c,
+    )
+    .await;
+    assert!(!r.is_error, "{}", &r.content[..200.min(r.content.len())]);
+    assert!(r.content.contains("REAL_LAST_LINE"), "tail lost");
+    assert!(r.content.contains("bytes omitted"), "no omitted marker");
+    assert!(r.content.len() < 5_000);
 }

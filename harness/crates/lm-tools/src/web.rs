@@ -113,8 +113,12 @@ async fn fetch(url: &str) -> Result<String, String> {
         .trim()
         .to_ascii_lowercase();
     let is_html = ctype == "text/html" || ctype == "application/xhtml+xml";
-    let is_text =
-        ctype.starts_with("text/") || ctype == "application/json" || ctype == "application/xml";
+    let subtype = ctype.split('/').nth(1).unwrap_or("");
+    let is_structured = ctype.starts_with("application/")
+        && (["json", "xml"].contains(&subtype)
+            || subtype.ends_with("+json")
+            || subtype.ends_with("+xml"));
+    let is_text = ctype.starts_with("text/") || is_structured;
     if !is_html && !is_text {
         let shown = if ctype.is_empty() { "unknown" } else { &ctype };
         return Err(format!("unsupported content type: {shown}"));

@@ -138,3 +138,30 @@ async fn web_fetch_rejects_non_http_and_oversize() {
     assert!(r.is_error);
     assert!(r.content.contains("2 MB"), "{}", r.content);
 }
+
+#[tokio::test]
+async fn web_fetch_passes_json_and_xml_subtypes() {
+    let server = MockServer::start().await;
+    for (p, mime) in [
+        ("/rss", "application/rss+xml; charset=utf-8"),
+        ("/ld", "application/ld+json"),
+        ("/x", "application/xml"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("body-ok", mime))
+            .mount(&server)
+            .await;
+        let r = run(
+            "web_fetch",
+            json!({"url": format!("{}{p}", server.uri())}),
+            &ctx(""),
+        )
+        .await;
+        assert!(
+            !r.is_error && r.content == "body-ok",
+            "{mime}: {}",
+            r.content
+        );
+    }
+}

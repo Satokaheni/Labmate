@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,14 +11,70 @@ use tokio::process::Command;
 
 use crate::{Tool, ToolCtx, ToolOutput, cap, opt_uint_arg, str_arg};
 
-/// Most bytes kept per stream. The pipe is still drained past this so the child never blocks.
-const MAX_CAPTURE: usize = 8 * 1024 * 1024;
+/// Bytes kept from the start of each stream.
+const HEAD_MAX: usize = 4 * 1024 * 1024;
+/// Bytes kept from the end of each stream (rolling). The pipe is always drained, so the child
+/// never blocks, and memory stays bounded.
+const TAIL_MAX: usize = 4 * 1024 * 1024;
 /// How long to wait for the output readers after the process group is dead.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 pub struct Shell;
 
-type Buf = Arc<Mutex<Vec<u8>>>;
+/// Head bytes, a rolling tail, and a count of the bytes dropped between them.
+#[derive(Default)]
+struct Capture {
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    dropped: u64,
+}
+
+impl Capture {
+    fn push(&mut self, mut data: &[u8]) {
+        if self.head.len() < HEAD_MAX {
+            let n = data.len().min(HEAD_MAX - self.head.len());
+            self.head.extend_from_slice(&data[..n]);
+            data = &data[n..];
+        }
+        self.tail.extend(data);
+        if self.tail.len() > TAIL_MAX {
+            let excess = self.tail.len() - TAIL_MAX;
+            self.tail.drain(..excess);
+            self.dropped += excess as u64;
+        }
+    }
+
+    /// Head and tail text, within `max_chars`, with a marker naming the omitted bytes.
+    fn render(&self, max_chars: usize) -> String {
+        let tail: Vec<u8> = self.tail.iter().copied().collect();
+        let head = String::from_utf8_lossy(&self.head).into_owned();
+        let tail = String::from_utf8_lossy(&tail).into_owned();
+        if self.dropped == 0 {
+            return cap(&(head + &tail), max_chars);
+        }
+        let head_n = max_chars / 2;
+        let tail_n = max_chars - head_n;
+        let head_end = head
+            .char_indices()
+            .nth(head_n)
+            .map_or(head.len(), |(i, _)| i);
+        let tail_chars = tail.chars().count();
+        let tail_start = tail
+            .char_indices()
+            .nth(tail_chars.saturating_sub(tail_n))
+            .map_or(tail.len(), |(i, _)| i);
+        let total = head.len() as u64 + self.dropped + tail.len() as u64;
+        let kept = (head_end + tail.len() - tail_start) as u64;
+        format!(
+            "{}\n…[{} bytes omitted]…\n{}",
+            &head[..head_end],
+            total - kept,
+            &tail[tail_start..]
+        )
+    }
+}
+
+type Buf = Arc<Mutex<Capture>>;
 
 fn spawn_reader<R>(mut pipe: R, buf: Buf) -> tokio::task::JoinHandle<()>
 where
@@ -28,26 +85,18 @@ where
         loop {
             match pipe.read(&mut chunk).await {
                 Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    let mut b = buf.lock().unwrap();
-                    let room = MAX_CAPTURE.saturating_sub(b.len());
-                    b.extend_from_slice(&chunk[..n.min(room)]);
-                }
+                Ok(n) => buf.lock().unwrap().push(&chunk[..n]),
             }
         }
     })
-}
-
-fn text(buf: &Buf) -> String {
-    String::from_utf8_lossy(&buf.lock().unwrap()).into_owned()
 }
 
 fn render(head: &str, out: &Buf, err: &Buf, ctx: &ToolCtx) -> String {
     let half = ctx.result_chars / 2;
     format!(
         "{head}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        cap(&text(out), half),
-        cap(&text(err), half)
+        out.lock().unwrap().render(half),
+        err.lock().unwrap().render(half)
     )
 }
 
@@ -88,11 +137,16 @@ impl Tool for Shell {
             Err(e) => return ToolOutput::err(e),
         };
 
-        let mut cmd = if cfg!(windows) {
+        // On Windows the command line goes through `raw_arg`: Rust's default MSVCRT quoting
+        // (`\"`) is not understood by cmd.exe.
+        #[cfg(windows)]
+        let mut cmd = {
             let mut c = Command::new("cmd");
-            c.arg("/C").arg(&command);
+            c.arg("/C").raw_arg(&command);
             c
-        } else {
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
             let mut c = Command::new("sh");
             c.arg("-c").arg(&command);
             c
