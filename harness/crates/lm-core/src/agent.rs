@@ -60,6 +60,7 @@ pub struct Agent {
     cfg: HarnessConfig,
     system_prompt: String,
     model_name: String,
+    model_fingerprint: String,
 }
 
 /// Event logging that never fails the run: the first store error warns on stderr, later ones are silent.
@@ -77,9 +78,15 @@ impl Log<'_> {
     }
 }
 
-/// Stable 64-bit FNV-1a hash (hex) of the harness config and model name, stored with each session.
-fn config_hash(cfg: &HarnessConfig, model_name: &str) -> String {
-    let text = format!("{cfg:?}|{model_name}");
+/// Stable 64-bit FNV-1a hash (hex), stored with each session, of everything that shapes a run:
+/// the harness config, the model name and its full settings (no secrets), and the prompt text.
+fn config_hash(
+    cfg: &HarnessConfig,
+    model_name: &str,
+    model_fingerprint: &str,
+    system_prompt: &str,
+) -> String {
+    let text = format!("{cfg:?}|{model_name}|{model_fingerprint}|{system_prompt}");
     let mut h: u64 = 0xcbf29ce484222325;
     for b in text.bytes() {
         h ^= u64::from(b);
@@ -112,7 +119,32 @@ impl Agent {
             cfg,
             system_prompt,
             model_name,
+            model_fingerprint: String::new(),
         }
+    }
+
+    /// Records the selected model's full settings (see `ModelConfig::fingerprint`, which leaves
+    /// secrets out) in the session's config hash.
+    pub fn with_model_fingerprint(mut self, fingerprint: String) -> Agent {
+        self.model_fingerprint = fingerprint;
+        self
+    }
+
+    /// The hash stored with each session: harness config, model settings and prompt text.
+    pub fn config_hash(&self) -> String {
+        config_hash(
+            &self.cfg,
+            &self.model_name,
+            &self.model_fingerprint,
+            &self.system_prompt,
+        )
+    }
+
+    /// Enabled tool names plus `finish`, as the system prompt's `{tools}` shows them.
+    fn tool_list(&self) -> String {
+        let mut names = self.registry.names();
+        names.push(finish::NAME.to_string());
+        names.join(", ")
     }
 
     pub async fn run(&self, goal: &str, ws: &Path, cancel: CancellationToken) -> RunResult {
@@ -133,17 +165,17 @@ impl Agent {
             history.push(Message::System {
                 text: self
                     .system_prompt
+                    .replace("{tools}", &self.tool_list())
                     .replace("{workspace}", &ws.display().to_string()),
             });
         }
         let goal_start = history.len();
         history.push(Message::User { text: goal.into() });
 
-        let session = match self.store.new_session(
-            goal,
-            &self.model_name,
-            &config_hash(&self.cfg, &self.model_name),
-        ) {
+        let session = match self
+            .store
+            .new_session(goal, &self.model_name, &self.config_hash())
+        {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("warning: could not create session in the event log ({e})");

@@ -78,6 +78,20 @@ impl Env {
     fn agent(&self, model: FakeModel, c: HarnessConfig) -> Agent {
         self.agent_with(model, c, |r| r)
     }
+    fn agent_prompt(&self, model: FakeModel, prompt: &str) -> Agent {
+        let names: Vec<String> = ["list_dir", "write_file", "read_file"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        Agent::new(
+            Box::new(model),
+            Registry::standard(&names),
+            Store::open(&self.db).unwrap(),
+            cfg(5, 60),
+            prompt.into(),
+            "fake-model".into(),
+        )
+    }
     fn agent_with(
         &self,
         model: FakeModel,
@@ -133,6 +147,38 @@ async fn finish_tool_ends_done_with_answer() {
         }
         m => panic!("first message not system: {m:?}"),
     }
+}
+
+#[tokio::test]
+async fn system_prompt_lists_exactly_the_enabled_tools() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![finish("x")]);
+    let agent = env.agent_prompt(model.clone(), "Tools: {tools}. Dir: {workspace}.");
+    agent.run("goal", env.ws(), CancellationToken::new()).await;
+    match &model.requests()[0].messages[0] {
+        Message::System { text } => {
+            assert!(
+                text.starts_with("Tools: list_dir, write_file, read_file, finish. Dir: "),
+                "{text}"
+            );
+            assert!(!text.contains("{tools}"));
+        }
+        m => panic!("first message not system: {m:?}"),
+    }
+}
+
+#[test]
+fn config_hash_covers_model_settings_and_prompt_text() {
+    let env = Env::new();
+    let make = |prompt: &str, fp: &str| {
+        env.agent_prompt(FakeModel::new(vec![]), prompt)
+            .with_model_fingerprint(fp.into())
+            .config_hash()
+    };
+    let base = make("prompt A", "max_tokens=8192");
+    assert_eq!(base, make("prompt A", "max_tokens=8192"));
+    assert_ne!(base, make("prompt B", "max_tokens=8192"));
+    assert_ne!(base, make("prompt A", "max_tokens=4096"));
 }
 
 #[tokio::test]

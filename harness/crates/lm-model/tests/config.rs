@@ -240,3 +240,37 @@ fn chat_template_kwargs_converts_to_json() {
         Some(serde_json::json!({"enable_thinking": true, "n": 3, "s": "x"}))
     );
 }
+
+#[test]
+fn fingerprint_covers_settings_but_never_secrets() {
+    let mut a = qwen();
+    a.auth = Auth::ApiKey {
+        value: "sk-very-secret-value".into(),
+    };
+    let base = a.fingerprint();
+    assert!(!base.contains("sk-very-secret-value"), "{base}");
+    assert!(base.contains("8192") || base.contains(&a.max_tokens.to_string()));
+
+    let mut other_key = a.clone();
+    other_key.auth = Auth::ApiKey {
+        value: "a-different-secret".into(),
+    };
+    assert_eq!(
+        other_key.fingerprint(),
+        base,
+        "secret values must not matter"
+    );
+
+    let mut b = a.clone();
+    b.max_tokens += 1;
+    assert_ne!(b.fingerprint(), base);
+    let mut c = a.clone();
+    c.samplers.temperature = Some(0.123);
+    assert_ne!(c.fingerprint(), base);
+    let mut d = a.clone();
+    d.min_budget += 7;
+    assert_ne!(d.fingerprint(), base);
+    let mut e = a.clone();
+    e.base_url.push('x');
+    assert_ne!(e.fingerprint(), base);
+}

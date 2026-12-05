@@ -219,6 +219,90 @@ fn bad_model_name_exits_2_with_message() {
     assert!(v["answer"].as_str().unwrap().contains("nope"));
 }
 
+fn set_tools(env: &Env, tools: &str) {
+    std::fs::write(
+        env.config().join("harness.toml"),
+        format!(
+            "max_iterations = 5\ntools = {tools}\nsystem_prompt = \"prompts/system.md\"\ndefault_model = \"mock\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn unknown_tool_names_exit_2_naming_all_of_them() {
+    let env = Env::new(2, vec![text("x")]);
+    set_tools(&env, r#"["read_file", "read-file", "shel", "shell"]"#);
+    for out in [
+        env.run_cmd("g").output().unwrap(),
+        env.cmd()
+            .args(["chat", "--model", "mock", "--workspace"])
+            .arg(env.ws())
+            .arg("--config")
+            .arg(env.config())
+            .arg("--store")
+            .arg(env.store())
+            .write_stdin("hi\n")
+            .output()
+            .unwrap(),
+    ] {
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("read-file") && err.contains("shel"), "{err}");
+        assert!(
+            err.contains("known tools:") && err.contains("read_file"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("\"shell\""),
+            "a valid name was reported: {err}"
+        );
+    }
+    assert!(env.requests().is_empty());
+}
+
+#[test]
+fn rendered_system_prompt_lists_exactly_the_enabled_tools() {
+    let env = Env::new(2, vec![text("ok")]);
+    set_tools(&env, r#"["list_dir", "glob"]"#);
+    std::fs::write(
+        env.config().join("prompts/system.md"),
+        "Tools: {tools}. Dir {workspace}.",
+    )
+    .unwrap();
+    let out = env.run_cmd("g").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let reqs = env.requests();
+    let system = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.starts_with("Tools: list_dir, glob, finish. Dir "),
+        "{system}"
+    );
+}
+
+#[test]
+fn deadline_flag_overrides_the_config_deadline() {
+    // harness.toml says 600 s; the flag makes the 30 s model call miss a 1 s deadline.
+    let env = Env::new(5, vec![text("late").set_delay(Duration::from_secs(30))]);
+    let started = std::time::Instant::now();
+    let out = env
+        .run_cmd("slow")
+        .args(["--deadline-s", "1"])
+        .output()
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(out.status.code(), Some(1));
+    let v = stdout_json(&out);
+    assert_eq!(v["status"], "blocked");
+    assert!(
+        v["answer"]
+            .as_str()
+            .unwrap()
+            .starts_with("Stopped: deadline"),
+        "{v}"
+    );
+}
+
 #[test]
 fn missing_workspace_exits_2() {
     let env = Env::new(2, vec![text("x")]);

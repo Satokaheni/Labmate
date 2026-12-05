@@ -84,6 +84,40 @@ impl ModelConfig {
     pub fn effective_budget(&self) -> u32 {
         self.turn_budget.max(self.min_budget)
     }
+
+    /// Every setting that shapes a request, as stable text, for recording what was measured.
+    /// Secrets are left out: only the kind of auth appears, never a key value or variable name.
+    pub fn fingerprint(&self) -> String {
+        let auth = match self.auth {
+            Auth::None => "none",
+            Auth::ApiKey { .. } => "api_key",
+            Auth::ApiKeyEnv { .. } => "api_key_env",
+        };
+        format!(
+            "name={:?} provider={:?} base_url={:?} model_id={:?} auth={auth} context_window={} \
+             max_tokens={} thinking_field={:?} turn_budget={} min_budget={} effort={:?} \
+             cli_command={:?} cli_model={:?} samplers={:?} chat_template_kwargs={} \
+             max_attempts={} request_timeout_s={}",
+            self.name,
+            self.provider,
+            self.base_url,
+            self.model_id,
+            self.context_window,
+            self.max_tokens,
+            self.thinking_field,
+            self.turn_budget,
+            self.min_budget,
+            self.effort,
+            self.cli_command,
+            self.cli_model,
+            self.samplers,
+            self.chat_template_kwargs
+                .as_ref()
+                .map_or_else(|| "none".to_string(), ToString::to_string),
+            self.max_attempts,
+            self.request_timeout_s,
+        )
+    }
 }
 
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];

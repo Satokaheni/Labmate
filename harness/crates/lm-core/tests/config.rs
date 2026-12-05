@@ -29,7 +29,9 @@ fn shipped_harness_toml_loads() {
     assert_eq!(h.system_prompt, PathBuf::from("prompts/system.md"));
     assert!(dir.join(&h.system_prompt).is_file());
     let prompt = std::fs::read_to_string(dir.join(&h.system_prompt)).unwrap();
-    assert!(prompt.contains("{workspace}") && prompt.contains("finish"));
+    assert!(
+        prompt.contains("{workspace}") && prompt.contains("{tools}") && prompt.contains("finish")
+    );
 }
 
 #[test]

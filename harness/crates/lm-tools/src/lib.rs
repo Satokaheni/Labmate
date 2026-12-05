@@ -75,9 +75,51 @@ fn builtin(name: &str) -> Option<Box<dyn Tool>> {
     })
 }
 
+/// Every built-in tool name, in a stable order.
+pub const BUILTIN_NAMES: [&str; 9] = [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "shell",
+    "web_search",
+    "web_fetch",
+];
+
 impl Registry {
+    /// Like `standard`, but an unknown name is an error naming every unknown name and the
+    /// known ones. A typo (`read-file`) must not silently drop a tool from a benchmark run.
+    pub fn checked(enabled: &[String]) -> Result<Registry, String> {
+        let mut unknown: Vec<&str> = Vec::new();
+        for name in enabled {
+            if builtin(name).is_none() && !unknown.contains(&name.as_str()) {
+                unknown.push(name);
+            }
+        }
+        if unknown.is_empty() {
+            return Ok(Registry::standard(enabled));
+        }
+        Err(format!(
+            "unknown tool{} in harness.toml: {} (known tools: {})",
+            if unknown.len() == 1 { "" } else { "s" },
+            unknown
+                .iter()
+                .map(|n| format!("{n:?}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            BUILTIN_NAMES.join(", ")
+        ))
+    }
+
+    /// Names of the enabled tools, in order.
+    pub fn names(&self) -> Vec<String> {
+        self.tools.iter().map(|(n, _)| n.clone()).collect()
+    }
+
     /// Builds a registry from the enabled names, in order. Unknown names are ignored;
-    /// validating them is the caller's job.
+    /// `checked` is the validating form.
     pub fn standard(enabled: &[String]) -> Registry {
         let mut tools: Vec<(String, Box<dyn Tool>)> = Vec::new();
         for name in enabled {

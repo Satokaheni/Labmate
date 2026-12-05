@@ -37,6 +37,9 @@ pub struct Common {
     /// Event store path (default: $LABMATE_STORE, else ~/.labmate/store/events.db).
     #[arg(long)]
     pub store: Option<PathBuf>,
+    /// Wall-clock deadline in seconds; overrides `deadline_s` in harness.toml for this run.
+    #[arg(long, value_name = "SECONDS")]
+    pub deadline_s: Option<u64>,
 }
 
 pub struct Setup {
@@ -58,7 +61,10 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
     let workspace = workspace.canonicalize().unwrap_or(workspace);
 
     let config_dir = paths::config_dir(c.config.clone());
-    let cfg = load_harness(&config_dir)?;
+    let mut cfg = load_harness(&config_dir)?;
+    if let Some(d) = c.deadline_s {
+        cfg.deadline_s = d;
+    }
     let models = load_models(&config_dir.join("models.toml"))?;
     let name = c.model.clone().unwrap_or_else(|| cfg.default_model.clone());
     let model_cfg = models.get(&name).ok_or_else(|| {
@@ -72,7 +78,7 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
     let prompt_path = config_dir.join(&cfg.system_prompt);
     let system_prompt = std::fs::read_to_string(&prompt_path)
         .map_err(|e| CliError(format!("cannot read {}: {e}", prompt_path.display())))?;
-    let registry = Registry::standard(&cfg.tools);
+    let registry = Registry::checked(&cfg.tools).map_err(CliError)?;
 
     let store_path = paths::store_path(c.store.clone());
     if let Some(parent) = store_path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -83,7 +89,8 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
         .map_err(|e| CliError(format!("cannot open store {}: {e}", store_path.display())))?;
 
     Ok(Setup {
-        agent: Agent::new(client, registry, store, cfg, system_prompt, name),
+        agent: Agent::new(client, registry, store, cfg, system_prompt, name)
+            .with_model_fingerprint(model_cfg.fingerprint()),
         workspace,
     })
 }
