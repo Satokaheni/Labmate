@@ -226,13 +226,20 @@ impl Guards {
             "web_search" => {
                 if !out.is_error && out.content.trim() != "no results" {
                     self.got_source = true;
-                    self.seen_urls.extend(answer_urls(&out.content));
+                    self.seen_urls.extend(
+                        answer_urls(&out.content)
+                            .into_iter()
+                            .filter(|u| has_path(u)),
+                    );
                 }
             }
             "web_fetch" if !out.is_error => {
                 self.got_source = true;
                 if let Some(u) = args.get("url").and_then(Value::as_str) {
-                    self.seen_urls.insert(normalize_url(u));
+                    let u = normalize_url(u);
+                    if has_path(&u) {
+                        self.seen_urls.insert(u);
+                    }
                 }
             }
             _ => {}
@@ -344,7 +351,7 @@ impl Guards {
                 message: "Not finished: this is a research question, but no source was fetched. Search for and read sources before answering, or say in your answer why none are needed.".into(),
             };
         }
-        if self.cfg.citations && !self.citations_refused && self.got_source {
+        if self.cfg.citations && !self.citations_refused && !self.seen_urls.is_empty() {
             let n = answer_urls(answer)
                 .iter()
                 .filter(|u| self.seen_urls.iter().any(|s| cites(u, s)))
@@ -374,7 +381,7 @@ fn is_code(path: &str) -> bool {
 /// the two must be equal or one a prefix of the other at a `/`, `?` or `#` boundary. A seen arXiv
 /// id may carry a `v<digits>` version suffix.
 fn cites(u: &str, s: &str) -> bool {
-    if !u.split_once('/').is_some_and(|(_, path)| !path.is_empty()) {
+    if !has_path(u) || !has_path(s) {
         return false;
     }
     let boundary = |long: &str, short: &str| {
@@ -386,4 +393,10 @@ fn cites(u: &str, s: &str) -> bool {
             .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
     });
     boundary(u, s) || boundary(s, u) || version
+}
+
+/// True when a normalized URL has a non-empty path after the host.
+fn has_path(url: &str) -> bool {
+    url.split_once('/')
+        .is_some_and(|(_, path)| !path.is_empty())
 }

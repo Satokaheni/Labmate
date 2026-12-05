@@ -464,3 +464,28 @@ fn prefix_match_only_at_segment_boundary() {
     assert!(cite("https://a.org/x?q=1", "a.org/x"));
     assert!(!cite("https://a.org/x", "a.org/xy"));
 }
+
+#[test]
+fn pathless_seen_url_does_not_vouch_for_deep_links() {
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    fetch(&mut g, "https://arxiv.org");
+    assert_eq!(
+        g.check_finish("arxiv.org/abs/9999.99999 and other.org/page"),
+        Verdict::Allow
+    );
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    fetch(&mut g, "https://arxiv.org");
+    fetch(&mut g, "https://a.org/x");
+    let Verdict::Refuse { message, .. } = g.check_finish("arxiv.org/abs/9999.99999 and a.org/x")
+    else {
+        panic!("expected refuse");
+    };
+    assert!(message.contains("cites 1 of"), "{message}");
+}
+
+#[test]
+fn search_results_without_urls_do_not_trigger_citations() {
+    let mut g = Guards::new(&GuardConfig::default(), "tidy up", Path::new("/tmp/ws"));
+    search(&mut g, "1. A title with no link\n   snippet");
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
