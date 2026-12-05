@@ -1,0 +1,36 @@
+# 007: Citations prompt rule and guard
+
+Date: 2026-12-05
+
+## Question
+
+g2 went 0/5 in S1, judged by an Opus subagent. Every answer left whole groups of claims uncited (rubric item 2). All answers used fetched sources, none fabricated a source, and there were 2 misattributions. The spec's research guard only refuses when nothing was fetched, which never happened. What should S2 add?
+
+## Options
+
+- **Prompt rule + guard.** A system-prompt line asking for a source URL per finding, plus a guard that refuses `finish` once if a research answer cites fewer than 2 URLs the run actually fetched or saw. Each has its own switch.
+- **Guard as specced only.**
+- **Prompt rule only.**
+
+## Pick
+
+"Prompt rule + guard (Recommended)", by Zach, 2026-12-05.
+
+The independent subagent (Fable 5.2, blind to the controller's pick) chose both, with the prompt rule behind its own switch, which is how it was built.
+
+Its counter-argument:
+- the guard checks "at least 2 fetched URLs", but the rubric item that failed is "each claim tied to a source", so a run can pass the guard and still fail the judge;
+- shipping both means you cannot say which one lifted g2 without extra runs. The g2 2x2 in decision 008 answers that.
+
+### The URL check
+
+Both the controller and the independent view said yes to counting bare links like `arxiv.org/abs/...`, and no to arXiv ids, because the criterion says URLs. In S1, trial 3 cited three bare links and trial 2 cited arXiv ids. The check as first written counted 0 for both. Widening it flips no S1 result, since the judge failed all five trials on content.
+
+Built (task 5, plus controller rulings; task 8 built the widened bench check):
+- the guard applies only when the run saw at least one usable URL (one with a path);
+- prefix matches count only at a path-segment boundary;
+- each guard keeps its own refusal count.
+
+## Measurement
+
+Pending the S2 run.

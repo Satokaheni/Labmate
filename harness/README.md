@@ -13,7 +13,7 @@ cargo build --release
   --workspace ./some-dir --model qwen38-27b --json
 ```
 
-Flags of `labmate run`: `--workspace`, `--model`, `--config`, `--store`, `--json`. With `--json` it prints one JSON object (status, answer, call counts, token usage).
+Flags of `labmate run`: `--workspace`, `--model`, `--config`, `--store`, `--set KEY=VALUE` (repeatable), `--json`. With `--json` it prints one JSON object (status, answer, call counts, token usage).
 
 ## Config
 
@@ -21,7 +21,34 @@ Config lives in `harness/config/` (override with `--config` or `$LABMATE_CONFIG`
 
 - `harness.toml`: iteration and time limits, tool list, default model, path of the system prompt.
 - `models.toml`: one table per model (endpoint, context window, token limits, samplers, thinking budget). Model-specific settings live here, not in code.
-- `prompts/`: the system prompt.
+- `prompts/`: the system prompt, and the optional rule files listed in `prompt_rules` (default: `prompts/cite_sources.md`).
+
+### Overriding config per run (`--set`)
+
+`labmate run` and `labmate chat` take `--set KEY=VALUE` (repeatable) to override a `harness.toml` setting for one run without editing the file. The value is parsed as TOML.
+
+```bash
+./target/release/labmate run "..." --model qwen38-27b --set guards.citations=false
+./target/release/labmate run "..." --model qwen38-27b --set 'prompt_rules=[]' --set guards.enabled=false
+```
+
+### Guards
+
+Guards are checks on the run's own tool calls, the files in the workspace and the answer text. They never call the model. A text-only final reply goes through the same checks as `finish`. Every guard action is logged as a `guard` event (`guard`, `action`, `message`) and refusals are counted in the run's `guard_refusals`. They live in the `[guards]` table of `harness.toml`; everything is on by default, and `guards.enabled = false` turns them all off.
+
+| Guard | Switch | What it does |
+|---|---|---|
+| verification | `guards.verification` | After a code edit, `finish` is refused until a passing `run_tests`, or a `shell` run of the edited code (an interpreter or test runner, exit 0, naming an edited file), has happened since the last edit. After `max_refusals` refusals the run ends `blocked`, honestly. |
+| deliverable | `guards.deliverable` | If the goal names a file to produce and it is missing or empty, `finish` is refused once. |
+| research | `guards.research` | On a research goal, `finish` is refused once if no source was fetched. `guards.research_patterns` lists the regexes that mark a goal as research. |
+| citations | `guards.citations` | On a research answer, `finish` is refused once if it cites fewer than 2 URLs the run fetched or saw. Bare `domain.tld/path` links count; arXiv ids do not. |
+| loop detection | `guards.loop_detection` | The same tool call with the same result `guards.loop_repeat` times (default 3) gets a nudge, then ends the run as `blocked`. A new edit resets it. |
+
+Other keys: `guards.max_refusals` (default 2). The citation prompt rule has its own switch: remove `prompts/cite_sources.md` from `prompt_rules` (`--set 'prompt_rules=[]'`).
+
+### `run_tests`
+
+A tool that runs the project's tests (pytest, or `cargo test` for Rust) and returns pass/fail/skip counts plus the first failures with `file:line`. It is in the default `tools` list. Prefer it over `shell` for running tests.
 
 ## Benchmark
 
@@ -42,11 +69,45 @@ python bench/run.py judge bench/runs/<name>          # list trials that need a v
 
 An e1 trial is skipped (no result row) when `$LABMATE_BENCH_DIR/e1-base` hasn't been built, so build it first with `bench/e1/make_e1.py build`.
 
-`--harness labmate` uses `harness/target/release/labmate` and `--config harness/config`. Point `--harness-config DIR` at another config directory. Runs marked `--plumbing` check the wiring only and never go in the table below; a model whose provider is `claude_cli` is always tagged that way. `--model` is required with `--harness labmate`. The runner gives each trial `--deadline-s (cap - 20)` so the harness ends "blocked: deadline" before the runner's cap kills it, stops after 3 consecutive `model_error` trials, and aborts on the first trial that exits 2. Each run directory holds a copy of the config, the git state and, for labmate, the binary's sha256 (`meta.json`).
+`bench/run.py run` takes `--set KEY=VALUE` (repeatable) and passes it to every labmate trial, so one run directory is one arm. `--harness labmate` uses `harness/target/release/labmate` and `--config harness/config`. Point `--harness-config DIR` at another config directory. Runs marked `--plumbing` check the wiring only and never go in the table below; a model whose provider is `claude_cli` is always tagged that way. `--model` is required with `--harness labmate`. The runner gives each trial `--deadline-s (cap - 20)` so the harness ends "blocked: deadline" before the runner's cap kills it, stops after 3 consecutive `model_error` trials, and aborts on the first trial that exits 2. Each run directory holds a copy of the config, the git state and, for labmate, the binary's sha256 (`meta.json`).
 
 ### Pod billing safety
 
 `bench/pod/create_pod.sh <hours>` arms `hard_stop.sh` in its own session and checks it is alive; if it is not, the pod is deleted at once. The hard stop retries removal with backoff (30 s, 60 s, 120 s, then every 120 s, 30 min at most) and fires a macOS notification if the pod is still there. For a pod-side backstop, run `BACKSTOP_MINUTES=<hours*60+15> bash setup.sh` on the pod (create_pod.sh prints the number).
+
+### S2 pod run
+
+All six arms run on one pod with both GGUFs from `models.lock` (about 2 pod-hours, about $1.40-2.20, with a 3 h hard stop). It is not run without Zach's go. `<date>` is the run date and `<price>` the pod's hourly price. Each command is run from `harness/`. The fourth cell of the g2 2x2 is the g2 row of `s2-qwen-on`.
+
+```bash
+# Qwen, defaults (all on)
+python bench/run.py run --harness labmate --model qwen38-27b --goals g1,g2,g3,g4,g5 --trials 5 \
+  --out bench/runs/s2-qwen-on-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
+
+# Qwen g2: prompt rule on, citation guard off
+python bench/run.py run --harness labmate --model qwen38-27b --goals g2 --trials 5 \
+  --set guards.citations=false \
+  --out bench/runs/s2-qwen-g2-rule-only-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
+
+# Qwen g2: guard on, prompt rule off
+python bench/run.py run --harness labmate --model qwen38-27b --goals g2 --trials 5 \
+  --set 'prompt_rules=[]' \
+  --out bench/runs/s2-qwen-g2-guard-only-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
+
+# Qwen g2: neither
+python bench/run.py run --harness labmate --model qwen38-27b --goals g2 --trials 5 \
+  --set 'prompt_rules=[]' --set guards.citations=false \
+  --out bench/runs/s2-qwen-g2-neither-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
+
+# Gemma 4 26B-A4B, guards off
+python bench/run.py run --harness labmate --model gemma4-26b-a4b --goals g1,g2,g3,g4,g5 --trials 5 \
+  --set guards.enabled=false --set 'prompt_rules=[]' \
+  --out bench/runs/s2-gemma-off-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
+
+# Gemma 4 26B-A4B, defaults
+python bench/run.py run --harness labmate --model gemma4-26b-a4b --goals g1,g2,g3,g4,g5 --trials 5 \
+  --out bench/runs/s2-gemma-on-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
+```
 
 ## Results
 
@@ -62,4 +123,4 @@ A difference is claimed only where the intervals separate.
 
 - Design: [docs/superpowers/specs/2026-12-04-rust-harness-design.md](../docs/superpowers/specs/2026-12-04-rust-harness-design.md)
 - Plan (S0 and S1): [docs/superpowers/plans/2026-12-04-rust-harness-s0-s1.md](../docs/superpowers/plans/2026-12-04-rust-harness-s0-s1.md)
-- Decisions: `docs/decisions/` ([001](docs/decisions/001-rewrite-from-scratch.md), [002](docs/decisions/002-rust-over-typescript.md), [003](docs/decisions/003-native-json-tools.md), [004](docs/decisions/004-thinking-budget-on-every-request.md), [005](docs/decisions/005-claude-for-plumbing-tests.md))
+- Decisions: `docs/decisions/` ([001](docs/decisions/001-rewrite-from-scratch.md), [002](docs/decisions/002-rust-over-typescript.md), [003](docs/decisions/003-native-json-tools.md), [004](docs/decisions/004-thinking-budget-on-every-request.md), [005](docs/decisions/005-claude-for-plumbing-tests.md), [006](docs/decisions/006-what-counts-as-verified.md), [007](docs/decisions/007-citations-prompt-rule-and-guard.md), [008](docs/decisions/008-s2-measurement-arms.md), [009](docs/decisions/009-pod-side-backstop.md))

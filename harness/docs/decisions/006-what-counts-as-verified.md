@@ -1,0 +1,32 @@
+# 006: What counts as "verified"
+
+Date: 2026-12-05
+
+## Question
+
+After a code edit, what counts as verified before `finish` is allowed?
+
+## Options
+
+- **Test tool or real run.** A passing `run_tests`, or a `shell` run of the edited code (an interpreter or a test runner, exit 0, naming an edited file). Trade-off: exit 0 on an ad-hoc snippet proves the code ran, not that it is right.
+- **Test tool only.** Only a passing `run_tests`. Strictest, but it would refuse all 15 S1 code trials, and the g1 and g5 workspaces have no tests.
+
+S1 evidence: in all 15 Qwen code trials (g1, g4, g5) the model ran a `shell` command after its last edit that named the edited file and exited 0. g1 and g5 used ad-hoc `python3` snippets. g4 ran pytest or unittest through `shell`. No trial claimed a check it had not run.
+
+## Pick
+
+"Test tool or real run (Recommended)", by Zach, 2026-12-05.
+
+An independent subagent (Fable 5.2, which never saw the controller's pick) formed its own view first. It chose "test tool only" with one tightening: the shell command must actually execute something, an interpreter or a test runner, so `cat file.py` does not count. That tightening is in the build.
+
+Its counter-argument: exit 0 on an ad-hoc snippet proves the code ran, not that it is right. A weak model can pass with `python3 -c "import ab_buggy"`. Only "test tool only" demands real assertions.
+
+Built (tasks 2 and 4, plus controller rulings):
+- the file name or stem must match as a whole word, not a substring;
+- `bash` and `sh` count only as a command word;
+- a workspace epoch is used by the loop guard;
+- `max_refusals` is 2, then an honest `blocked` ending.
+
+## Measurement
+
+Pending the S2 run.
