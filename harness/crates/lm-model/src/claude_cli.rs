@@ -127,11 +127,13 @@ impl ClaudeCliClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .process_group(0)
-            .env_remove("CLAUDECODE");
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        // Match a clean `env -i` run: drop every CLAUDE* variable and the desktop app's proxy.
         for (k, _) in std::env::vars_os() {
-            if k.to_string_lossy().starts_with("CLAUDE_CODE_") {
+            let name = k.to_string_lossy();
+            if name.starts_with("CLAUDE") || name == "ANTHROPIC_BASE_URL" {
                 cmd.env_remove(&k);
             }
         }
@@ -338,6 +340,11 @@ fn scratch_dir() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// SIGKILL the child's whole process group (it was spawned as its own group leader).
+/// Elsewhere there are no groups: dropping the child (`kill_on_drop`) kills it instead.
+#[cfg(not(unix))]
+fn kill_group(_pid: Option<u32>) {}
+
+#[cfg(unix)]
 fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
         let _ = std::process::Command::new("kill")

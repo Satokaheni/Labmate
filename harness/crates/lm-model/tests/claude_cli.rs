@@ -1,95 +1,10 @@
-use std::path::{Path, PathBuf};
+mod common;
+
 use std::time::{Duration, Instant};
 
-use lm_model::config::{Auth, ModelConfig, Provider, Samplers};
-use lm_model::{ChatRequest, Finish, Message, ModelError, ToolSpec, client_for};
+use common::{Fake, cfg, fixture, req};
+use lm_model::{Finish, Message, ModelError, client_for};
 use tokio_util::sync::CancellationToken;
-
-static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// A scratch dir plus a wrapper script that points the fake at it.
-struct Fake {
-    dir: PathBuf,
-    cmd: String,
-}
-
-impl Fake {
-    fn new(mode: &str, reply: Option<&str>) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "lm-fake-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        if let Some(r) = reply {
-            std::fs::write(dir.join("reply.json"), r).unwrap();
-        }
-        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake_claude.sh");
-        let wrapper = dir.join("claude");
-        std::fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\nFAKE_DIR='{}' FAKE_MODE='{}' exec '{}' \"$@\"\n",
-                dir.display(),
-                mode,
-                fake.display()
-            ),
-        )
-        .unwrap();
-        std::process::Command::new("chmod")
-            .arg("+x")
-            .arg(&wrapper)
-            .status()
-            .unwrap();
-        Self {
-            cmd: wrapper.display().to_string(),
-            dir,
-        }
-    }
-    fn read(&self, f: &str) -> String {
-        std::fs::read_to_string(self.dir.join(f)).unwrap_or_default()
-    }
-}
-
-fn cfg(cmd: &str) -> ModelConfig {
-    ModelConfig {
-        name: "m".into(),
-        provider: Provider::ClaudeCli,
-        base_url: String::new(),
-        model_id: String::new(),
-        auth: Auth::None,
-        context_window: 32768,
-        max_tokens: 8192,
-        thinking_field: "thinking_budget_tokens".into(),
-        turn_budget: 0,
-        min_budget: 128,
-        effort: Some("low".into()),
-        cli_command: cmd.into(),
-        cli_model: Some("haiku".into()),
-        samplers: Samplers::default(),
-        chat_template_kwargs: None,
-        max_attempts: 3,
-        request_timeout_s: 30,
-    }
-}
-
-fn req(messages: Vec<Message>) -> ChatRequest {
-    ChatRequest {
-        messages,
-        tools: vec![ToolSpec {
-            name: "write_file".into(),
-            description: "Write a file".into(),
-            parameters: serde_json::json!({"type":"object"}),
-        }],
-    }
-}
-
-fn fixture() -> String {
-    std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_cli_real.json"),
-    )
-    .unwrap()
-}
 
 #[tokio::test]
 async fn argv_has_every_isolation_flag() {
@@ -251,4 +166,27 @@ async fn cancel_kills_the_process() {
         .unwrap_err();
     assert!(matches!(e, ModelError::Cancelled));
     assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn is_error_with_success_subtype_is_a_failed_attempt() {
+    let reply = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"duration_ms":30,"duration_api_ms":0,"num_turns":1,"result_index":0,"stop_reason":"stop_sequence","terminal_reason":"api_error","total_cost_usd":0,"modelUsage":{},"session_id":"s","uuid":"u","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0},"result":"Failed to authenticate: OAuth session expired"}"#;
+    let f = Fake::new("ok", Some(reply));
+    let mut c = cfg(&f.cmd);
+    c.max_attempts = 1;
+    let e = client_for(&c)
+        .unwrap()
+        .chat(
+            &req(vec![Message::User { text: "go".into() }]),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap_err();
+    match e {
+        ModelError::Exhausted { last, .. } => {
+            assert!(last.contains("OAuth session expired"), "{last}")
+        }
+        other => panic!("{other:?}"),
+    }
 }
