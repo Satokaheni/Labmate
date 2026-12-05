@@ -40,6 +40,8 @@ python bench/run.py summarize bench/runs/<name>
 python bench/run.py judge bench/runs/<name>          # list trials that need a verdict
 ```
 
+An e1 trial is skipped (no result row) when `$LABMATE_BENCH_DIR/e1-base` hasn't been built, so build it first with `bench/e1/make_e1.py build`.
+
 `--harness labmate` uses `harness/target/release/labmate` and `--config harness/config`. Point `--harness-config DIR` at another config directory. Runs marked `--plumbing` check the wiring only and never go in the table below.
 
 ## Results

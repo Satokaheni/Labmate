@@ -24,6 +24,7 @@ Known gaps:
 - Tool calls go through a JSON schema instead of native tool calling.
 - The desktop app's environment is scrubbed: every `CLAUDE*` variable plus `ANTHROPIC_BASE_URL`.
 - The stand-alone CLI login must be current.
+- Zach's global `CLAUDE.md` may still reach the model: `--setting-sources ""` doesn't stop CLAUDE.md discovery, only `--bare` does, and `--bare` needs an API key.
 
 ## Measurement
 
