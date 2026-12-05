@@ -540,6 +540,23 @@ async fn unverified_finish_is_refused_then_verified_finish_is_done() {
 }
 
 #[tokio::test]
+async fn tool_result_event_records_the_meta_the_guards_used() {
+    let env = Env::new();
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("shell", r#"{"command":"echo hi"}"#)]),
+        finish("done"),
+    ]));
+    let agent = guarded_agent(&env, model);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    let events = env.timeline(&r);
+    let result = events
+        .iter()
+        .find(|e| e.kind == EventKind::ToolResult)
+        .expect("a tool_result event");
+    assert_eq!(result.payload["meta"]["exit_code"], 0);
+}
+
+#[tokio::test]
 async fn text_only_answer_goes_through_guards() {
     let env = Env::new();
     let model = FakeModel::new(uniq(vec![

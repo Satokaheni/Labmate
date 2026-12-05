@@ -560,6 +560,7 @@ impl Agent {
                 "name": tc.name,
                 "is_error": out.is_error,
                 "content": content,
+                "meta": out.meta,
                 "duration_ms": t0.elapsed().as_millis() as u64,
             }),
         );
