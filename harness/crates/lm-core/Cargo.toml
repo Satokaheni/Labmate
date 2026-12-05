@@ -8,3 +8,13 @@ publish.workspace = true
 lm-model.workspace = true
 serde.workspace = true
 toml.workspace = true
+lm-tools = { path = "../lm-tools" }
+lm-store = { path = "../lm-store" }
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

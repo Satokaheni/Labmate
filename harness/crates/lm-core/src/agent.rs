@@ -1,0 +1,468 @@
+//! The agent loop: one goal as a series of model calls and tool calls, every step logged.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use lm_model::{ChatRequest, Finish, Message, ModelClient, ModelError, ToolCall, ToolSpec, Usage};
+use lm_store::{EventKind, SessionId, Store};
+use lm_tools::{Registry, ToolCtx, ToolOutput, cap};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::config::HarnessConfig;
+use crate::finish;
+
+const NUDGE: &str = "Reply with a tool call, or call finish with your answer.";
+/// How long a tool gets to wind down (kill its process tree) after the deadline cancels it.
+const TOOL_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Done,
+    Blocked,
+    Cancelled,
+    ModelError,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Done => "done",
+            Status::Blocked => "blocked",
+            Status::Cancelled => "cancelled",
+            Status::ModelError => "model_error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunStats {
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub failed_tool_calls: u32,
+    pub usage: Usage,
+    pub elapsed_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunResult {
+    pub status: Status,
+    pub answer: String,
+    pub session: SessionId,
+    pub stats: RunStats,
+}
+
+pub struct Agent {
+    model: Box<dyn ModelClient>,
+    registry: Registry,
+    store: Store,
+    cfg: HarnessConfig,
+    system_prompt: String,
+    model_name: String,
+}
+
+/// Event logging that never fails the run: the first store error warns on stderr, later ones are silent.
+struct Log<'a> {
+    store: &'a Store,
+    session: &'a SessionId,
+    warned: AtomicBool,
+}
+
+impl Log<'_> {
+    fn event(&self, kind: EventKind, payload: Value) {
+        if let Err(e) = self.store.append(self.session, kind, payload) {
+            self.warn_once(&e);
+        }
+    }
+}
+
+/// Stable 64-bit FNV-1a hash (hex) of the harness config and model name, stored with each session.
+fn config_hash(cfg: &HarnessConfig, model_name: &str) -> String {
+    let text = format!("{cfg:?}|{model_name}");
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Why a turn ended the run early.
+enum Stop {
+    Blocked(String),
+    Cancelled,
+    ModelError(String),
+}
+
+impl Agent {
+    /// `model_name` labels the session in the store and feeds the config hash.
+    pub fn new(
+        model: Box<dyn ModelClient>,
+        registry: Registry,
+        store: Store,
+        cfg: HarnessConfig,
+        system_prompt: String,
+        model_name: String,
+    ) -> Agent {
+        Agent {
+            model,
+            registry,
+            store,
+            cfg,
+            system_prompt,
+            model_name,
+        }
+    }
+
+    pub async fn run(&self, goal: &str, ws: &Path, cancel: CancellationToken) -> RunResult {
+        let mut history = Vec::new();
+        self.run_in(&mut history, goal, ws, cancel).await
+    }
+
+    /// Chat mode: runs `goal` on top of `history`, which keeps growing across calls.
+    pub async fn run_in(
+        &self,
+        history: &mut Vec<Message>,
+        goal: &str,
+        ws: &Path,
+        cancel: CancellationToken,
+    ) -> RunResult {
+        let started = Instant::now();
+        if history.is_empty() {
+            history.push(Message::System {
+                text: self
+                    .system_prompt
+                    .replace("{workspace}", &ws.display().to_string()),
+            });
+        }
+        history.push(Message::User { text: goal.into() });
+
+        let session = match self.store.new_session(
+            goal,
+            &self.model_name,
+            &config_hash(&self.cfg, &self.model_name),
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("warning: could not create session in the event log ({e})");
+                SessionId(String::new())
+            }
+        };
+        let log = Log {
+            store: &self.store,
+            session: &session,
+            warned: AtomicBool::new(false),
+        };
+        log.event(
+            EventKind::Goal,
+            json!({
+                "goal": goal,
+                "workspace": ws.display().to_string(),
+                "model": self.model_name,
+                "max_iterations": self.cfg.max_iterations,
+                "deadline_s": self.cfg.deadline_s,
+            }),
+        );
+
+        let mut stats = RunStats {
+            model_calls: 0,
+            tool_calls: 0,
+            failed_tool_calls: 0,
+            usage: Usage::default(),
+            elapsed_s: 0.0,
+        };
+        let outcome = self
+            .drive(history, ws, &cancel, started, &log, &mut stats)
+            .await;
+        let (status, answer) = match outcome {
+            Ok(answer) => (Status::Done, answer),
+            Err(Stop::Cancelled) => {
+                log.event(EventKind::Cancel, json!({}));
+                (Status::Cancelled, "Cancelled.".to_string())
+            }
+            Err(Stop::ModelError(m)) => (Status::ModelError, m),
+            Err(Stop::Blocked(reason)) => {
+                log.event(EventKind::Budget, json!({ "reason": reason }));
+                (Status::Blocked, blocked_answer(&reason, history))
+            }
+        };
+        stats.elapsed_s = started.elapsed().as_secs_f64();
+        log.event(
+            EventKind::End,
+            json!({
+                "status": status.as_str(),
+                "answer": answer,
+                "stats": {
+                    "model_calls": stats.model_calls,
+                    "tool_calls": stats.tool_calls,
+                    "failed_tool_calls": stats.failed_tool_calls,
+                    "usage": stats.usage,
+                    "elapsed_s": stats.elapsed_s,
+                },
+            }),
+        );
+        if let Err(e) = self.store.finish(&session, status.as_str()) {
+            log.warn_once(&e);
+        }
+        RunResult {
+            status,
+            answer,
+            session,
+            stats,
+        }
+    }
+
+    async fn drive(
+        &self,
+        history: &mut Vec<Message>,
+        ws: &Path,
+        cancel: &CancellationToken,
+        started: Instant,
+        log: &Log<'_>,
+        stats: &mut RunStats,
+    ) -> Result<String, Stop> {
+        let deadline = Duration::from_secs(self.cfg.deadline_s);
+        // Cancelled by the parent, or by us when the deadline expires mid-call.
+        let child = cancel.child_token();
+        let ctx = ToolCtx {
+            workspace: ws.to_path_buf(),
+            cancel: child.clone(),
+            result_chars: self.cfg.tool_result_chars,
+            shell_timeout: Duration::from_secs(self.cfg.shell_timeout_s),
+            searxng_url: self.cfg.searxng_url.clone(),
+        };
+        let mut specs: Vec<ToolSpec> = self.registry.specs();
+        specs.push(finish::spec());
+        let mut nudged = false;
+
+        loop {
+            if cancel.is_cancelled() {
+                return Err(Stop::Cancelled);
+            }
+            if stats.model_calls >= self.cfg.max_iterations {
+                return Err(Stop::Blocked(format!(
+                    "iteration budget of {} model calls used up",
+                    self.cfg.max_iterations
+                )));
+            }
+            let Some(remaining) = deadline
+                .checked_sub(started.elapsed())
+                .filter(|d| !d.is_zero())
+            else {
+                return Err(Stop::Blocked("deadline".into()));
+            };
+
+            let req = ChatRequest {
+                messages: history.clone(),
+                tools: specs.clone(),
+            };
+            log.event(
+                EventKind::ModelRequest,
+                json!({ "messages": req.messages, "tools": req.tools }),
+            );
+            stats.model_calls += 1;
+            let mut on_delta = |_| {};
+            let call =
+                tokio::time::timeout(remaining, self.model.chat(&req, &child, &mut on_delta));
+            let resp = match call.await {
+                Err(_) => {
+                    child.cancel();
+                    return Err(Stop::Blocked("deadline".into()));
+                }
+                Ok(Err(ModelError::Cancelled)) => return Err(Stop::Cancelled),
+                Ok(Err(e)) => return Err(Stop::ModelError(e.to_string())),
+                Ok(Ok(r)) => r,
+            };
+            stats.usage.prompt += resp.usage.prompt;
+            stats.usage.completion += resp.usage.completion;
+            stats.usage.cached += resp.usage.cached;
+            stats.usage.reasoning += resp.usage.reasoning;
+            log.event(
+                EventKind::ModelResponse,
+                json!({
+                    "text": resp.text,
+                    "reasoning": resp.reasoning,
+                    "tool_calls": resp.tool_calls,
+                    "finish": resp.finish,
+                    "usage": resp.usage,
+                    "attempts": resp.attempts,
+                    "elapsed_ms": resp.elapsed_ms,
+                }),
+            );
+            if resp.finish == Finish::Refusal {
+                let detail = if resp.text.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", resp.text)
+                };
+                return Err(Stop::ModelError(format!(
+                    "model refused the request{detail}"
+                )));
+            }
+            history.push(Message::Assistant {
+                text: resp.text.clone(),
+                reasoning: resp.reasoning.clone(),
+                tool_calls: resp.tool_calls.clone(),
+            });
+
+            if resp.tool_calls.is_empty() {
+                if !resp.text.trim().is_empty() {
+                    return Ok(resp.text);
+                }
+                if nudged {
+                    return Err(Stop::Blocked(
+                        "the model replied with neither a tool call nor an answer".into(),
+                    ));
+                }
+                nudged = true;
+                history.push(Message::User { text: NUDGE.into() });
+                continue;
+            }
+
+            for (i, tc) in resp.tool_calls.iter().enumerate() {
+                if let Some(answer) = self
+                    .run_call(tc, &ctx, &child, started, deadline, log, stats, history)
+                    .await?
+                {
+                    // Keep the history well-formed for chat mode: every call gets a result.
+                    for skipped in &resp.tool_calls[i + 1..] {
+                        history.push(Message::ToolResult {
+                            call_id: skipped.id.clone(),
+                            content: "not run: the run already finished".into(),
+                            is_error: false,
+                        });
+                    }
+                    return Ok(answer);
+                }
+            }
+        }
+    }
+
+    /// Runs one tool call and records its result. Returns `Some(answer)` when it was a valid `finish`.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_call(
+        &self,
+        tc: &ToolCall,
+        ctx: &ToolCtx,
+        child: &CancellationToken,
+        started: Instant,
+        deadline: Duration,
+        log: &Log<'_>,
+        stats: &mut RunStats,
+        history: &mut Vec<Message>,
+    ) -> Result<Option<String>, Stop> {
+        log.event(
+            EventKind::ToolCall,
+            json!({ "id": tc.id, "name": tc.name, "arguments": tc.arguments }),
+        );
+        stats.tool_calls += 1;
+        let t0 = Instant::now();
+
+        let raw = if tc.arguments.trim().is_empty() {
+            "{}"
+        } else {
+            &tc.arguments
+        };
+        let mut finished = None;
+        let mut deadline_hit = false;
+        let out = match serde_json::from_str::<Value>(raw) {
+            Err(e) => ToolOutput::err(format!(
+                "could not parse arguments for `{}` as JSON: {e}",
+                tc.name
+            )),
+            Ok(args) if tc.name == finish::NAME => match finish::answer(&args) {
+                Ok(a) => {
+                    finished = Some(a);
+                    ToolOutput::ok("finished")
+                }
+                Err(e) => ToolOutput::err(e),
+            },
+            Ok(args) => match self.registry.get(&tc.name) {
+                None => ToolOutput::err(format!("unknown tool `{}`", tc.name)),
+                Some(tool) => {
+                    let remaining = deadline.saturating_sub(started.elapsed());
+                    let fut = tool.call(args, ctx);
+                    tokio::pin!(fut);
+                    tokio::select! {
+                        out = &mut fut => out,
+                        _ = tokio::time::sleep(remaining) => {
+                            // Let the tool kill whatever it spawned before we drop it.
+                            child.cancel();
+                            deadline_hit = true;
+                            let _ = tokio::time::timeout(TOOL_GRACE, &mut fut).await;
+                            ToolOutput::err("interrupted: the run deadline passed")
+                        }
+                    }
+                }
+            },
+        };
+
+        let content = cap(&out.content, self.cfg.tool_result_chars);
+        if out.is_error {
+            stats.failed_tool_calls += 1;
+        }
+        log.event(
+            EventKind::ToolResult,
+            json!({
+                "id": tc.id,
+                "name": tc.name,
+                "is_error": out.is_error,
+                "content": content,
+                "duration_ms": t0.elapsed().as_millis() as u64,
+            }),
+        );
+        history.push(Message::ToolResult {
+            call_id: tc.id.clone(),
+            content,
+            is_error: out.is_error,
+        });
+        if deadline_hit {
+            return Err(Stop::Blocked("deadline".into()));
+        }
+        Ok(finished)
+    }
+}
+
+impl Log<'_> {
+    fn warn_once(&self, e: &lm_store::StoreError) {
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            eprintln!("warning: event log write failed ({e}); continuing without a full log");
+        }
+    }
+}
+
+/// "Stopped: <reason>. Last actions: <last 3 tool calls with ok/error>." Never claims success.
+fn blocked_answer(reason: &str, history: &[Message]) -> String {
+    let mut names = std::collections::HashMap::new();
+    let mut actions: Vec<(String, bool)> = Vec::new();
+    for m in history {
+        match m {
+            Message::Assistant { tool_calls, .. } => {
+                for tc in tool_calls {
+                    names.insert(tc.id.clone(), tc.name.clone());
+                }
+            }
+            Message::ToolResult {
+                call_id, is_error, ..
+            } => actions.push((
+                names.get(call_id).cloned().unwrap_or_else(|| "?".into()),
+                *is_error,
+            )),
+            _ => {}
+        }
+    }
+    let last: Vec<String> = actions
+        .iter()
+        .rev()
+        .take(3)
+        .rev()
+        .map(|(n, err)| format!("{n} {}", if *err { "error" } else { "ok" }))
+        .collect();
+    let last = if last.is_empty() {
+        "none".to_string()
+    } else {
+        last.join(", ")
+    };
+    format!("Stopped: {reason}. Last actions: {last}.")
+}

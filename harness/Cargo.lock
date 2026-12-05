@@ -757,8 +757,15 @@ version = "0.1.0"
 name = "lm-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "lm-model",
+ "lm-store",
+ "lm-tools",
  "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
  "toml",
 ]
 
