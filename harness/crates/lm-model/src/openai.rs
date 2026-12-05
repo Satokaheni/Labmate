@@ -124,7 +124,14 @@ impl OpenAiClient {
                 match ev {
                     SseEvent::Done => return Ok(acc.finish()),
                     SseEvent::Data(d) => match serde_json::from_str::<Value>(&d) {
-                        Ok(v) => acc.apply(&v, on_delta),
+                        Ok(v) => {
+                            if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+                                return Err(AttemptError::Fatal(ModelError::Stream {
+                                    message: stream_error_message(err),
+                                }));
+                            }
+                            acc.apply(&v, on_delta);
+                        }
                         Err(e) => {
                             return Err(AttemptError::Retry(format!("bad stream chunk: {e}")));
                         }
@@ -179,6 +186,18 @@ impl ModelClient for OpenAiClient {
             attempts: self.max_attempts,
             last,
         })
+    }
+}
+
+/// The text of a stream `error` object: its `message` when it has one, else the
+/// object itself as JSON.
+fn stream_error_message(err: &Value) -> String {
+    match err.get("message").and_then(Value::as_str) {
+        Some(m) => m.to_string(),
+        None => match err.as_str() {
+            Some(s) => s.to_string(),
+            None => err.to_string(),
+        },
     }
 }
 

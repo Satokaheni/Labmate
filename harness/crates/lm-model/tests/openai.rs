@@ -188,6 +188,32 @@ async fn client_error_4xx_is_terminal() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn stream_error_object_is_terminal_with_message() {
+    let server = MockServer::start().await;
+    let body = sse(
+        &[
+            r#"{"error":{"code":400,"message":"the request exceeds the available context size","type":"exceed_context_size_error"}}"#,
+        ],
+        false,
+    );
+    Mock::given(method("POST"))
+        .respond_with(sse_resp(body))
+        .mount(&server)
+        .await;
+    let (r, _) = run(&server, &cfg(&server.uri())).await;
+    match &r {
+        Err(ModelError::Stream { message }) => {
+            assert!(
+                message.contains("exceeds the available context size"),
+                "{message}"
+            );
+        }
+        other => panic!("expected ModelError::Stream, got {other:?}"),
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
 struct Seq(std::sync::atomic::AtomicUsize, Vec<ResponseTemplate>);
 impl Respond for Seq {
     fn respond(&self, _: &Request) -> ResponseTemplate {
