@@ -560,3 +560,36 @@ fn loop_detection_off_gives_no_signal() {
         assert_eq!(read_same(&mut g), None);
     }
 }
+
+#[test]
+fn run_tests_after_each_new_edit_is_not_a_loop() {
+    let mut g = guards(loop_cfg());
+    for i in 0..4 {
+        let w = ToolOutput::ok("wrote");
+        g.observe(
+            "edit_file",
+            &json!({"path": "a.py", "old": format!("v{i}"), "new": format!("v{}", i + 1)}),
+            &w,
+        );
+        let out = ToolOutput::ok("1 failed").with_meta(json!({"passed": false, "exit_code": 1}));
+        assert_eq!(g.observe("run_tests", &json!({}), &out), None, "run {i}");
+    }
+}
+
+#[test]
+fn identical_repeated_writes_are_still_a_loop() {
+    use lm_core::guards::LoopSignal;
+    let mut g = guards(loop_cfg());
+    let args = json!({"path": "a.py", "content": "x"});
+    let out = ToolOutput::ok("wrote");
+    assert_eq!(g.observe("write_file", &args, &out), None);
+    assert_eq!(g.observe("write_file", &args, &out), None);
+    assert!(matches!(
+        g.observe("write_file", &args, &out),
+        Some(LoopSignal::Nudge(_))
+    ));
+    assert!(matches!(
+        g.observe("write_file", &args, &out),
+        Some(LoopSignal::Stop(_))
+    ));
+}

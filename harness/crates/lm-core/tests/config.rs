@@ -152,3 +152,12 @@ fn bad_research_pattern_is_config_error() {
         "{e}"
     );
 }
+
+#[test]
+fn loop_repeat_below_two_is_config_error() {
+    let e = load_harness_with(&minimal_dir(), &sets(&["guards.loop_repeat=1"]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("guards.loop_repeat"), "{e}");
+    assert!(load_harness_with(&minimal_dir(), &sets(&["guards.loop_repeat=2"])).is_ok());
+}

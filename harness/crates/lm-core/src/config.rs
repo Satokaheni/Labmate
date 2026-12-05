@@ -113,6 +113,15 @@ pub fn load_harness_with(dir: &Path, sets: &[String]) -> Result<HarnessConfig, C
             });
         }
     }
+    if cfg.guards.loop_repeat < 2 {
+        return Err(ConfigError::Invalid {
+            file,
+            message: format!(
+                "guards.loop_repeat must be at least 2, got {}",
+                cfg.guards.loop_repeat
+            ),
+        });
+    }
     Ok(cfg)
 }
 

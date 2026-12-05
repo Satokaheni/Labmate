@@ -170,7 +170,10 @@ pub struct Guards {
     got_source: bool,
     seen_urls: HashSet<String>,
     /// How often each (tool, arguments, result) signature has come up this goal.
-    signatures: HashMap<(String, String, u64), u32>,
+    /// Bumped by every successful write or edit; part of every other tool's loop signature, so
+    /// the same failing `run_tests` after a new edit is progress, not a loop.
+    epoch: u64,
+    signatures: HashMap<(String, String, u64, u64), u32>,
     test_runner: Regex,
     interpreter: Regex,
 }
@@ -201,6 +204,7 @@ impl Guards {
             research_goal: is_research_goal(goal, &patterns),
             got_source: false,
             seen_urls: HashSet::new(),
+            epoch: 0,
             signatures: HashMap::new(),
             test_runner: Regex::new(
                 r"(?i)\b(pytest|unittest|cargo\s+test|go\s+test|npm\s+test|dotnet\s+test)\b",
@@ -222,17 +226,28 @@ impl Guards {
             self.observe_verification(name, args, out);
         }
         self.observe_web(name, args, out);
-        self.observe_loop(name, args, out)
+        let edit = matches!(name, "write_file" | "edit_file");
+        if edit && !out.is_error {
+            self.epoch += 1;
+        }
+        self.observe_loop(name, args, out, edit)
     }
 
     /// Counts the call's signature: tool name, arguments (canonical JSON) and a hash of the result.
-    fn observe_loop(&mut self, name: &str, args: &Value, out: &ToolOutput) -> Option<LoopSignal> {
+    fn observe_loop(
+        &mut self,
+        name: &str,
+        args: &Value,
+        out: &ToolOutput,
+        edit: bool,
+    ) -> Option<LoopSignal> {
         if !self.cfg.loop_detection {
             return None;
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         out.content.hash(&mut h);
-        let key = (name.to_string(), args.to_string(), h.finish());
+        let epoch = if edit { 0 } else { self.epoch };
+        let key = (name.to_string(), args.to_string(), h.finish(), epoch);
         let n = {
             let c = self.signatures.entry(key).or_insert(0);
             *c += 1;

@@ -639,10 +639,16 @@ async fn loop_stop_ends_blocked_with_reason() {
     assert_all_calls_answered(&history);
     let reqs = model.requests();
     let last = reqs[3].messages.last().cloned().unwrap();
-    assert!(matches!(&last, Message::User { text } if text == NUDGE_READ), "{last:?}");
+    assert!(
+        matches!(&last, Message::User { text } if text == NUDGE_READ),
+        "{last:?}"
+    );
     // The nudge comes after the turn's tool result, never between results.
     let n = reqs[3].messages.len();
-    assert!(matches!(reqs[3].messages[n - 2], Message::ToolResult { .. }));
+    assert!(matches!(
+        reqs[3].messages[n - 2],
+        Message::ToolResult { .. }
+    ));
     let ev: Vec<_> = env
         .timeline(&r)
         .into_iter()
@@ -711,7 +717,26 @@ async fn repeated_malformed_call_is_caught() {
     let agent = loop_agent(&env, model);
     let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
     assert_eq!(r.status, Status::Blocked);
-    assert!(r.answer.contains("loop: read_file repeated 4 times"), "{}", r.answer);
+    assert!(
+        r.answer.contains("loop: read_file repeated 4 times"),
+        "{}",
+        r.answer
+    );
+    assert_eq!(r.stats.failed_tool_calls, 4);
+}
+
+#[tokio::test]
+async fn repeated_unknown_tool_call_is_stopped() {
+    let env = Env::new();
+    let model = FakeModel::new(uniq(vec![calls(&[("nope", "{}")]); 6]));
+    let agent = loop_agent(&env, model);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Blocked);
+    assert!(
+        r.answer.contains("loop: nope repeated 4 times"),
+        "{}",
+        r.answer
+    );
 }
 
 #[tokio::test]

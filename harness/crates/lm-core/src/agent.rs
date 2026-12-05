@@ -42,7 +42,7 @@ pub struct RunStats {
     pub model_calls: u32,
     pub tool_calls: u32,
     pub failed_tool_calls: u32,
-    /// Final answers a guard sent back, plus guard nudges.
+    /// Final answers a guard sent back (`refuse` actions only; nudges and stops are logged, not counted).
     pub guard_refusals: u32,
     pub usage: Usage,
     pub elapsed_s: f64,
@@ -550,7 +550,7 @@ impl Agent {
         }
 
         let content = cap(&out.content, self.cfg.tool_result_chars);
-        if out.is_error && !refused && stop.is_none() {
+        if out.is_error && !refused && !matches!(stop, Some(Stop::GuardBlocked { .. })) {
             stats.failed_tool_calls += 1;
         }
         log.event(
