@@ -205,3 +205,32 @@ def test_missing_command_is_reported(tmp_path):
     (tmp_path / "engine").mkdir()
     ok, tail = e1._run_tests(tmp_path, ["no-such-cargo-xyz"], timeout=5)
     assert ok is False and "could not start" in tail
+
+
+def test_exception_in_communicate_kills_the_test_group(tmp_path, monkeypatch):
+    import subprocess
+
+    (tmp_path / "engine").mkdir()
+    pidfile = tmp_path / "child.pid"
+
+    class BoomPopen(subprocess.Popen):
+        def communicate(self, *a, **kw):
+            deadline = time.monotonic() + 10
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            time.sleep(0.2)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess, "Popen", BoomPopen)
+    with pytest.raises(KeyboardInterrupt):
+        e1._run_tests(tmp_path, ["sh", "-c", f"sleep 300 & echo $! > {pidfile}; wait"], timeout=60)
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    raise AssertionError(f"test child {pid} orphaned")

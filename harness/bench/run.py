@@ -23,7 +23,9 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="config dir for --harness labmate (default: harness/config)",
     )
-    run.add_argument("--model", default="stub")
+    run.add_argument(
+        "--model", default=None, help="model name from models.toml (required for --harness labmate)"
+    )
     run.add_argument("--goals", required=True, help="comma-separated goal ids, e.g. g1,g3")
     run.add_argument(
         "--trials",

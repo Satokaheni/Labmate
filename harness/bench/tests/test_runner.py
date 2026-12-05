@@ -1,15 +1,17 @@
 """Trial runner: one harness subprocess per trial, fresh fixtures, timeout kills the group, judging."""
 
+import hashlib
 import json
 import os
 import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from labbench import judge
+from labbench import judge, runner
 from labbench.runner import load_goals, load_results, render_prompt, run_trials, trial_dir
 from labbench.stats import summary_text
 
@@ -24,6 +26,8 @@ STUB_GOOD = _stub("good")
 STUB_IDLE = _stub("idle")
 STUB_HANG = _stub("hang")
 STUB_DIRTY = _stub("dirty")
+STUB_EXIT2 = _stub("exit2")
+STUB_MODEL_ERROR = _stub("model_error")
 
 
 def _alive(pid: int) -> bool:
@@ -137,3 +141,266 @@ def test_price_per_hour_is_stored_and_drives_cost(tmp_path):
     unpriced = tmp_path / "unpriced"
     run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=unpriced)
     assert "cost" not in summary_text([unpriced])
+
+
+def _stub_argv(out: Path, goal: str = "g1", trial: int = 1) -> dict:
+    return json.loads((trial_dir(out, goal, trial) / "stub_argv.json").read_text())
+
+
+# C1: a relative --out must not put relative paths into the goal prompt.
+def test_relative_out_gives_absolute_workspace_in_prompt(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=Path("bench/runs/smoke"))
+    rec = _stub_argv(tmp_path / "bench" / "runs" / "smoke")
+    ws = Path(rec["workspace"])
+    assert ws.is_absolute() and ws.parent.parent.parent == (tmp_path / "bench/runs/smoke").resolve()
+    assert str(ws / "ab_buggy.py") in rec["goal"]
+    assert "bench/runs/smoke/trials" in rec["goal"] and rec["goal"].split("Review ")[1][0] == "/"
+    meta = json.loads((tmp_path / "bench/runs/smoke/meta.json").read_text())
+    assert meta["run_id"] == "smoke"
+
+
+def test_out_naming_an_existing_file_is_a_clear_error(tmp_path):
+    out = tmp_path / "afile"
+    out.write_text("not a directory")
+    with pytest.raises(ValueError, match="existing file"):
+        run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
+    assert out.read_text() == "not a directory"
+
+
+# I1: the harness gets its own deadline, a margin below the runner's cap.
+def test_runner_passes_deadline_a_margin_below_the_cap(tmp_path):
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out, cap_s=600)
+    rec = _stub_argv(out)
+    assert rec["deadline_s"] == 580
+    assert ["--deadline-s", "580"] == rec["argv"][rec["argv"].index("--deadline-s") :][:2]
+
+
+def test_deadline_margin_has_a_floor_of_30_seconds(tmp_path):
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out, cap_s=40)
+    assert _stub_argv(out)["deadline_s"] == 30
+
+
+# I2b: Ctrl-C (or any exception) inside communicate() must not orphan the trial's process.
+def _boom_popen(marker: str):
+    class BoomPopen(subprocess.Popen):
+        def communicate(self, *a, **kw):
+            if marker in str(self.args):
+                deadline = time.monotonic() + 10
+                while not Path(os.environ["BOOM_WAIT_FILE"]).exists():
+                    assert time.monotonic() < deadline, "child never started"
+                    time.sleep(0.05)
+                raise KeyboardInterrupt
+            return super().communicate(*a, **kw)
+
+    return BoomPopen
+
+
+def _wait_dead(pids, timeout=8.0):
+    deadline = time.monotonic() + timeout
+    while any(_alive(p) for p in pids) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not any(_alive(p) for p in pids)
+
+
+def test_exception_in_communicate_kills_the_trial_group(tmp_path, monkeypatch):
+    out = tmp_path / "r"
+    monkeypatch.setenv("BOOM_WAIT_FILE", str(trial_dir(out, "g1", 1) / "stub_state.json"))
+    monkeypatch.setattr(subprocess, "Popen", _boom_popen("stub_harness.py"))
+    with pytest.raises(KeyboardInterrupt):
+        run_trials(harness=STUB_HANG, goals=["g1"], trials=1, out=out)
+    pids = json.loads((trial_dir(out, "g1", 1) / "stub_state.json").read_text())["pids"]
+    assert _wait_dead(pids.values()), f"orphaned: {pids}"
+
+
+# I5: the record proves what was measured.
+def _write_config(tmp_path: Path, models_toml: str) -> Path:
+    cfg = tmp_path / "cfg"
+    (cfg / "prompts").mkdir(parents=True)
+    (cfg / "models.toml").write_text(models_toml)
+    (cfg / "harness.toml").write_text('tools = ["shell"]\nsystem_prompt = "prompts/system.md"\n')
+    (cfg / "prompts" / "system.md").write_text("You are a test prompt {workspace} {tools}.")
+    return cfg
+
+
+MODELS_OPENAI = '[m]\nprovider = "openai"\nbase_url = "http://127.0.0.1:1/v1"\n'
+MODELS_CLAUDE = '[cc]\nprovider = "claude_cli"\ncli_command = "claude"\neffort = "low"\n'
+
+
+def test_run_dir_holds_a_copy_of_the_harness_config(tmp_path):
+    cfg = _write_config(tmp_path, MODELS_OPENAI)
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out, harness_config=cfg)
+    assert (out / "config" / "models.toml").read_text() == MODELS_OPENAI
+    assert (out / "config" / "prompts" / "system.md").is_file()
+    # later edits to the live config do not touch the recorded copy
+    (cfg / "models.toml").write_text("changed")
+    assert (out / "config" / "models.toml").read_text() == MODELS_OPENAI
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        **{"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"},
+    }
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=env
+    ).stdout
+
+
+def test_git_state_reports_commit_and_dirty_tree(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "harness").mkdir(parents=True)
+    _git(repo, "init", "-q")
+    (repo / "harness" / "a.rs").write_text("fn main() {}\n")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "init")
+    clean = runner.git_state(repo / "harness")
+    assert clean["dirty"] is False and clean["status"] == "" and len(clean["commit"]) == 40
+    (repo / "harness" / "a.rs").write_text("fn main() { 1; }\n")
+    (repo / "harness" / "new.rs").write_text("x")
+    dirty = runner.git_state(repo / "harness")
+    assert dirty["dirty"] is True
+    assert " M harness/a.rs" in dirty["status"] and "?? harness/new.rs" in dirty["status"]
+    assert dirty["commit"] == clean["commit"]
+
+
+def test_meta_records_git_state(tmp_path):
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
+    meta = json.loads((out / "meta.json").read_text())
+    assert isinstance(meta["dirty"], bool)
+    assert "git_status" in meta and "harness_commit" in meta
+
+
+def test_binary_info_hashes_and_flags_newer_sources(tmp_path):
+    binary = tmp_path / "labmate"
+    binary.write_bytes(b"binary-bytes")
+    crates = tmp_path / "crates" / "lm-core" / "src"
+    crates.mkdir(parents=True)
+    old, new = crates / "old.rs", crates / "new.rs"
+    old.write_text("a")
+    new.write_text("b")
+    (crates / "notes.txt").write_text("not rust")
+    os.utime(binary, (1_000_000, 1_000_000))
+    os.utime(old, (900_000, 900_000))
+    os.utime(new, (1_000_500, 1_000_500))
+    os.utime(crates / "notes.txt", (2_000_000, 2_000_000))
+    info = runner.binary_info(binary, tmp_path / "crates")
+    assert info["sha256"] == hashlib.sha256(b"binary-bytes").hexdigest()
+    assert info["mtime"] == 1_000_000
+    assert info["newer_sources"] == [str(new)]
+    os.utime(new, (999_000, 999_000))
+    assert runner.binary_info(binary, tmp_path / "crates")["newer_sources"] == []
+
+
+def test_labmate_run_records_binary_and_warns_when_stale(tmp_path, monkeypatch, capsys):
+    fake = tmp_path / "labmate-fake"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(runner, "LABMATE_BIN", fake)
+    monkeypatch.setattr(
+        runner,
+        "binary_info",
+        lambda b, c: {"path": str(b), "sha256": "abc", "mtime": 1, "newer_sources": ["x.rs"]},
+    )
+    out = tmp_path / "r"
+    run_trials(
+        harness="labmate",
+        goals=["g1"],
+        trials=1,
+        out=out,
+        model="m",
+        harness_config=_write_config(tmp_path, MODELS_OPENAI),
+        plumbing=True,
+    )
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["binary"]["sha256"] == "abc"
+    assert any("newer than the binary" in w for w in meta["warnings"])
+    assert "newer than the binary" in capsys.readouterr().err
+
+
+# M3: a claude_cli model is always a plumbing run.
+def test_claude_cli_model_is_forced_to_plumbing(tmp_path):
+    cfg = _write_config(tmp_path, MODELS_CLAUDE)
+    out = tmp_path / "r"
+    run_trials(
+        harness=STUB_GOOD,
+        goals=["g1"],
+        trials=1,
+        out=out,
+        model="cc",
+        plumbing=False,
+        harness_config=cfg,
+    )
+    assert json.loads((out / "meta.json").read_text())["plumbing"] is True
+    (row,) = load_results(out)
+    assert row["plumbing"] is True
+    assert "plumbing check" in summary_text([out])
+
+
+def test_non_claude_model_is_not_forced_to_plumbing(tmp_path):
+    cfg = _write_config(tmp_path, MODELS_OPENAI)
+    out = tmp_path / "r"
+    run_trials(
+        harness=STUB_GOOD,
+        goals=["g1"],
+        trials=1,
+        out=out,
+        model="m",
+        plumbing=False,
+        harness_config=cfg,
+    )
+    assert json.loads((out / "meta.json").read_text())["plumbing"] is False
+
+
+# M4: no silent stub model, and an exit-2 trial aborts the run.
+def test_labmate_preset_requires_a_model(tmp_path, monkeypatch):
+    fake = tmp_path / "labmate-fake"
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    monkeypatch.setattr(runner, "LABMATE_BIN", fake)
+    with pytest.raises(ValueError, match="--model is required"):
+        run_trials(harness="labmate", goals=["g1"], trials=1, out=tmp_path / "r")
+    assert not (tmp_path / "r").exists()
+
+
+def test_exit_2_aborts_the_run_and_shows_the_stderr_tail(tmp_path):
+    out = tmp_path / "r"
+    with pytest.raises(ValueError, match="unknown model") as exc:
+        run_trials(harness=STUB_EXIT2, goals=["g1", "g3"], trials=3, out=out)
+    assert "exit 2" in str(exc.value)
+    rows = load_results(out)
+    assert len(rows) == 1 and rows[0]["exit"] == 2
+    meta = json.loads((out / "meta.json").read_text())
+    assert "exit 2" in meta["aborted"] and meta["end"] is not None
+
+
+# M1: infrastructure errors stop a run early instead of burning all of it.
+def test_three_consecutive_model_errors_stop_the_run(tmp_path, capsys):
+    out = tmp_path / "r"
+    run_trials(harness=STUB_MODEL_ERROR, goals=["g1", "g3"], trials=5, out=out)
+    rows = load_results(out)
+    assert len(rows) == 3 and all(r["status"] == "model_error" for r in rows)
+    err = capsys.readouterr().err
+    assert "3 consecutive" in err and "model_error" in err
+    meta = json.loads((out / "meta.json").read_text())
+    assert "3 consecutive" in meta["aborted"] and meta["end"] is not None
+
+
+def test_a_good_trial_resets_the_model_error_streak(tmp_path, monkeypatch):
+    statuses = iter(["model_error", "model_error", "done", "model_error", "model_error", "done"])
+    real = runner._run_trial
+
+    def fake(*args, **kwargs):
+        row = real(*args, **kwargs)
+        row["status"] = next(statuses)
+        return row
+
+    monkeypatch.setattr(runner, "_run_trial", fake)
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=6, out=out)
+    assert len(load_results(out)) == 6

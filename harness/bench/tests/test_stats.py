@@ -130,3 +130,19 @@ def test_summary_omits_cost_without_price(tmp_path):
     text = summary_text([run])
     assert "wall 0.500 h" in text
     assert "cost" not in text
+
+
+def test_errors_column_counts_infrastructure_failures(tmp_path):
+    rows = [
+        _row(trial=1),
+        _row(trial=2, status="model_error", check_pass=False),
+        _row(trial=3, status="error", check_pass=False),
+        _row(trial=4, status="blocked"),
+    ]
+    text = summary_text([_write_run(tmp_path / "r", rows)])
+    header = next(line for line in text.splitlines() if line.startswith("goal"))
+    assert "errors" in header
+    line = next(ln for ln in text.splitlines() if ln.startswith("g1"))
+    timeouts, errors, blocked, pending = line.split()[-4:]
+    assert header.split()[-4:] == ["timeouts", "errors", "blocked", "pending"]
+    assert (timeouts, errors, blocked, pending) == ("0", "2", "1", "0")

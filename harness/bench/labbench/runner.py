@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +26,10 @@ STUB_PATH = BENCH_DIR / "stub" / "stub_harness.py"
 GRACE_S = 5.0
 LABMATE_BIN = HARNESS_DIR / "target" / "release" / "labmate"
 DEFAULT_HARNESS_CONFIG = HARNESS_DIR / "config"
+DEADLINE_MARGIN_S = 20
+MIN_DEADLINE_S = 30
+MAX_CONSECUTIVE_MODEL_ERRORS = 3
+CRATES_DIR = HARNESS_DIR / "crates"
 E1_MISSING_MSG = "skipping e1: base copy not found at {path}; run bench/e1/make_e1.py build"
 PRESETS = {"stub": f"{shlex.quote(sys.executable)} {shlex.quote(str(STUB_PATH))} --mode good"}
 
@@ -94,6 +100,18 @@ def _kill_group(proc: subprocess.Popen, grace_s: float = GRACE_S) -> None:
     _signal_group(pgid, signal.SIGKILL)
 
 
+def _kill_and_release(proc: subprocess.Popen) -> None:
+    """Kill the group after an unexpected exception, then reap the leader and close its pipes."""
+    _kill_group(proc)
+    try:
+        proc.wait(timeout=GRACE_S)
+    except subprocess.TimeoutExpired:
+        pass
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe is not None:
+            pipe.close()
+
+
 def _parse_harness(stdout: str) -> dict | None:
     text = stdout.strip()
     if not text:
@@ -108,18 +126,57 @@ def _parse_harness(stdout: str) -> dict | None:
     return None
 
 
-def _harness_commit() -> str | None:
-    try:
-        out = subprocess.run(
-            ["git", "-C", str(HARNESS_DIR), "log", "-1", "--format=%H", "--", "."],
+def git_state(harness_dir: Path) -> dict:
+    """Commit that last touched `harness_dir`, plus `git status --porcelain` for it.
+
+    Without git (or outside a repo) the commit is None and the tree counts as dirty: a run
+    whose code state is unknown must not look clean.
+    """
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(harness_dir), *args],
             capture_output=True,
             text=True,
             check=True,
-            timeout=10,
-        )
+            timeout=30,
+        ).stdout
+
+    try:
+        commit = git("log", "-1", "--format=%H", "--", ".").strip() or None
+        status = git("status", "--porcelain", "--", ".").rstrip("\n")
     except (OSError, subprocess.SubprocessError):
+        return {"commit": None, "status": None, "dirty": True}
+    return {"commit": commit, "status": status, "dirty": bool(status)}
+
+
+def binary_info(binary: Path, crates_dir: Path) -> dict:
+    """sha256 and mtime of the harness binary, and any crate source newer than it."""
+    binary = Path(binary)
+    mtime = binary.stat().st_mtime
+    newer = sorted(str(p) for p in Path(crates_dir).rglob("*.rs") if p.stat().st_mtime > mtime)
+    return {
+        "path": str(binary),
+        "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "mtime": mtime,
+        "newer_sources": newer,
+    }
+
+
+def _model_provider(config_dir: Path | None, model: str) -> str | None:
+    """The `provider` of `model` in `<config_dir>/models.toml`, or None if it cannot be read."""
+    if config_dir is None:
         return None
-    return out.stdout.strip() or None
+    try:
+        data = tomllib.loads((Path(config_dir) / "models.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    entry = data.get(model)
+    return entry.get("provider") if isinstance(entry, dict) else None
+
+
+class RunAborted(ValueError):
+    """The run stopped on a trial that exited 2; the run directory keeps what was recorded."""
 
 
 def _run_trial(
@@ -152,6 +209,8 @@ def _run_trial(
         model,
         "--store",
         str(store),
+        "--deadline-s",
+        str(max(MIN_DEADLINE_S, int(cap_s) - DEADLINE_MARGIN_S)),
         "--json",
         *extra_args,
     ]
@@ -162,11 +221,16 @@ def _run_trial(
     )
     timed_out = False
     try:
-        stdout, stderr = proc.communicate(timeout=cap_s)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_group(proc)
-        stdout, stderr = proc.communicate()
+        try:
+            stdout, stderr = proc.communicate(timeout=cap_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_group(proc)
+            stdout, stderr = proc.communicate()
+    except BaseException:
+        # Ctrl-C or any other failure: the trial runs in its own session, so it would be orphaned.
+        _kill_and_release(proc)
+        raise
     elapsed = round(time.monotonic() - t0, 3)
 
     (tdir / "stderr.log").write_text(stderr or "")
@@ -201,7 +265,7 @@ def run_trials(
     goals: list[str],
     trials: int | None,
     out: Path,
-    model: str = "stub",
+    model: str | None = None,
     plumbing: bool = False,
     server_info: dict | None = None,
     cap_s: float | None = None,
@@ -211,17 +275,51 @@ def run_trials(
     """Run trials of each goal.
 
     `trials` (None = each goal's goals.toml default) and `cap_s` (None = each goal's cap)
-    override the defaults. Refuses an `out` directory that exists and is non-empty.
+    override the defaults. `out` is made absolute first: goal prompts embed workspace paths,
+    and the agent's file tools resolve a relative path against the workspace. Refuses an `out`
+    that is a file or a non-empty directory. The run directory records what was measured: a
+    copy of the harness config, the git state, and (for the labmate preset) the binary.
     """
-    out = Path(out)
+    out = Path(out).resolve()
     cfg = load_goals()
     for goal in goals:
         if goal not in cfg:
             raise ValueError(f"unknown goal: {goal!r}")
+    if out.is_file():
+        raise ValueError(f"--out names an existing file, not a directory: {out}")
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"refusing to reuse non-empty run directory: {out}")
+    if harness == "labmate" and not model:
+        raise ValueError(
+            "--model is required with --harness labmate (a model name from models.toml)"
+        )
+    model = model or "stub"
     harness_cmd, extra_args = resolve_harness(harness, harness_config)
+    config_dir = (
+        Path(harness_config)
+        if harness_config
+        else (DEFAULT_HARNESS_CONFIG if harness == "labmate" else None)
+    )
+    warnings: list[str] = []
+    if _model_provider(config_dir, model) == "claude_cli":
+        plumbing = True  # a Claude-backed run is never a benchmark result
+    binary = None
+    if harness == "labmate":
+        binary = binary_info(LABMATE_BIN, CRATES_DIR)
+        if binary["newer_sources"]:
+            names = ", ".join(Path(p).name for p in binary["newer_sources"][:5])
+            warnings.append(
+                f"{len(binary['newer_sources'])} harness source file(s) are newer than the "
+                f"binary ({names}); rebuild with cargo build --release before trusting this run"
+            )
     out.mkdir(parents=True, exist_ok=True)
+    if config_dir is not None and Path(config_dir).is_dir():
+        shutil.copytree(config_dir, out / "config")
+    git = git_state(HARNESS_DIR)
+    if git["dirty"]:
+        warnings.append("the harness working tree has uncommitted changes (see git_status)")
+    for w in warnings:
+        print(f"warning: {w}", file=sys.stderr)
     run_id = out.name
     meta = {
         "run_id": run_id,
@@ -231,35 +329,70 @@ def run_trials(
         "plumbing": plumbing,
         "server_info": server_info,
         "price_per_hour": price_per_hour,
-        "harness_commit": _harness_commit(),
+        "harness_commit": git["commit"],
+        "dirty": git["dirty"],
+        "git_status": git["status"],
+        "binary": binary,
+        "warnings": warnings,
+        "aborted": None,
         "start": dt.datetime.now(dt.UTC).isoformat(),
         "end": None,
     }
-    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+
+    def save_meta() -> None:
+        (out / "meta.json").write_text(json.dumps(meta, indent=2))
+
+    save_meta()
     write_results(out, [])
 
-    for goal in goals:
-        goal_cfg = cfg[goal]
-        if goal == "e1" and not e1.base_dir().is_dir():
-            print(E1_MISSING_MSG.format(path=e1.base_dir()), file=sys.stderr)
-            continue
-        goal_cap = cap_s if cap_s is not None else goal_cfg["cap_s"]
-        goal_trials = trials if trials is not None else goal_cfg["trials"]
-        for trial in range(1, goal_trials + 1):
-            row = _run_trial(
-                harness_cmd,
-                extra_args,
-                goal,
-                goal_cfg,
-                trial,
-                out,
-                model=model,
-                cap_s=goal_cap,
-                plumbing=plumbing,
-                run_id=run_id,
-            )
-            with (out / "results.jsonl").open("a") as fh:
-                fh.write(json.dumps(row) + "\n")
+    streak = 0  # consecutive model_error trials
+    try:
+        for goal in goals:
+            goal_cfg = cfg[goal]
+            if goal == "e1" and not e1.base_dir().is_dir():
+                print(E1_MISSING_MSG.format(path=e1.base_dir()), file=sys.stderr)
+                continue
+            goal_cap = cap_s if cap_s is not None else goal_cfg["cap_s"]
+            goal_trials = trials if trials is not None else goal_cfg["trials"]
+            for trial in range(1, goal_trials + 1):
+                row = _run_trial(
+                    harness_cmd,
+                    extra_args,
+                    goal,
+                    goal_cfg,
+                    trial,
+                    out,
+                    model=model,
+                    cap_s=goal_cap,
+                    plumbing=plumbing,
+                    run_id=run_id,
+                )
+                with (out / "results.jsonl").open("a") as fh:
+                    fh.write(json.dumps(row) + "\n")
+                if row["exit"] == 2:
+                    # Exit 2 is a usage or config error (bad model name, unknown tool): every
+                    # later trial would fail the same way.
+                    tail = _stderr_tail(trial_dir(out, goal, trial))
+                    meta["aborted"] = f"{goal} trial {trial} exit 2: {tail}"
+                    raise RunAborted(
+                        f"{goal} trial {trial} exit 2 (usage or config error); run aborted. "
+                        f"stderr tail:\n{tail}"
+                    )
+                streak = streak + 1 if row["status"] == "model_error" else 0
+                if streak >= MAX_CONSECUTIVE_MODEL_ERRORS:
+                    msg = (
+                        f"stopping: {streak} consecutive trials ended model_error (the model "
+                        "server or tunnel is probably down); fix it and rerun"
+                    )
+                    meta["aborted"] = msg
+                    print(msg, file=sys.stderr)
+                    return
+    finally:
+        meta["end"] = dt.datetime.now(dt.UTC).isoformat()
+        save_meta()
 
-    meta["end"] = dt.datetime.now(dt.UTC).isoformat()
-    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+
+def _stderr_tail(tdir: Path, lines: int = 10) -> str:
+    path = tdir / "stderr.log"
+    text = path.read_text() if path.exists() else ""
+    return "\n".join(text.splitlines()[-lines:])

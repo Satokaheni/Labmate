@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Stand-in for `labmate run` that honours the harness contract without a model.
 
-Usage: stub_harness.py --mode {good,idle,hang,dirty} run "<goal>" --workspace DIR
-       --model NAME --store PATH --json
+Usage: stub_harness.py --mode {good,idle,hang,dirty,exit2,model_error} run "<goal>"
+       --workspace DIR --model NAME --store PATH [--deadline-s N] --json
+
+Every call records its arguments in stub_argv.json next to the store.
 
 Modes:
   good   apply the known-good fix for the goal (g1, g3, g4, g5) or answer with URLs (g2)
   idle   do nothing and report done
   hang   record pids in stub_state.json, spawn a child, then sleep forever
   dirty  write junk.txt into the workspace (records whether it existed at start)
+  exit2  print a usage-style error on stderr and exit 2 (like a bad model name)
+  model_error  report status model_error and exit 3 (like a dropped tunnel)
 """
 
 import argparse
@@ -103,13 +107,16 @@ def _own_pid() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stub_harness")
-    parser.add_argument("--mode", choices=["good", "idle", "hang", "dirty"], required=True)
+    parser.add_argument(
+        "--mode", choices=["good", "idle", "hang", "dirty", "exit2", "model_error"], required=True
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run")
     run.add_argument("goal")
     run.add_argument("--workspace", type=Path, required=True)
     run.add_argument("--model", required=True)
     run.add_argument("--store", type=Path, required=True)
+    run.add_argument("--deadline-s", type=int, default=None)
     run.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -118,6 +125,17 @@ def main(argv: list[str] | None = None) -> int:
     trial_dir: Path = args.store.parent
     ws.mkdir(parents=True, exist_ok=True)
     args.store.touch()
+    argv_record = {
+        "argv": sys.argv[1:] if argv is None else argv,
+        "goal": args.goal,
+        "workspace": str(args.workspace),
+        "deadline_s": args.deadline_s,
+    }
+    (trial_dir / "stub_argv.json").write_text(json.dumps(argv_record))
+
+    if args.mode == "exit2":
+        print("labmate: unknown model 'stub' (models.toml defines: qwen38-27b)", file=sys.stderr)
+        return 2
 
     if args.mode == "hang":
         hang(trial_dir)
@@ -132,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         answer = apply_good(args.goal, ws)
 
     result = {
-        "status": "done",
+        "status": "model_error" if args.mode == "model_error" else "done",
         "answer": answer,
         "session_id": f"stub-{_own_pid()}",
         "elapsed_s": round(time.monotonic() - t0, 3),
@@ -142,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         "usage": {"prompt": 0, "completion": 0, "cached": 0, "reasoning": 0},
     }
     print(json.dumps(result))
-    return 0
+    return 3 if args.mode == "model_error" else 0
 
 
 if __name__ == "__main__":

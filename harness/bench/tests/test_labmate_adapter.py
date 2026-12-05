@@ -134,7 +134,7 @@ def test_labmate_adapter_against_mock(tmp_path, mock_model):
 def test_labmate_preset_fails_clearly_when_not_built(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "LABMATE_BIN", tmp_path / "missing" / "labmate")
     with pytest.raises(ValueError, match="cargo build --release in harness/"):
-        run_trials(harness="labmate", goals=["g1"], trials=1, out=tmp_path / "run")
+        run_trials(harness="labmate", goals=["g1"], trials=1, out=tmp_path / "run", model="m")
     assert not (tmp_path / "run").exists()
 
 

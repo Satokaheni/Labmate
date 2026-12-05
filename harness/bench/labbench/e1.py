@@ -72,7 +72,10 @@ def _run_tests(
     ws: Path, cmd: list[str] | None = None, timeout: float = TEST_TIMEOUT_S
 ) -> tuple[bool, str]:
     """Run the core tests in their own process group. Returns (passed, last lines of output)."""
-    from labbench.runner import _kill_group  # lazy: runner imports checks, which imports this
+    from labbench.runner import (
+        _kill_and_release,
+        _kill_group,
+    )  # lazy: runner imports checks, which imports this
 
     cmd = cmd or ["cargo", "test", "-p", "optcg_core"]
     try:
@@ -89,11 +92,15 @@ def _run_tests(
     except OSError as exc:
         return False, f"could not start {cmd[0]}: {exc!r}"
     try:
-        out, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
-        out, _ = proc.communicate()
-        return False, f"timed out after {timeout}s\n" + _tail(out)
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            out, _ = proc.communicate()
+            return False, f"timed out after {timeout}s\n" + _tail(out)
+    except BaseException:
+        _kill_and_release(proc)  # Ctrl-C must not orphan cargo and its test binaries
+        raise
     return proc.returncode == 0, _tail(out)
 
 

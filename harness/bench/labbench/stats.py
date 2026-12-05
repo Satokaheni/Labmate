@@ -12,6 +12,8 @@ from pathlib import Path
 from labbench.runner import load_results
 
 COUNTABLE_STATUSES = ("done", "blocked")
+# Infrastructure failures (a dropped tunnel, a bad config), not the model getting it wrong.
+ERROR_STATUSES = ("model_error", "error")
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -108,7 +110,7 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
     lines = [_run_header(path)]
     lines.append(
         f"{'goal':<6}{'passes/n':>10}{'wilson 95%':>18}{'median s':>10}{'median tok':>12}"
-        f"{'timeouts':>10}{'blocked':>9}{'pending':>9}"
+        f"{'timeouts':>10}{'errors':>8}{'blocked':>9}{'pending':>9}"
     )
     for goal in _goals(rows):
         goal_rows = _goal_rows(rows, goal)
@@ -117,11 +119,12 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
         med_s = f"{statistics.median(r['elapsed_s'] for r in ok):.1f}" if ok else "-"
         med_tok = f"{statistics.median(_tokens(r) for r in ok):.0f}" if ok else "-"
         timeouts = sum(1 for r in goal_rows if r["timed_out"])
+        errors = sum(1 for r in goal_rows if r["status"] in ERROR_STATUSES)
         blocked = sum(1 for r in ok if r["status"] == "blocked")
         pending = sum(1 for r in goal_rows if r["judge"] == "pending")
         lines.append(
             f"{goal:<6}{count:>10}{interval:>18}{med_s:>10}{med_tok:>12}"
-            f"{timeouts:>10}{blocked:>9}{pending:>9}"
+            f"{timeouts:>10}{errors:>8}{blocked:>9}{pending:>9}"
         )
     return lines + [""]
 
