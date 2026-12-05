@@ -159,14 +159,42 @@ fn convert(file: &str, name: &str, r: RawModel) -> Result<ModelConfig, ConfigErr
             if !matches!(auth, Auth::None) {
                 return Err(bad("auth is not allowed for provider claude_cli"));
             }
-            if let Some(e) = &r.effort
-                && !EFFORTS.contains(&e.as_str())
-            {
-                return Err(bad(&format!(
-                    "effort '{e}' is not one of {}",
-                    EFFORTS.join(", ")
-                )));
+            match &r.effort {
+                None => return Err(bad("effort is required for provider claude_cli")),
+                Some(e) if !EFFORTS.contains(&e.as_str()) => {
+                    return Err(bad(&format!(
+                        "effort '{e}' is not one of {}",
+                        EFFORTS.join(", ")
+                    )));
+                }
+                Some(_) => {}
             }
+        }
+    }
+    let model_id = r.model_id.unwrap_or_else(|| name.to_string());
+    let thinking_field = r
+        .thinking_field
+        .unwrap_or_else(|| "thinking_budget_tokens".into());
+    let cli_command = r.cli_command.unwrap_or_else(|| "claude".into());
+    let max_tokens = r.max_tokens.unwrap_or(8192);
+    let max_attempts = r.max_attempts.unwrap_or(3);
+    let request_timeout_s = r.request_timeout_s.unwrap_or(600);
+    for (key, empty) in [
+        ("model_id", model_id.is_empty()),
+        ("thinking_field", thinking_field.is_empty()),
+        ("cli_command", cli_command.is_empty()),
+    ] {
+        if empty {
+            return Err(bad(&format!("{key} must not be empty")));
+        }
+    }
+    for (key, zero) in [
+        ("max_tokens", max_tokens == 0),
+        ("max_attempts", max_attempts == 0),
+        ("request_timeout_s", request_timeout_s == 0),
+    ] {
+        if zero {
+            return Err(bad(&format!("{key} must be greater than 0")));
         }
     }
     let chat_template_kwargs = match r.chat_template_kwargs {
@@ -179,22 +207,20 @@ fn convert(file: &str, name: &str, r: RawModel) -> Result<ModelConfig, ConfigErr
         name: name.to_string(),
         provider,
         base_url: r.base_url.unwrap_or_default(),
-        model_id: r.model_id.unwrap_or_else(|| name.to_string()),
+        model_id,
         auth,
         context_window: r.context_window,
-        max_tokens: r.max_tokens.unwrap_or(8192),
-        thinking_field: r
-            .thinking_field
-            .unwrap_or_else(|| "thinking_budget_tokens".into()),
+        max_tokens,
+        thinking_field,
         turn_budget: r.turn_budget.unwrap_or(0),
         min_budget: r.min_budget.unwrap_or(0),
         effort: r.effort,
-        cli_command: r.cli_command.unwrap_or_else(|| "claude".into()),
+        cli_command,
         cli_model: r.cli_model,
         samplers,
         chat_template_kwargs,
-        max_attempts: r.max_attempts.unwrap_or(3),
-        request_timeout_s: r.request_timeout_s.unwrap_or(600),
+        max_attempts,
+        request_timeout_s,
     })
 }
 

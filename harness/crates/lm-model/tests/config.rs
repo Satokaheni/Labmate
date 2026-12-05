@@ -134,3 +134,109 @@ fn missing_file_names_path() {
         .to_string();
     assert!(e.contains("models.toml"), "{e}");
 }
+
+const OAI: &str = "provider='openai'\nbase_url='http://x/v1'\ncontext_window=1000\n";
+const CLI: &str = "provider='claude_cli'\ncontext_window=1000\neffort='low'\n";
+
+fn err_of(body: &str) -> String {
+    let (_d, p) = toml_with(body);
+    load_models(&p).unwrap_err().to_string()
+}
+
+fn assert_names(e: &str, key: &str) {
+    assert!(
+        e.contains("models.toml") && e.contains("[m]") && e.contains(key),
+        "{e}"
+    );
+}
+
+#[test]
+fn valid_fixtures_load() {
+    for body in [OAI, CLI] {
+        let (_d, p) = toml_with(body);
+        load_models(&p).unwrap();
+    }
+}
+
+#[test]
+fn empty_model_id_is_rejected() {
+    assert_names(&err_of(&format!("{OAI}model_id=''")), "model_id");
+}
+
+#[test]
+fn empty_thinking_field_is_rejected() {
+    assert_names(
+        &err_of(&format!("{OAI}thinking_field=''")),
+        "thinking_field",
+    );
+}
+
+#[test]
+fn empty_cli_command_is_rejected() {
+    assert_names(&err_of(&format!("{CLI}cli_command=''")), "cli_command");
+}
+
+#[test]
+fn zero_max_tokens_is_rejected() {
+    assert_names(&err_of(&format!("{OAI}max_tokens=0")), "max_tokens");
+}
+
+#[test]
+fn zero_max_attempts_is_rejected() {
+    assert_names(&err_of(&format!("{OAI}max_attempts=0")), "max_attempts");
+}
+
+#[test]
+fn zero_request_timeout_is_rejected() {
+    assert_names(
+        &err_of(&format!("{OAI}request_timeout_s=0")),
+        "request_timeout_s",
+    );
+}
+
+#[test]
+fn claude_cli_requires_effort() {
+    let e = err_of("provider='claude_cli'\ncontext_window=1000");
+    assert_names(&e, "effort");
+}
+
+#[test]
+fn unknown_key_is_rejected_with_its_name() {
+    let e = err_of(&format!("{OAI}bogus_key=1"));
+    assert!(e.contains("models.toml") && e.contains("bogus_key"), "{e}");
+}
+
+#[test]
+fn empty_auth_is_rejected() {
+    assert_names(&err_of(&format!("{OAI}auth={{}}")), "auth");
+}
+
+#[test]
+fn auth_with_both_keys_is_rejected() {
+    assert_names(
+        &err_of(&format!("{OAI}auth={{api_key='a', api_key_env='B'}}")),
+        "auth",
+    );
+}
+
+#[test]
+fn openai_with_effort_is_rejected() {
+    assert_names(&err_of(&format!("{OAI}effort='low'")), "effort");
+}
+
+#[test]
+fn claude_cli_with_auth_is_rejected() {
+    assert_names(&err_of(&format!("{CLI}auth={{api_key='a'}}")), "auth");
+}
+
+#[test]
+fn chat_template_kwargs_converts_to_json() {
+    let (_d, p) = toml_with(&format!(
+        "{OAI}chat_template_kwargs={{enable_thinking=true, n=3, s='x'}}"
+    ));
+    let m = load_models(&p).unwrap();
+    assert_eq!(
+        m["m"].chat_template_kwargs,
+        Some(serde_json::json!({"enable_thinking": true, "n": 3, "s": "x"}))
+    );
+}

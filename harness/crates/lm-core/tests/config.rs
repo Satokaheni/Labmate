@@ -48,3 +48,16 @@ fn bad_key_names_file() {
     let e = load_harness(&p).unwrap_err().to_string();
     assert!(e.contains("harness.toml"), "{e}");
 }
+
+#[test]
+fn unknown_key_is_rejected_with_its_name() {
+    let p = std::env::temp_dir().join(format!("lm-core-unk-{}", std::process::id()));
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("harness.toml"),
+        "tools = []\nsystem_prompt = \"p.md\"\ndefault_model = \"m\"\nbogus_key = 1\n",
+    )
+    .unwrap();
+    let e = load_harness(&p).unwrap_err().to_string();
+    assert!(e.contains("harness.toml") && e.contains("bogus_key"), "{e}");
+}
