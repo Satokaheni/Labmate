@@ -4,22 +4,21 @@ use std::path::{Path, PathBuf};
 use lm_model::config::{Auth, ModelConfig, Provider, Samplers};
 use lm_model::{ChatRequest, Message, ToolSpec};
 
-pub static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 /// A scratch dir plus a wrapper script that points the fake at it.
 pub struct Fake {
     pub dir: PathBuf,
     pub cmd: String,
+    /// Removes the scratch dir when the test is done.
+    _guard: tempfile::TempDir,
 }
 
 impl Fake {
     pub fn new(mode: &str, reply: Option<&str>) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "lm-fake-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let guard = tempfile::Builder::new()
+            .prefix("lm-fake-")
+            .tempdir()
+            .unwrap();
+        let dir = guard.path().to_path_buf();
         if let Some(r) = reply {
             std::fs::write(dir.join("reply.json"), r).unwrap();
         }
@@ -43,6 +42,7 @@ impl Fake {
         Self {
             cmd: wrapper.display().to_string(),
             dir,
+            _guard: guard,
         }
     }
     pub fn read(&self, f: &str) -> String {
@@ -83,9 +83,12 @@ pub fn req(messages: Vec<Message>) -> ChatRequest {
     }
 }
 
+/// The canned `claude -p --output-format json` reply. It is HAND-BUILT from the documented
+/// shape, not a recording of a real call. Replace it with a recorded reply (and rename it back)
+/// once the owner's CLI login is renewed and one tiny real call can be made.
 pub fn fixture() -> String {
     std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_cli_real.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_cli_handbuilt.json"),
     )
     .unwrap()
 }

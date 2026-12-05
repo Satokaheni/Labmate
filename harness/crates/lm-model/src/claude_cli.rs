@@ -133,10 +133,12 @@ impl ClaudeCliClient {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        // Match a clean `env -i` run: drop every CLAUDE* variable and the desktop app's proxy.
+        // Match a clean `env -i` run: drop every CLAUDE* variable and every ANTHROPIC_* one
+        // (the desktop app's proxy, and ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN, which would
+        // make `claude -p` bill per token instead of using the owner's plan).
         for (k, _) in std::env::vars_os() {
             let name = k.to_string_lossy();
-            if name.starts_with("CLAUDE") || name == "ANTHROPIC_BASE_URL" {
+            if name.starts_with("CLAUDE") || name.starts_with("ANTHROPIC_") {
                 cmd.env_remove(&k);
             }
         }
