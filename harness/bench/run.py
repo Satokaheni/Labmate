@@ -19,10 +19,18 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--harness", required=True, help="preset name or command prefix")
     run.add_argument("--model", default="stub")
     run.add_argument("--goals", required=True, help="comma-separated goal ids, e.g. g1,g3")
-    run.add_argument("--trials", type=int, default=5)
-    run.add_argument("--out", required=True, type=Path)
+    run.add_argument(
+        "--trials",
+        type=int,
+        default=None,
+        help="trials per goal (default: each goal's trials in goals.toml)",
+    )
+    run.add_argument("--out", required=True, type=Path, help="new or empty run directory")
     run.add_argument("--plumbing", action="store_true", help="mark run as a plumbing check")
     run.add_argument("--server-info", type=Path, help="JSON file describing the server")
+    run.add_argument(
+        "--price-per-hour", type=float, default=None, help="hourly price, for cost in summarize"
+    )
 
     summ = sub.add_parser("summarize", help="print the per-goal table")
     summ.add_argument("runs", nargs="+", type=Path)
@@ -36,28 +44,33 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if args.cmd == "run":
-        server_info = json.loads(args.server_info.read_text()) if args.server_info else None
-        run_trials(
-            harness=args.harness,
-            goals=args.goals.split(","),
-            trials=args.trials,
-            out=args.out,
-            model=args.model,
-            plumbing=args.plumbing,
-            server_info=server_info,
-        )
-        print(summary_text([args.out]), end="")
-    elif args.cmd == "summarize":
-        print(summary_text(args.runs), end="")
-    elif args.cmd == "judge":
-        if args.goal is None:
-            for item in judge.pending(args.run):
-                print(json.dumps(item))
-        elif args.trial is None or args.verdict is None:
-            parser.error('judge needs <goal> <trial> pass|fail "<reason>"')
-        else:
-            judge.record(args.run, args.goal, args.trial, args.verdict, args.reason)
+    try:
+        if args.cmd == "run":
+            server_info = json.loads(args.server_info.read_text()) if args.server_info else None
+            run_trials(
+                harness=args.harness,
+                goals=args.goals.split(","),
+                trials=args.trials,
+                out=args.out,
+                model=args.model,
+                plumbing=args.plumbing,
+                server_info=server_info,
+                price_per_hour=args.price_per_hour,
+            )
+            print(summary_text([args.out]), end="")
+        elif args.cmd == "summarize":
+            print(summary_text(args.runs), end="")
+        elif args.cmd == "judge":
+            if args.goal is None:
+                for item in judge.pending(args.run):
+                    print(json.dumps(item))
+            elif args.trial is None or args.verdict is None:
+                parser.error('judge needs <goal> <trial> pass|fail "<reason>"')
+            else:
+                judge.record(args.run, args.goal, args.trial, args.verdict, args.reason)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 

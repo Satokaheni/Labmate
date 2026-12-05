@@ -1,8 +1,10 @@
-"""Wilson intervals and seeded bootstrap for the summary table."""
+"""Wilson intervals, seeded bootstrap, pass rules and the summary table."""
+
+import json
 
 import pytest
 
-from labbench.stats import bootstrap_median_diff, wilson
+from labbench.stats import bootstrap_median_diff, passed, summary_text, wilson
 
 
 def test_wilson_known_values():
@@ -19,3 +21,112 @@ def test_bootstrap_point_estimate_is_median_difference():
     diff, lo, hi = bootstrap_median_diff([1, 2, 3], [2, 3, 4])
     assert diff == 1
     assert lo <= diff <= hi
+
+
+def _row(
+    goal="g1",
+    trial=1,
+    check_pass=True,
+    status="done",
+    timed_out=False,
+    judge=None,
+    elapsed=10.0,
+    tokens=100,
+    plumbing=False,
+):
+    return {
+        "run_id": "r",
+        "model": "stub",
+        "goal": goal,
+        "trial": trial,
+        "exit": 0,
+        "status": status,
+        "elapsed_s": elapsed,
+        "timed_out": timed_out,
+        "harness": {"usage": {"prompt": tokens, "completion": 0}},
+        "check": {"pass": check_pass},
+        "judge": judge,
+        "plumbing": plumbing,
+    }
+
+
+def _write_run(path, rows, meta=None):
+    path.mkdir(parents=True)
+    (path / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    if meta is not None:
+        (path / "meta.json").write_text(json.dumps(meta))
+    return path
+
+
+def _delta_line(text, goal):
+    after = text.split("delta", 1)[1].splitlines()
+    return next(line for line in after if line.startswith(goal))
+
+
+def test_timed_out_trial_never_passes():
+    assert passed(_row(timed_out=True, status="done")) is False
+
+
+def test_blocked_passes_and_model_error_fails():
+    assert passed(_row(status="blocked")) is True
+    assert passed(_row(status="model_error")) is False
+    assert passed(_row(status="cancelled")) is False
+
+
+def test_summary_counts_timeouts_and_blocked_passes(tmp_path):
+    run = _write_run(
+        tmp_path / "a",
+        [
+            _row(trial=1, timed_out=True, status="timeout", check_pass=True),
+            _row(trial=2, status="blocked"),
+        ],
+    )
+    header = next(line for line in summary_text([run]).splitlines() if line.startswith("goal"))
+    assert "timeouts" in header and "blocked" in header
+    goal_line = next(line for line in summary_text([run]).splitlines() if line.startswith("g1"))
+    assert "1/2" in goal_line  # trial 2 passes, trial 1 (timed out) does not
+
+
+def test_two_run_summary_marks_overlap(tmp_path):
+    a = _write_run(tmp_path / "a", [_row(trial=i, check_pass=i <= 4) for i in range(1, 6)])
+    b = _write_run(tmp_path / "b", [_row(trial=i) for i in range(1, 6)])
+    line = _delta_line(summary_text([a, b]), "g1")
+    assert "overlap" in line
+    assert "separate" not in line
+
+
+def test_two_run_summary_marks_separate(tmp_path):
+    a = _write_run(tmp_path / "a", [_row(trial=i, check_pass=False) for i in range(1, 11)])
+    b = _write_run(tmp_path / "b", [_row(trial=i) for i in range(1, 11)])
+    line = _delta_line(summary_text([a, b]), "g1")
+    assert "separate" in line
+    assert "overlap" not in line
+
+
+def test_two_run_summary_bootstraps_tokens_and_wall_time(tmp_path):
+    a = _write_run(tmp_path / "a", [_row(trial=i, tokens=100, elapsed=5.0) for i in range(1, 4)])
+    b = _write_run(tmp_path / "b", [_row(trial=i, tokens=300, elapsed=7.0) for i in range(1, 4)])
+    line = _delta_line(summary_text([a, b]), "g1")
+    assert "median s" in line
+    assert "median tok" in line
+    assert "+200" in line  # median token delta, b - a
+
+
+def test_summary_prints_wall_hours_and_cost_when_priced(tmp_path):
+    meta = {
+        "start": "2026-12-04T10:00:00+00:00",
+        "end": "2026-12-04T12:00:00+00:00",
+        "price_per_hour": 2.5,
+    }
+    run = _write_run(tmp_path / "a", [_row()], meta=meta)
+    text = summary_text([run])
+    assert "wall 2.000 h" in text
+    assert "cost $5.00" in text
+
+
+def test_summary_omits_cost_without_price(tmp_path):
+    meta = {"start": "2026-12-04T10:00:00+00:00", "end": "2026-12-04T10:30:00+00:00"}
+    run = _write_run(tmp_path / "a", [_row()], meta=meta)
+    text = summary_text([run])
+    assert "wall 0.500 h" in text
+    assert "cost" not in text

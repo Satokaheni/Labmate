@@ -35,17 +35,18 @@ def record(out: Path, goal: str, trial: int, verdict: str, reason: str) -> None:
     if verdict not in VERDICTS:
         raise ValueError(f"verdict must be one of {VERDICTS}, got {verdict!r}")
     out = Path(out)
+    rows = load_results(out)
+    matches = [r for r in rows if r["goal"] == goal and r["trial"] == trial]
+    if not matches:
+        raise ValueError(f"no trial {goal}-t{trial} in {out}")
+    if matches[0]["judge"] is None:
+        raise ValueError(f"goal {goal} is not judged; nothing to record")
+
+    # Validation is done; only now write the verdict file and the updated row.
     judge_dir = out / "judge"
     judge_dir.mkdir(exist_ok=True)
     payload = {"goal": goal, "trial": trial, "verdict": verdict, "reason": reason}
     (judge_dir / f"{goal}-t{trial}.json").write_text(json.dumps(payload, indent=2))
-
-    rows = load_results(out)
-    matched = False
-    for row in rows:
-        if row["goal"] == goal and row["trial"] == trial:
-            row["judge"] = verdict
-            matched = True
-    if not matched:
-        raise ValueError(f"no trial {goal}-t{trial} in {out}")
+    for row in matches:
+        row["judge"] = verdict
     write_results(out, rows)

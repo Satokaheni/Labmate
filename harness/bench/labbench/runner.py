@@ -32,6 +32,11 @@ def trial_dir(out: Path, goal: str, trial: int) -> Path:
     return Path(out) / "trials" / f"{goal}-t{trial}"
 
 
+def render_prompt(template: str, ws: Path) -> str:
+    """Substitute the literal {ws} placeholder. Other braces (e.g. LaTeX) are left alone."""
+    return template.replace("{ws}", str(ws))
+
+
 def load_results(out: Path) -> list[dict]:
     path = Path(out) / "results.jsonl"
     if not path.exists():
@@ -119,7 +124,7 @@ def _run_trial(
     ws = tdir / "ws"
     store = tdir / "events.db"
     reset(ws)
-    prompt = goal_cfg["prompt"].format(ws=ws)
+    prompt = render_prompt(goal_cfg["prompt"], ws)
     argv = shlex.split(harness_cmd) + [
         "run",
         prompt,
@@ -175,20 +180,27 @@ def _run_trial(
 def run_trials(
     harness: str,
     goals: list[str],
-    trials: int,
+    trials: int | None,
     out: Path,
     model: str = "stub",
     plumbing: bool = False,
     server_info: dict | None = None,
     cap_s: float | None = None,
+    price_per_hour: float | None = None,
 ) -> None:
-    """Run `trials` trials of each goal. `cap_s` overrides each goal's cap (for tests)."""
+    """Run trials of each goal.
+
+    `trials` (None = each goal's goals.toml default) and `cap_s` (None = each goal's cap)
+    override the defaults. Refuses an `out` directory that exists and is non-empty.
+    """
     out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
     cfg = load_goals()
     for goal in goals:
         if goal not in cfg:
             raise ValueError(f"unknown goal: {goal!r}")
+    if out.exists() and any(out.iterdir()):
+        raise ValueError(f"refusing to reuse non-empty run directory: {out}")
+    out.mkdir(parents=True, exist_ok=True)
     harness_cmd = PRESETS.get(harness, harness)
     run_id = out.name
     meta = {
@@ -198,6 +210,7 @@ def run_trials(
         "model": model,
         "plumbing": plumbing,
         "server_info": server_info,
+        "price_per_hour": price_per_hour,
         "harness_commit": _harness_commit(),
         "start": dt.datetime.now(dt.UTC).isoformat(),
         "end": None,
@@ -208,7 +221,8 @@ def run_trials(
     for goal in goals:
         goal_cfg = cfg[goal]
         goal_cap = cap_s if cap_s is not None else goal_cfg["cap_s"]
-        for trial in range(1, trials + 1):
+        goal_trials = trials if trials is not None else goal_cfg["trials"]
+        for trial in range(1, goal_trials + 1):
             row = _run_trial(
                 harness_cmd,
                 goal,
