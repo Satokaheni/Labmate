@@ -22,7 +22,10 @@ use crate::{
 
 pub const REPLY_SCHEMA: &str = r#"{"type":"object","properties":{"text":{"type":"string"},"tool_calls":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"object"}},"required":["name","arguments"]}}},"required":["text","tool_calls"]}"#;
 
-const PROTOCOL_RULE: &str = "You are the model inside another program's agent loop. You cannot run anything yourself. To act, put tool calls in `tool_calls`; they run after you reply and their results come back in the next transcript. To answer, call `finish`.";
+const PROTOCOL_RULE: &str = "You are the model inside another program's agent loop. In this session your only callable tool is StructuredOutput. The tools named below (in the system text and the `### tools` section) are NOT callable here: calling one directly fails with \"No such tool available\". The outer program runs them for you. To use one, call StructuredOutput with the call listed in its `tool_calls` array as {\"name\": ..., \"arguments\": {...}}; the program runs every listed call and sends the results back in the next transcript. You may list several calls in one reply. To end the task, list a `finish` call in `tool_calls`.";
+
+/// Used when the request names no tools, so there is nothing to frame as not callable.
+const PROTOCOL_RULE_NO_TOOLS: &str = "You are the model inside another program's agent loop. You cannot run anything yourself. To act, put tool calls in `tool_calls`; they run after you reply and their results come back in the next transcript. To answer, call `finish`.";
 
 const STDERR_TAIL: usize = 500;
 
@@ -296,16 +299,25 @@ impl ModelClient for ClaudeCliClient {
 }
 
 fn system_prompt(req: &ChatRequest) -> String {
-    let mut s = String::new();
-    if let Some(Message::System { text }) = req.messages.first() {
-        s.push_str(text);
-        s.push_str("\n\n");
+    let harness = match req.messages.first() {
+        Some(Message::System { text }) => Some(text.as_str()),
+        _ => None,
+    };
+    if req.tools.is_empty() {
+        let mut s = String::new();
+        if let Some(t) = harness {
+            s.push_str(t);
+            s.push_str("\n\n");
+        }
+        s.push_str(PROTOCOL_RULE_NO_TOOLS);
+        return s;
     }
-    s.push_str(PROTOCOL_RULE);
-    if !req.tools.is_empty() {
-        s.push_str(" The available tools are listed in the `### tools` section at the top of the transcript.");
+    // The harness text names tools; headless Claude Code would read them as native ones. The
+    // rule goes before and after so both ends of the prompt say they are not callable.
+    match harness {
+        Some(t) => format!("{PROTOCOL_RULE}\n\n{t}\n\n{PROTOCOL_RULE}"),
+        None => PROTOCOL_RULE.to_string(),
     }
-    s
 }
 
 fn tool_block(t: &ToolSpec) -> String {

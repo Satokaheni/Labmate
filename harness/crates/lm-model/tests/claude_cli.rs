@@ -53,7 +53,39 @@ async fn argv_has_every_isolation_flag() {
     let tools_at = stdin.find("### tools").expect("tools section in stdin");
     assert!(stdin.contains("write_file") && stdin.contains("Write a file"));
     assert!(tools_at < stdin.find("### user").unwrap());
-    assert!(raw.contains("To answer, call `finish`."));
+    assert!(raw.contains("list a `finish` call in `tool_calls`"));
+}
+
+#[tokio::test]
+async fn claude_cli_system_prompt_frames_tools_as_not_callable() {
+    let f = Fake::new("ok", Some(&fixture()));
+    let c = client_for(&cfg(&f.cmd)).unwrap();
+    let r = req(vec![
+        Message::System {
+            text: "HARNESS SYSTEM TEXT".into(),
+        },
+        Message::User { text: "hi".into() },
+    ]);
+    c.chat(&r, &CancellationToken::new(), &mut |_| {})
+        .await
+        .unwrap();
+    // argv is one argument per line and the system prompt spans several lines, so cut it out
+    // between its flag and the next flag.
+    let raw = f.read("argv");
+    let rest = raw.split("--system-prompt\n").nth(1).unwrap();
+    let sp = rest.split("\n--").next().unwrap();
+    assert!(sp.starts_with("You are the model inside another program's agent loop."));
+    assert!(sp.ends_with("list a `finish` call in `tool_calls`."));
+    assert!(sp.contains("NOT callable here") && sp.contains("StructuredOutput"));
+    let first = sp
+        .find("HARNESS SYSTEM TEXT")
+        .expect("harness text present");
+    assert!(first > 0 && sp[first..].contains("NOT callable here"));
+    assert_eq!(
+        sp.matches("NOT callable here").count(),
+        2,
+        "rule appears twice"
+    );
 }
 
 #[tokio::test]
