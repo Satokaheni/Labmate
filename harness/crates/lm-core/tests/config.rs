@@ -25,7 +25,7 @@ fn shipped_harness_toml_loads() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
     let h = load_harness(&dir).unwrap();
     assert_eq!(h.default_model, "qwen38-27b");
-    assert_eq!(h.tools.len(), 9);
+    assert_eq!(h.tools.len(), 10);
     assert_eq!(h.system_prompt, PathBuf::from("prompts/system.md"));
     assert!(dir.join(&h.system_prompt).is_file());
     let prompt = std::fs::read_to_string(dir.join(&h.system_prompt)).unwrap();

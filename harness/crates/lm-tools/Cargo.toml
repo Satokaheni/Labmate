@@ -15,6 +15,7 @@ regex.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
 html2text = "0.17"
+quick-xml = "0.31"
 command-group = { version = "5", features = ["with-tokio"] }
 
 [dev-dependencies]

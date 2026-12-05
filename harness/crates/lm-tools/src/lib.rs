@@ -4,6 +4,7 @@ mod cap;
 mod fs;
 mod paths;
 mod process;
+mod run_tests;
 mod search;
 mod shell;
 mod web;
@@ -79,6 +80,7 @@ fn builtin(name: &str) -> Option<Box<dyn Tool>> {
         "glob" => Box::new(search::Glob),
         "grep" => Box::new(search::Grep),
         "shell" => Box::new(shell::Shell),
+        "run_tests" => Box::new(run_tests::RunTests),
         "web_search" => Box::new(web::WebSearch),
         "web_fetch" => Box::new(web::WebFetch),
         _ => return None,
@@ -86,7 +88,7 @@ fn builtin(name: &str) -> Option<Box<dyn Tool>> {
 }
 
 /// Every built-in tool name, in a stable order.
-pub const BUILTIN_NAMES: [&str; 9] = [
+pub const BUILTIN_NAMES: [&str; 10] = [
     "read_file",
     "write_file",
     "edit_file",
@@ -94,6 +96,7 @@ pub const BUILTIN_NAMES: [&str; 9] = [
     "glob",
     "grep",
     "shell",
+    "run_tests",
     "web_search",
     "web_fetch",
 ];
