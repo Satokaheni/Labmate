@@ -2,15 +2,11 @@
 # Mac side: at an absolute deadline, remove the pod and confirm it is gone. Cleanup of
 # the tunnel and local processes always runs, even when removal failed.
 # Usage: hard_stop.sh [--dry-run] [--now] <pod-id> <minutes>
+#
+# This script runs the timer itself. caffeinate only keeps the Mac awake in the
+# background; its failure can never stop the timer. Logging and the state dir are
+# best-effort: once armed, nothing may abort the path to the remove, confirm, cleanup.
 set -euo pipefail
-
-# Keep the Mac awake while the timer runs: re-exec once under caffeinate.
-DRY_ARG=0
-for a in "$@"; do [ "$a" = "--dry-run" ] && DRY_ARG=1; done
-if [ "$DRY_ARG" = 0 ] && [ -z "${HARD_STOP_CAFFEINATED:-}" ] && command -v caffeinate >/dev/null 2>&1; then
-  export HARD_STOP_CAFFEINATED=1
-  exec caffeinate -i bash "${BASH_SOURCE[0]}" "$@"
-fi
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BENCH=$(cd "$HERE/.." && pwd)
@@ -36,8 +32,11 @@ fi
 log() {
   local line
   line="$(date -u +%H:%M:%SZ) $*"
-  echo "$line"
-  if [ "$DRY" = 0 ]; then mkdir -p "$STATE"; echo "$line" >> "$STATE/hard_stop.log"; fi
+  echo "$line" 2>/dev/null || true
+  if [ "$DRY" = 0 ]; then
+    mkdir -p "$STATE" 2>/dev/null || true
+    echo "$line" >> "$STATE/hard_stop.log" 2>/dev/null || true
+  fi
 }
 
 if [ "$DRY" = 1 ]; then
@@ -48,7 +47,13 @@ if [ "$DRY" = 1 ]; then
   exit 0
 fi
 
-mkdir -p "$STATE"
+# Keep the Mac awake while this process lives. Background and ignored: a failing or
+# missing caffeinate must never stop the timer.
+if command -v caffeinate >/dev/null 2>&1; then
+  caffeinate -i -w $$ >/dev/null 2>&1 </dev/null &
+fi
+
+mkdir -p "$STATE" 2>/dev/null || true
 DEADLINE=$(( $(date +%s) + MINUTES * 60 ))
 log "hard stop armed for pod $POD_ID: $MINUTES min"
 if [ "$NOW" = 0 ]; then
@@ -60,6 +65,10 @@ if [ "$NOW" = 0 ]; then
     sleep "$STEP"
   done
 fi
+
+# From here on nothing may abort the script. Every step below checks its own status,
+# so errors are handled explicitly instead of by set -e.
+set +e
 
 log "deadline reached: removing pod $POD_ID"
 for attempt in 1 2 3; do
@@ -83,11 +92,11 @@ fi
 
 # Cleanup always runs, whatever the removal result.
 if [ -f "$STATE/tunnel.pid" ]; then
-  kill "$(cat "$STATE/tunnel.pid")" 2>/dev/null || true
+  kill "$(cat "$STATE/tunnel.pid" 2>/dev/null)" 2>/dev/null
   log "tunnel stop requested"
 fi
 # Bracket trick: the pattern must not match this script's own command line.
-"$PKILL_CMD" -f '/labmat[e]( |$)' 2>/dev/null || true
+"$PKILL_CMD" -f '/labmat[e]( |$)' 2>/dev/null
 log "cleanup done"
 
 if [ "$GONE" = 1 ]; then

@@ -515,3 +515,53 @@ def test_pkill_patterns_use_the_bracket_form():
         for line in script.read_text().splitlines():
             if " -f '" in line:
                 assert "labmat[e]" in line, line
+
+
+# --- fix round 2: caffeinate and logging must never gate the remove ---------------
+
+
+def test_failing_caffeinate_does_not_stop_the_timer_or_the_remove(fake, tmp_path):
+    caf = tmp_path / "caf"
+    caf.mkdir()
+    exe = caf / "caffeinate"
+    exe.write_text("#!/usr/bin/env bash\nexit 1\n")
+    exe.chmod(0o755)
+    fake.set_pods("pod123xyz labmate-bench\n")
+    env = dict(fake.env, PATH=f"{caf}{os.pathsep}{fake.env['PATH']}")
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert fake.calls() == ["remove pod pod123xyz", "get pod"]
+    assert fake.pods() == ""
+
+
+def test_unwritable_state_dir_still_removes_and_confirms(fake, tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        fake.set_pods("pod123xyz labmate-bench\n")
+        env = dict(fake.env, BENCH_POD_STATE=str(locked / "state"))
+        result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=env, timeout=30)
+    finally:
+        locked.chmod(0o700)
+    assert result.returncode == 0, result.stderr
+    assert fake.calls() == ["remove pod pod123xyz", "get pod"]
+    assert fake.pods() == ""
+
+
+def test_unwritable_state_dir_retries_and_fails_loudly_when_pod_never_goes(fake, tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        fake.set_pods("pod123xyz labmate-bench\n")
+        fake.set_remove_fails(99)
+        env = dict(fake.env, BENCH_POD_STATE=str(locked / "state"))
+        result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=env, timeout=30)
+    finally:
+        locked.chmod(0o700)
+    assert result.returncode == 1
+    removes = [c for c in fake.calls() if c.startswith("remove pod")]
+    assert len(removes) == 3
+    assert fake.calls()[-1] == "get pod"
+    assert fake.pkill_calls(), "cleanup must still run"
