@@ -165,8 +165,6 @@ pub struct Guards {
     /// Files the goal asks for that did not exist at the start, as (mention, resolved path).
     expected: Vec<(String, PathBuf)>,
     research_goal: bool,
-    /// A `web_search` or `web_fetch` was called.
-    used_web: bool,
     /// A `web_fetch` succeeded or a `web_search` returned results.
     got_source: bool,
     seen_urls: HashSet<String>,
@@ -198,7 +196,6 @@ impl Guards {
             citations_refused: false,
             expected,
             research_goal: is_research_goal(goal, &patterns),
-            used_web: false,
             got_source: false,
             seen_urls: HashSet::new(),
             test_runner: Regex::new(
@@ -227,19 +224,15 @@ impl Guards {
     fn observe_web(&mut self, name: &str, args: &Value, out: &ToolOutput) {
         match name {
             "web_search" => {
-                self.used_web = true;
                 if !out.is_error && out.content.trim() != "no results" {
                     self.got_source = true;
                     self.seen_urls.extend(answer_urls(&out.content));
                 }
             }
-            "web_fetch" => {
-                self.used_web = true;
-                if !out.is_error {
-                    self.got_source = true;
-                    if let Some(u) = args.get("url").and_then(Value::as_str) {
-                        self.seen_urls.insert(normalize_url(u));
-                    }
+            "web_fetch" if !out.is_error => {
+                self.got_source = true;
+                if let Some(u) = args.get("url").and_then(Value::as_str) {
+                    self.seen_urls.insert(normalize_url(u));
                 }
             }
             _ => {}
@@ -351,14 +344,10 @@ impl Guards {
                 message: "Not finished: this is a research question, but no source was fetched. Search for and read sources before answering, or say in your answer why none are needed.".into(),
             };
         }
-        if self.cfg.citations && !self.citations_refused && (self.research_goal || self.used_web) {
+        if self.cfg.citations && !self.citations_refused && self.got_source {
             let n = answer_urls(answer)
                 .iter()
-                .filter(|u| {
-                    self.seen_urls
-                        .iter()
-                        .any(|s| s == *u || s.starts_with(u.as_str()) || u.starts_with(s.as_str()))
-                })
+                .filter(|u| self.seen_urls.iter().any(|s| cites(u, s)))
                 .count();
             if n < 2 {
                 self.citations_refused = true;
@@ -379,4 +368,22 @@ fn is_code(path: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| CODE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// True when answer URL `u` cites seen URL `s` (both normalized): `u` needs a non-empty path, and
+/// the two must be equal or one a prefix of the other at a `/`, `?` or `#` boundary. A seen arXiv
+/// id may carry a `v<digits>` version suffix.
+fn cites(u: &str, s: &str) -> bool {
+    if !u.split_once('/').is_some_and(|(_, path)| !path.is_empty()) {
+        return false;
+    }
+    let boundary = |long: &str, short: &str| {
+        long.strip_prefix(short)
+            .is_some_and(|r| r.is_empty() || r.starts_with(['/', '?', '#']))
+    };
+    let version = s.strip_prefix(u).is_some_and(|r| {
+        r.strip_prefix('v')
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+    });
+    boundary(u, s) || boundary(s, u) || version
 }

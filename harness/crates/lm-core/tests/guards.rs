@@ -261,11 +261,7 @@ fn research_without_fetch_is_refused_once() {
         message,
         "Not finished: this is a research question, but no source was fetched. Search for and read sources before answering, or say in your answer why none are needed."
     );
-    // Citations still refuse (independently), once.
-    let Verdict::Refuse { guard, .. } = g.check_finish("answer") else {
-        panic!("expected citations refuse");
-    };
-    assert_eq!(guard, "citations");
+    // No source was read, so citations has nothing to ask for.
     assert_eq!(g.check_finish("answer"), Verdict::Allow);
 }
 
@@ -416,4 +412,55 @@ fn sh_extension_is_not_an_interpreter() {
     assert!(refused(&g.check_finish("x")));
     shell(&mut g, "bash fix.sh", json!(0));
     assert_eq!(g.check_finish("x"), Verdict::Allow);
+}
+
+#[test]
+fn failed_web_call_does_not_trigger_citations() {
+    let mut g = Guards::new(&GuardConfig::default(), "tidy up", Path::new("/tmp/ws"));
+    g.observe(
+        "web_fetch",
+        &json!({"url": "https://a.org/one"}),
+        &ToolOutput::err("HTTP 500"),
+    );
+    g.observe(
+        "web_search",
+        &json!({"query": "q"}),
+        &ToolOutput::err("down"),
+    );
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn bare_domains_do_not_count_as_citations() {
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    fetch(&mut g, "https://arxiv.org/abs/2306.05685");
+    fetch(&mut g, "https://www.nature.com/articles/s1");
+    assert!(refused(
+        &g.check_finish("see https://arxiv.org/ and https://nature.com")
+    ));
+}
+
+#[test]
+fn prefix_match_only_at_segment_boundary() {
+    let cite = |seen: &str, ans: &str| {
+        let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+        fetch(&mut g, seen);
+        fetch(&mut g, "https://other.org/page");
+        g.check_finish(&format!("{ans} https://other.org/page")) == Verdict::Allow
+    };
+    assert!(!cite(
+        "https://arxiv.org/abs/2306.05685",
+        "arxiv.org/abs/2306.0568"
+    ));
+    assert!(cite(
+        "https://arxiv.org/abs/2306.05685v2",
+        "arxiv.org/abs/2306.05685"
+    ));
+    assert!(cite(
+        "https://arxiv.org/abs/2306.05685",
+        "arxiv.org/abs/2306.05685"
+    ));
+    assert!(cite("https://a.org/x", "a.org/x/sub"));
+    assert!(cite("https://a.org/x?q=1", "a.org/x"));
+    assert!(!cite("https://a.org/x", "a.org/xy"));
 }
