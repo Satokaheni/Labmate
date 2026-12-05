@@ -4,6 +4,8 @@ mod cap;
 mod fs;
 mod paths;
 mod search;
+mod shell;
+mod web;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -57,7 +59,7 @@ pub struct Registry {
     tools: Vec<(String, Box<dyn Tool>)>,
 }
 
-/// Every built-in tool by name. Add new tools (shell, web_*) here.
+/// Every built-in tool by name. Add new tools here.
 fn builtin(name: &str) -> Option<Box<dyn Tool>> {
     Some(match name {
         "read_file" => Box::new(fs::ReadFile),
@@ -66,6 +68,9 @@ fn builtin(name: &str) -> Option<Box<dyn Tool>> {
         "list_dir" => Box::new(fs::ListDir),
         "glob" => Box::new(search::Glob),
         "grep" => Box::new(search::Grep),
+        "shell" => Box::new(shell::Shell),
+        "web_search" => Box::new(web::WebSearch),
+        "web_fetch" => Box::new(web::WebFetch),
         _ => return None,
     })
 }

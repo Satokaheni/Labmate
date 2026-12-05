@@ -7,12 +7,17 @@ publish.workspace = true
 [dependencies]
 lm-model.workspace = true
 async-trait.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "time", "sync"] }
 tokio-util.workspace = true
 serde_json.workspace = true
 ignore.workspace = true
 regex.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+html2text = "0.17"
+command-group = { version = "5", features = ["with-tokio"] }
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+wiremock.workspace = true
