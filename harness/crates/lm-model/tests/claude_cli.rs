@@ -93,6 +93,24 @@ async fn transcript_carries_tool_results() {
 }
 
 #[tokio::test]
+async fn claude_cli_usage_counts_cached_prompt_tokens() {
+    let f = Fake::new("ok", Some(&fixture()));
+    let c = client_for(&cfg(&f.cmd)).unwrap();
+    let r = c
+        .chat(
+            &req(vec![Message::User { text: "go".into() }]),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    // input 2 + cache creation 422 + cache read 871; cached is the cache-read subset.
+    assert_eq!(r.usage.prompt, 1295);
+    assert_eq!(r.usage.cached, 871);
+    assert_eq!(r.usage.completion, 132);
+}
+
+#[tokio::test]
 async fn structured_reply_becomes_tool_calls() {
     let f = Fake::new("ok", Some(&fixture()));
     let c = client_for(&cfg(&f.cmd)).unwrap();
@@ -106,16 +124,16 @@ async fn structured_reply_becomes_tool_calls() {
         .await
         .unwrap();
     assert_eq!(r.finish, Finish::ToolCalls);
-    assert_eq!(r.text, "Writing the file.");
+    assert_eq!(
+        r.text,
+        "I'll write \"hi\" to hello.txt using the write_file tool."
+    );
     assert_eq!(r.tool_calls.len(), 1);
     assert_eq!(r.tool_calls[0].id, "c1");
     assert_eq!(r.tool_calls[0].name, "write_file");
     let args: serde_json::Value = serde_json::from_str(&r.tool_calls[0].arguments).unwrap();
     assert_eq!(args["path"], "hello.txt");
-    assert_eq!(
-        (r.usage.prompt, r.usage.completion, r.usage.cached),
-        (12, 57, 3400)
-    );
+    assert_eq!(args["content"], "hi");
     assert_eq!(deltas.len(), 1);
     // ids keep counting across calls on one client
     let r2 = c

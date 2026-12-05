@@ -83,12 +83,11 @@ pub fn req(messages: Vec<Message>) -> ChatRequest {
     }
 }
 
-/// The canned `claude -p --output-format json` reply. It is HAND-BUILT from the documented
-/// shape, not a recording of a real call. Replace it with a recorded reply (and rename it back)
-/// once the owner's CLI login is renewed and one tiny real call can be made.
+/// A real `claude -p --output-format json` reply (Haiku, effort low, recorded 2026-12-05,
+/// session ids zeroed and the credential-expiry field removed).
 pub fn fixture() -> String {
     std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_cli_handbuilt.json"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_cli_recorded.json"),
     )
     .unwrap()
 }

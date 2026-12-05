@@ -205,7 +205,11 @@ impl ClaudeCliClient {
             text: text.to_string(),
             calls: parsed,
             usage: Usage {
-                prompt: n("input_tokens"),
+                // Claude's `input_tokens` excludes cached tokens; Labmate's `prompt` includes
+                // them (as OpenAI's does), with `cached` as the subset.
+                prompt: n("input_tokens")
+                    + n("cache_creation_input_tokens")
+                    + n("cache_read_input_tokens"),
                 completion: n("output_tokens"),
                 cached: n("cache_read_input_tokens"),
                 reasoning: 0,
