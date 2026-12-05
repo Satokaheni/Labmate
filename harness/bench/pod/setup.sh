@@ -2,9 +2,11 @@
 # Pod side: llama.cpp b12942, native SearXNG (started in the background), and the
 # GGUFs pinned in models.lock. Usage: setup.sh [--backstop-only] [models.lock path]
 #
-# Optional pod-side backstop: with BACKSTOP_MINUTES set, a background timer on the pod runs
-# `runpodctl stop pod $RUNPOD_POD_ID` after that many minutes, in case the Mac side hard stop
-# never fires. Pass hours*60+15 (create_pod.sh prints it). --backstop-only arms just that.
+# Optional pod-side backstop: with BACKSTOP_MINUTES set, a background timer on the pod deletes
+# the pod after that many minutes (runpodctl pod delete, else the legacy remove pod; up to 5
+# attempts, BACKSTOP_RETRY_S apart), in case the Mac side hard stop never fires. A stopped pod
+# still bills for disk, so it deletes. It refuses to arm without RUNPOD_POD_ID. Pass
+# hours*60+15 (create_pod.sh prints it). --backstop-only arms just that.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -14,16 +16,41 @@ if [ "${1:-}" = "--backstop-only" ]; then BACKSTOP_ONLY=1; shift; fi
 LOCK=${1:-$HERE/models.lock}
 LLAMA_URL=https://github.com/ggml-org/llama.cpp/releases/download/b12942
 
-mkdir -p "$W/logs" "$W/gguf" "$W/llama2"
-
+# Validate the backstop before anything is created or downloaded.
 if [ -n "${BACKSTOP_MINUTES:-}" ]; then
   if ! [[ "$BACKSTOP_MINUTES" =~ ^[0-9]+$ ]]; then
     echo "BACKSTOP_MINUTES must be a whole number" >&2
     exit 64
   fi
-  nohup sh -c "sleep $((BACKSTOP_MINUTES*60)); runpodctl stop pod \$RUNPOD_POD_ID" \
-    > "$W/logs/backstop.log" 2>&1 < /dev/null &
-  echo "backstop armed: this pod stops itself in $BACKSTOP_MINUTES min"
+  if ! [[ "${BACKSTOP_RETRY_S:-60}" =~ ^[0-9]+$ ]]; then
+    echo "BACKSTOP_RETRY_S must be a whole number" >&2
+    exit 64
+  fi
+  if [ -z "${RUNPOD_POD_ID:-}" ]; then
+    echo "RUNPOD_POD_ID is empty or unset, so the backstop would not know which pod to delete; not arming it" >&2
+    exit 64
+  fi
+fi
+
+mkdir -p "$W/logs" "$W/gguf" "$W/llama2"
+
+if [ -n "${BACKSTOP_MINUTES:-}" ]; then
+  # Success is not a reason to stop: a successful delete kills this container, so a loop that
+  # is still running means the pod survived.
+  nohup env POD="$RUNPOD_POD_ID" DELAY="$((BACKSTOP_MINUTES*60))" RETRY_S="${BACKSTOP_RETRY_S:-60}" sh -c '
+    sleep "$DELAY"
+    i=0
+    while [ "$i" -lt 5 ]; do
+      i=$((i + 1))
+      if command -v timeout >/dev/null 2>&1; then
+        timeout 60 runpodctl pod delete "$POD" || timeout 60 runpodctl remove pod "$POD"
+      else
+        runpodctl pod delete "$POD" || runpodctl remove pod "$POD"
+      fi
+      if [ "$i" -lt 5 ]; then sleep "$RETRY_S"; fi
+    done
+  ' > "$W/logs/backstop.log" 2>&1 < /dev/null &
+  echo "backstop armed: this pod deletes itself in $BACKSTOP_MINUTES min"
 fi
 if [ "$BACKSTOP_ONLY" = 1 ]; then exit 0; fi
 

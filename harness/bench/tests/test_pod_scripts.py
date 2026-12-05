@@ -38,16 +38,40 @@ for a in "$@"; do
 done
 case "$1 $2" in
   "get pod")
-    echo "ID NAME STATUS"
+    mode=$(cat "$FAKE_DIR/list_mode" 2>/dev/null || echo ok)
+    okn=$(cat "$FAKE_DIR/list_ok" 2>/dev/null || echo 0)
+    seen=$(cat "$FAKE_DIR/list_seen" 2>/dev/null || echo 0)
+    echo $((seen + 1)) > "$FAKE_DIR/list_seen"
+    echo "warning: 'runpodctl get pod' is deprecated, use 'runpodctl pod list' instead" >&2
+    if [ "$seen" -ge "$okn" ]; then
+      case "$mode" in
+        fail)
+          echo "Error: request failed" >&2
+          exit 1
+          ;;
+        headerless)
+          echo "Error: unauthorized"
+          exit 0
+          ;;
+        hang)
+          exec sleep 30
+          ;;
+      esac
+    fi
+    printf 'ID\tNAME\tGPU\tIMAGE NAME\tSTATUS\n'
     while read -r id name; do
       [ -n "$id" ] && echo "$id $name RUNNING"
     done < "$PODS"
     exit 0
     ;;
-  "remove pod")
-    left=$(cat "$FAKE_DIR/remove_fails" 2>/dev/null || echo 0)
+  "remove pod"|"pod delete")
+    if [ "$1" = remove ]; then counter=remove_fails; else counter=delete_fails; fi
+    if [ "$1" = remove ] && [ "$(cat "$FAKE_DIR/remove_mode" 2>/dev/null)" = hang ]; then
+      exec sleep 30
+    fi
+    left=$(cat "$FAKE_DIR/$counter" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then
-      echo $((left - 1)) > "$FAKE_DIR/remove_fails"
+      echo $((left - 1)) > "$FAKE_DIR/$counter"
       echo "remove failed (transient)" >&2
       exit 1
     fi
@@ -142,6 +166,16 @@ class Fake:
     def set_remove_fails(self, n):
         (self.dir / "remove_fails").write_text(str(n))
 
+    def set_delete_fails(self, n):
+        (self.dir / "delete_fails").write_text(str(n))
+
+    def set_list_mode(self, mode, ok=0):
+        (self.dir / "list_mode").write_text(mode)
+        (self.dir / "list_ok").write_text(str(ok))
+
+    def set_remove_mode(self, mode):
+        (self.dir / "remove_mode").write_text(mode)
+
     def armed(self):
         path = self.dir / "armed"
         return path.read_text().splitlines() if path.exists() else []
@@ -184,6 +218,7 @@ def fake(tmp_path):
         "HARD_STOP_REPEAT_S": "0",
         "HARD_STOP_CAP_S": "2",
         "HARD_STOP_ARM_WAIT": "0.3",
+        "RUNPODCTL_CALL_TIMEOUT": "2",
         "FAKE_DIR": str(fake_dir),
         "FAKE_LOG": str(fake_dir / "calls.log"),
         "HARD_STOP_BIN": str(arm),
@@ -202,7 +237,11 @@ def fake(tmp_path):
 
 def run(args, env=None, timeout=60):
     merged = dict(os.environ)
-    merged.update(env or {})
+    for key, value in (env or {}).items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
     return subprocess.run(
         ["bash", *map(str, args)],
         capture_output=True,
@@ -688,6 +727,100 @@ def test_dead_hard_stop_that_cannot_delete_the_pod_says_so_loudly(fake):
     assert (fake.state / "pod.id").exists(), "keep the record so nothing else rents a pod"
 
 
+def _dead_arm(fake):
+    dead = fake.dir.parent / "bin" / "dead-arm"
+    dead.write_text(RECORDER_DEAD)
+    dead.chmod(0o755)
+    return dead
+
+
+def _abort_with_listing(fake, mode, timeout=60):
+    dead = _dead_arm(fake)
+    fake.set_list_mode(mode, ok=1)  # the pre-create listing is good, the later ones are not
+    # FAKE_MODE=ok: the first GPU succeeds, so no listing happens between the create and the abort.
+    env = dict(fake.env, HARD_STOP_BIN=str(dead), FAKE_MODE="ok")
+    return run([POD / "create_pod.sh", "2"], env=env, timeout=timeout)
+
+
+def _assert_unknown_and_recorded(fake, result):
+    assert result.returncode == 6, (result.returncode, result.stderr)
+    assert "UNKNOWN" in result.stderr
+    assert "nothing is billing" not in result.stderr
+    assert "runpodctl remove pod pod123xyz" in result.stderr
+    assert "runpodctl get pod" in result.stderr
+    assert (fake.state / "pod.id").exists(), "keep the record: the pod may still be billing"
+
+
+def test_abort_with_failing_listing_keeps_record_and_says_unknown(fake):
+    result = _abort_with_listing(fake, "fail")
+    _assert_unknown_and_recorded(fake, result)
+
+
+def test_abort_with_headerless_listing_is_not_trusted(fake):
+    result = _abort_with_listing(fake, "headerless")
+    _assert_unknown_and_recorded(fake, result)
+
+
+def test_abort_with_hung_listing_is_bounded(fake):
+    start = time.time()
+    result = _abort_with_listing(fake, "hang", timeout=30)
+    assert time.time() - start < 30
+    assert result.returncode == 6, (result.returncode, result.stderr)
+    assert "UNKNOWN" in result.stderr
+    assert (fake.state / "pod.id").exists()
+
+
+def test_create_refuses_when_the_listing_has_no_header(fake):
+    fake.set_list_mode("headerless")
+    result = run([POD / "create_pod.sh", "2"], env=fake.env)
+    assert result.returncode == 5, (result.returncode, result.stderr)
+    assert fake.creates() == []
+
+
+def test_create_with_hung_listing_is_bounded(fake):
+    fake.set_list_mode("hang")
+    start = time.time()
+    result = run([POD / "create_pod.sh", "2"], env=fake.env, timeout=30)
+    assert time.time() - start < 15
+    assert result.returncode == 5, (result.returncode, result.stderr)
+    assert fake.creates() == []
+
+
+def test_hard_stop_headerless_listing_is_never_confirmed_gone(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    fake.set_list_mode("headerless")
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert result.returncode == 1, (result.returncode, result.stderr)
+    log = (fake.state / "hard_stop.log").read_text()
+    assert "removed and confirmed gone" not in log
+    assert "NOT CONFIRMED" in log
+    assert fake.notifications()
+    assert fake.pkill_calls()
+
+
+def test_hard_stop_hung_remove_is_bounded_and_cleanup_still_runs(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    fake.set_remove_mode("hang")
+    start = time.time()
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert time.time() - start < 30
+    assert result.returncode == 1, (result.returncode, result.stderr)
+    assert "NOT REMOVED" in (fake.state / "hard_stop.log").read_text()
+    assert fake.pkill_calls()
+
+
+def test_hard_stop_hung_listing_is_bounded_and_cleanup_still_runs(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    fake.set_list_mode("hang")
+    start = time.time()
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert time.time() - start < 30
+    assert result.returncode == 1, (result.returncode, result.stderr)
+    log = (fake.state / "hard_stop.log").read_text()
+    assert "NOT REMOVED" in log and "removed and confirmed gone" not in log
+    assert fake.pkill_calls()
+
+
 def test_create_tells_the_owner_the_pod_side_backstop_minutes(fake):
     result = run([POD / "create_pod.sh", "2"], env=fake.env)
     assert result.returncode == 0, result.stderr
@@ -697,16 +830,58 @@ def test_create_tells_the_owner_the_pod_side_backstop_minutes(fake):
     assert "BACKSTOP_MINUTES=45" in half.stdout
 
 
-def test_setup_backstop_stops_the_pod_after_the_delay(fake, tmp_path):
-    env = dict(fake.env, BACKSTOP_MINUTES="0", RUNPOD_POD_ID="podX", W=str(tmp_path / "w"))
-    result = run([POD / "setup.sh", "--backstop-only"], env=env, timeout=30)
+def _backstop_env(fake, tmp_path, **extra):
+    return dict(
+        fake.env,
+        BACKSTOP_MINUTES="0",
+        BACKSTOP_RETRY_S="0",
+        RUNPOD_POD_ID="podX",
+        W=str(tmp_path / "w"),
+        **extra,
+    )
+
+
+def _wait_for_call(fake, call, timeout=5.0):
+    deadline = time.time() + timeout
+    while call not in fake.calls() and time.time() < deadline:
+        time.sleep(0.05)
+    return call in fake.calls()
+
+
+def test_setup_backstop_deletes_the_pod_after_the_delay(fake, tmp_path):
+    result = run(
+        [POD / "setup.sh", "--backstop-only"], env=_backstop_env(fake, tmp_path), timeout=30
+    )
     assert result.returncode == 0, result.stderr
     assert "backstop" in result.stdout
-    assert wait_for(fake.dir / "calls.log", 5)
-    deadline = time.time() + 5
-    while "stop pod podX" not in fake.calls() and time.time() < deadline:
-        time.sleep(0.05)
-    assert "stop pod podX" in fake.calls()
+    assert _wait_for_call(fake, "pod delete podX")
+    assert not any("stop pod" in c for c in fake.calls())
+
+
+def test_setup_backstop_falls_back_to_legacy_remove(fake, tmp_path):
+    fake.set_delete_fails(99)
+    result = run(
+        [POD / "setup.sh", "--backstop-only"], env=_backstop_env(fake, tmp_path), timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert _wait_for_call(fake, "remove pod podX")
+    assert "pod delete podX" in fake.calls()
+
+
+def test_setup_backstop_refuses_without_a_pod_id(fake, tmp_path):
+    env = dict(_backstop_env(fake, tmp_path), RUNPOD_POD_ID=None)
+    result = run([POD / "setup.sh", "--backstop-only"], env=env, timeout=30)
+    assert result.returncode == 64, (result.returncode, result.stderr)
+    assert result.stderr.strip()
+    time.sleep(0.3)
+    assert fake.calls() == []
+    assert not (tmp_path / "w").exists(), "nothing may be created before the id is checked"
+
+
+def test_setup_never_uses_runpodctl_stop():
+    text = (POD / "setup.sh").read_text()
+    assert "stop pod" not in text
+    assert "pod stop" not in text
 
 
 def test_setup_backstop_is_off_without_the_variable_and_rejects_junk(fake, tmp_path):

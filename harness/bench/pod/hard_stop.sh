@@ -13,6 +13,18 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BENCH=$(cd "$HERE/.." && pwd)
 STATE=${BENCH_POD_STATE:-$BENCH/.pod}
 PKILL_CMD=${HARD_STOP_PKILL:-pkill}
+CALL_TIMEOUT=${RUNPODCTL_CALL_TIMEOUT:-60}
+if ! [[ "$CALL_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then CALL_TIMEOUT=60; fi
+
+# runpodctl with a per-call timeout, so a hung call can never stall the cap check, the cleanup
+# or the notification. A call that times out fails like any other failure.
+rpc() {
+  if command -v perl >/dev/null 2>&1; then
+    perl -e 'alarm shift; exec @ARGV' "$CALL_TIMEOUT" runpodctl "$@"
+  else
+    runpodctl "$@"
+  fi
+}
 
 DRY=0
 NOW=0
@@ -74,7 +86,9 @@ set +e
 log "deadline reached: removing pod $POD_ID"
 # Retry with backoff until the pod is confirmed gone, for at most CAP seconds. Every round is
 # remove, then list: a remove that "worked" but left the pod listed is retried too, and a
-# remove that errored but left no pod counts as gone. Overrides exist for tests.
+# remove that errored but left no pod counts as gone. Only a trusted listing (exit 0 in time, with
+# an ID header line) can confirm that; anything else is NOT CONFIRMED and retried. Overrides exist
+# for tests.
 BACKOFFS=(${HARD_STOP_BACKOFFS:-30 60 120})
 REPEAT_S=${HARD_STOP_REPEAT_S:-120}
 CAP_S=${HARD_STOP_CAP_S:-1800}
@@ -84,9 +98,9 @@ attempt=0
 while :; do
   attempt=$((attempt + 1))
   RC=0
-  OUT=$(runpodctl remove pod "$POD_ID" 2>&1) || RC=$?
+  OUT=$(rpc remove pod "$POD_ID" 2>&1) || RC=$?
   log "remove attempt $attempt rc=$RC: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
-  if LIST=$(runpodctl get pod 2>&1); then
+  if LIST=$(rpc get pod 2>/dev/null) && printf '%s\n' "$LIST" | awk '$1 == "ID" { ok = 1 } END { exit !ok }'; then
     if printf '%s\n' "$LIST" | awk -v id="$POD_ID" '$1 == id { found = 1 } END { exit !found }'; then
       log "pod $POD_ID is still listed after attempt $attempt"
     else
@@ -95,7 +109,7 @@ while :; do
       break
     fi
   else
-    log "NOT CONFIRMED: runpodctl get pod failed, so the state of pod $POD_ID is unknown"
+    log "NOT CONFIRMED: runpodctl get pod failed or gave no ID header, so the state of pod $POD_ID is unknown"
   fi
   ELAPSED=$(( $(date +%s) - STARTED ))
   if [ "$ELAPSED" -ge "$CAP_S" ]; then

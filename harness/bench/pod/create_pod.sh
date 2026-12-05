@@ -4,11 +4,14 @@
 #
 # The hard stop runs on this Mac, in its own session, and is checked after arming. For a
 # second line of defence on the pod itself, run setup.sh there with
-# BACKSTOP_MINUTES=<hours*60+15>; this script prints the number.
+# BACKSTOP_MINUTES=<hours*60+15>; this script prints the number. That backstop deletes the
+# pod (a stopped pod still bills for disk).
 #
 # Billing safety: refuse if a pod is already recorded or listed. Bound every create
 # with a timeout. After any create that yields no id, list pods again before trying
-# anything else, and adopt a labmate-bench pod that appeared.
+# anything else, and adopt a labmate-bench pod that appeared. Every runpodctl call is bounded
+# by RUNPODCTL_CALL_TIMEOUT (default 60 s). A pod listing counts only when it exited 0 in time
+# and has an ID header line; an untrusted listing never proves a pod is gone.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,6 +19,8 @@ BENCH=$(cd "$HERE/.." && pwd)
 STATE=${BENCH_POD_STATE:-$BENCH/.pod}
 HARD_STOP_BIN=${HARD_STOP_BIN:-$HERE/hard_stop.sh}
 CREATE_TIMEOUT=${BENCH_CREATE_TIMEOUT:-120}
+CALL_TIMEOUT=${RUNPODCTL_CALL_TIMEOUT:-60}
+if ! [[ "$CALL_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then CALL_TIMEOUT=60; fi
 NAME=labmate-bench
 IMAGE="runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404"
 DISK_GB=120
@@ -42,27 +47,55 @@ fi
 command -v runpodctl >/dev/null 2>&1 || { echo "runpodctl not found" >&2; exit 69; }
 mkdir -p "$STATE"
 
-# Ids of listed labmate-bench pods, one per line. Returns 1 if the listing fails.
+# runpodctl with a per-call timeout. A call that times out fails like any other failure.
+rpc() {
+  if command -v perl >/dev/null 2>&1; then
+    perl -e 'alarm shift; exec @ARGV' "$CALL_TIMEOUT" runpodctl "$@"
+  else
+    runpodctl "$@"
+  fi
+}
+
+# Print the pod listing and return 0 only if it is trusted: runpodctl get pod exited 0 in time
+# and the output has a line whose first field is exactly ID. Otherwise print nothing, return 1.
+list_pods() {
+  local out
+  out=$(rpc get pod 2>/dev/null) || return 1
+  printf '%s\n' "$out" | awk '$1 == "ID" { ok = 1 } END { exit !ok }' || return 1
+  printf '%s\n' "$out"
+}
+
+# Ids of listed labmate-bench pods, one per line. Returns 1 if the listing is untrusted.
 bench_pod_ids() {
   local out
-  out=$(runpodctl get pod 2>&1) || return 1
+  out=$(list_pods) || return 1
   printf '%s\n' "$out" | awk -v n="$NAME" 'index($0, n) { print $1 }'
 }
 
 # Remove a pod the hard stop could not be armed for, and say so loudly. Exits 6.
 abort_unarmed() {  # $1 pod id
   echo "ERROR: the hard stop is not running, so pod $1 would bill without a timer. Deleting it now." >&2
-  local rc=0 i
+  local rc=0 i out last=untrusted
   for i in 1 2 3; do
-    runpodctl remove pod "$1" >&2 2>&1 || rc=$?
-    if ! runpodctl get pod 2>/dev/null | awk -v id="$1" '$1 == id { found = 1 } END { exit !found }'; then
-      echo "pod $1 deleted; nothing is billing. Fix the hard stop, then rerun." >&2
-      rm -f "$STATE/pod.id"
-      exit 6
+    rpc remove pod "$1" >&2 2>&1 || rc=$?
+    if out=$(list_pods); then
+      if printf '%s\n' "$out" | awk -v id="$1" '$1 == id { found = 1 } END { exit !found }'; then
+        last=listed
+      else
+        echo "pod $1 deleted; nothing is billing. Fix the hard stop, then rerun." >&2
+        rm -f "$STATE/pod.id"
+        exit 6
+      fi
+    else
+      last=untrusted
     fi
     sleep 2
   done
-  echo "STILL RUNNING: could not delete pod $1. Run now: runpodctl remove pod $1" >&2
+  if [ "$last" = untrusted ]; then
+    echo "UNKNOWN: the state of pod $1 could not be confirmed (the pod listing failed or was not trusted). It may still be billing. Run now: runpodctl get pod, then runpodctl remove pod $1" >&2
+  else
+    echo "STILL RUNNING: could not delete pod $1. Run now: runpodctl remove pod $1" >&2
+  fi
   exit 6
 }
 
