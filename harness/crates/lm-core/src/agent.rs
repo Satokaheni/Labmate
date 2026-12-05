@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::HarnessConfig;
 use crate::finish;
+use crate::guards::{Guards, Verdict};
 
 const NUDGE: &str = "Reply with a tool call, or call finish with your answer.";
 /// How long a tool gets to wind down (kill its process tree) after the deadline cancels it.
@@ -41,6 +42,8 @@ pub struct RunStats {
     pub model_calls: u32,
     pub tool_calls: u32,
     pub failed_tool_calls: u32,
+    /// Final answers a guard sent back, plus guard nudges.
+    pub guard_refusals: u32,
     pub usage: Usage,
     pub elapsed_s: f64,
 }
@@ -98,6 +101,11 @@ fn config_hash(
 /// Why a turn ended the run early.
 enum Stop {
     Blocked(String),
+    /// A guard ended the run; `answer` is what the model last claimed.
+    GuardBlocked {
+        reason: String,
+        answer: String,
+    },
     Cancelled,
     ModelError(String),
 }
@@ -202,11 +210,13 @@ impl Agent {
             model_calls: 0,
             tool_calls: 0,
             failed_tool_calls: 0,
+            guard_refusals: 0,
             usage: Usage::default(),
             elapsed_s: 0.0,
         };
+        let mut guards = Guards::new(&self.cfg.guards, goal, ws);
         let outcome = self
-            .drive(history, ws, &cancel, started, &log, &mut stats)
+            .drive(history, ws, &cancel, started, &log, &mut stats, &mut guards)
             .await;
         let (status, answer) = match outcome {
             Ok(answer) => (Status::Done, answer),
@@ -215,6 +225,13 @@ impl Agent {
                 (Status::Cancelled, "Cancelled.".to_string())
             }
             Err(Stop::ModelError(m)) => (Status::ModelError, m),
+            Err(Stop::GuardBlocked { reason, answer }) => (
+                Status::Blocked,
+                format!(
+                    "{}\n\nThe model's last answer (not verified): {answer}",
+                    blocked_answer(&reason, &history[goal_start..])
+                ),
+            ),
             Err(Stop::Blocked(reason)) => {
                 log.event(EventKind::Budget, json!({ "reason": reason }));
                 (
@@ -233,6 +250,7 @@ impl Agent {
                     "model_calls": stats.model_calls,
                     "tool_calls": stats.tool_calls,
                     "failed_tool_calls": stats.failed_tool_calls,
+                    "guard_refusals": stats.guard_refusals,
                     "usage": stats.usage,
                     "elapsed_s": stats.elapsed_s,
                 },
@@ -249,6 +267,7 @@ impl Agent {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn drive(
         &self,
         history: &mut Vec<Message>,
@@ -257,6 +276,7 @@ impl Agent {
         started: Instant,
         log: &Log<'_>,
         stats: &mut RunStats,
+        guards: &mut Guards,
     ) -> Result<String, Stop> {
         let deadline = Duration::from_secs(self.cfg.deadline_s);
         // Cancelled by the parent, or by us when the deadline expires mid-call.
@@ -344,7 +364,22 @@ impl Agent {
 
             if resp.tool_calls.is_empty() {
                 if !resp.text.trim().is_empty() {
-                    return Ok(resp.text);
+                    match guards.check_finish(&resp.text) {
+                        Verdict::Allow => return Ok(resp.text),
+                        Verdict::Refuse { guard, message } => {
+                            log_guard(log, guard, "refuse", &message);
+                            stats.guard_refusals += 1;
+                            history.push(Message::User { text: message });
+                            continue;
+                        }
+                        Verdict::Block { guard, reason } => {
+                            log_guard(log, guard, "block", &reason);
+                            return Err(Stop::GuardBlocked {
+                                reason,
+                                answer: resp.text,
+                            });
+                        }
+                    }
                 }
                 if nudged {
                     return Err(Stop::Blocked(
@@ -363,7 +398,9 @@ impl Agent {
                     return Err(Stop::Cancelled);
                 }
                 let outcome = self
-                    .run_call(tc, &ctx, &child, started, deadline, log, stats, history)
+                    .run_call(
+                        tc, &ctx, &child, started, deadline, log, stats, history, guards,
+                    )
                     .await;
                 match outcome {
                     Ok(None) => {}
@@ -396,6 +433,7 @@ impl Agent {
         log: &Log<'_>,
         stats: &mut RunStats,
         history: &mut Vec<Message>,
+        guards: &mut Guards,
     ) -> Result<Option<String>, Stop> {
         log.event(
             EventKind::ToolCall,
@@ -411,6 +449,8 @@ impl Agent {
         };
         let mut finished = None;
         let mut deadline_hit = false;
+        let mut observed = None;
+        let mut refused = false;
         let out = match serde_json::from_str::<Value>(raw) {
             Err(e) => ToolOutput::err(format!(
                 "could not parse arguments for `{}` as JSON: {e}",
@@ -427,6 +467,7 @@ impl Agent {
                 None => ToolOutput::err(format!("unknown tool `{}`", tc.name)),
                 Some(tool) => {
                     let remaining = deadline.saturating_sub(started.elapsed());
+                    observed = Some(args.clone());
                     let fut = tool.call(args, ctx);
                     tokio::pin!(fut);
                     tokio::select! {
@@ -443,8 +484,32 @@ impl Agent {
             },
         };
 
+        // A valid `finish` goes through the guards before it counts as one.
+        let mut out = out;
+        let mut stop = None;
+        let mut answer = None;
+        if let Some(a) = finished {
+            match guards.check_finish(&a) {
+                Verdict::Allow => answer = Some(a),
+                Verdict::Refuse { guard, message } => {
+                    log_guard(log, guard, "refuse", &message);
+                    stats.guard_refusals += 1;
+                    out = ToolOutput::err(message);
+                    refused = true;
+                }
+                Verdict::Block { guard, reason } => {
+                    log_guard(log, guard, "block", &reason);
+                    out = ToolOutput::err(format!("Blocked: {reason}"));
+                    stop = Some(Stop::GuardBlocked { reason, answer: a });
+                }
+            }
+        } else if let Some(args) = &observed {
+            // Task 6 turns a loop signal into a nudge or a stop.
+            let _ = guards.observe(&tc.name, args, &out);
+        }
+
         let content = cap(&out.content, self.cfg.tool_result_chars);
-        if out.is_error {
+        if out.is_error && !refused && stop.is_none() {
             stats.failed_tool_calls += 1;
         }
         log.event(
@@ -465,7 +530,10 @@ impl Agent {
         if deadline_hit {
             return Err(Stop::Blocked("deadline".into()));
         }
-        Ok(finished)
+        if let Some(stop) = stop {
+            return Err(stop);
+        }
+        Ok(answer)
     }
 }
 
@@ -475,6 +543,13 @@ impl Log<'_> {
             eprintln!("warning: event log write failed ({e}); continuing without a full log");
         }
     }
+}
+
+fn log_guard(log: &Log<'_>, guard: &str, action: &str, message: &str) {
+    log.event(
+        EventKind::Guard,
+        json!({ "guard": guard, "action": action, "message": message }),
+    );
 }
 
 /// Marks the start of every placeholder result, so they can be told apart from real ones.

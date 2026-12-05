@@ -50,14 +50,21 @@ fn summary(e: &EventRow) -> String {
         ),
         EventKind::Budget => s(&p["reason"]),
         EventKind::Cancel => String::new(),
+        EventKind::Guard => format!(
+            "{} {}: {}",
+            s(&p["guard"]),
+            s(&p["action"]),
+            truncate(&s(&p["message"]), 100)
+        ),
         EventKind::End => {
             let st = &p["stats"];
             format!(
-                "{} ({} model calls, {} tool calls, {} failed, {:.2}s)",
+                "{} ({} model calls, {} tool calls, {} failed, {} guard refusals, {:.2}s)",
                 s(&p["status"]),
                 st["model_calls"].as_u64().unwrap_or(0),
                 st["tool_calls"].as_u64().unwrap_or(0),
                 st["failed_tool_calls"].as_u64().unwrap_or(0),
+                st["guard_refusals"].as_u64().unwrap_or(0),
                 st["elapsed_s"].as_f64().unwrap_or(0.0)
             )
         }

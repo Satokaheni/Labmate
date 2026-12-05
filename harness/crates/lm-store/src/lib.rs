@@ -75,6 +75,7 @@ pub enum EventKind {
     ToolResult,
     Budget,
     Cancel,
+    Guard,
     End,
 }
 
@@ -88,6 +89,7 @@ impl EventKind {
             EventKind::ToolResult => "tool_result",
             EventKind::Budget => "budget",
             EventKind::Cancel => "cancel",
+            EventKind::Guard => "guard",
             EventKind::End => "end",
         }
     }
@@ -101,6 +103,7 @@ impl EventKind {
             "tool_result" => EventKind::ToolResult,
             "budget" => EventKind::Budget,
             "cancel" => EventKind::Cancel,
+            "guard" => EventKind::Guard,
             "end" => EventKind::End,
             other => return Err(StoreError::UnknownKind(other.to_string())),
         })

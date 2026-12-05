@@ -478,3 +478,135 @@ async fn blocked_answer_lists_only_this_goals_real_calls() {
         r2.answer
     );
 }
+
+/// Agent with write_file and shell, for the guard tests.
+fn guarded_agent(env: &Env, model: FakeModel) -> Agent {
+    let names: Vec<String> = ["write_file", "shell"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    Agent::new(
+        Box::new(model),
+        Registry::standard(&names),
+        Store::open(&env.db).unwrap(),
+        cfg(8, 60),
+        "You work in {workspace}.".into(),
+        "fake-model".into(),
+    )
+}
+
+/// Gives each scripted response's calls ids unique across the script.
+fn uniq(script: Vec<lm_model::ChatResponse>) -> Vec<lm_model::ChatResponse> {
+    script
+        .into_iter()
+        .enumerate()
+        .map(|(n, mut r)| {
+            for tc in &mut r.tool_calls {
+                tc.id = format!("t{n}-{}", tc.id);
+            }
+            r
+        })
+        .collect()
+}
+
+const WRITE_A: &str = r#"{"path":"a.py","content":"print(1)\n"}"#;
+const RUN_A: &str = r#"{"command":"python3 a.py"}"#;
+
+#[tokio::test]
+async fn unverified_finish_is_refused_then_verified_finish_is_done() {
+    let env = Env::new();
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("write_file", WRITE_A)]),
+        finish("first"),
+        calls(&[("shell", RUN_A)]),
+        finish("second"),
+    ]));
+    let agent = guarded_agent(&env, model.clone());
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done);
+    assert_eq!(r.answer, "second");
+    assert_eq!(r.stats.guard_refusals, 1);
+    assert_eq!(r.stats.failed_tool_calls, 0);
+    assert_all_calls_answered(&history);
+    let refused = &tool_results(&model.requests()[2]);
+    assert!(
+        refused
+            .iter()
+            .any(|(c, e)| c.starts_with("Not finished:") && *e)
+    );
+}
+
+#[tokio::test]
+async fn text_only_answer_goes_through_guards() {
+    let env = Env::new();
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("write_file", WRITE_A)]),
+        text("first"),
+        calls(&[("shell", RUN_A)]),
+        text("second"),
+    ]));
+    let agent = guarded_agent(&env, model.clone());
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done);
+    assert_eq!(r.answer, "second");
+    assert_eq!(r.stats.guard_refusals, 1);
+    let last = model.requests()[2].messages.last().cloned().unwrap();
+    assert!(matches!(last, Message::User { text } if text.starts_with("Not finished:")));
+}
+
+#[tokio::test]
+async fn unverifiable_edit_ends_blocked_after_max_refusals() {
+    let env = Env::new();
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("write_file", WRITE_A)]),
+        finish("one"),
+        finish("two"),
+        finish("three"),
+    ]));
+    let agent = guarded_agent(&env, model.clone());
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Blocked);
+    assert_eq!(r.stats.guard_refusals, 2);
+    assert_eq!(r.stats.model_calls, 4);
+    assert!(
+        r.answer.contains("code edits never verified: a.py"),
+        "{}",
+        r.answer
+    );
+    assert!(r.answer.contains("not verified"), "{}", r.answer);
+    assert!(r.answer.contains("three"), "{}", r.answer);
+    assert_all_calls_answered(&history);
+}
+
+#[tokio::test]
+async fn guard_events_are_logged() {
+    let env = Env::new();
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("write_file", WRITE_A)]),
+        finish("one"),
+        calls(&[("shell", RUN_A)]),
+        finish("two"),
+    ]));
+    let agent = guarded_agent(&env, model);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    let ev: Vec<_> = env
+        .timeline(&r)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Guard)
+        .collect();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].payload["action"], "refuse");
+    assert_eq!(ev[0].payload["guard"], "verification");
+    assert!(
+        ev[0].payload["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Not finished:")
+    );
+}

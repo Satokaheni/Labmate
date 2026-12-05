@@ -41,7 +41,7 @@ def _tool_call_stream(call_id: str, name: str, arguments: dict) -> str:
 
 
 class _MockModel(ThreadingHTTPServer):
-    """Answers /v1/chat/completions: first a write_file of the g1 fix, then finish."""
+    """Answers /v1/chat/completions: a write_file of the g1 fix, a shell run of it, then finish."""
 
     def __init__(self) -> None:
         self.requests: list[dict] = []
@@ -64,8 +64,16 @@ class _Handler(BaseHTTPRequestHandler):
             payload = _tool_call_stream(
                 "call_1", "write_file", {"path": "ab_buggy.py", "content": FIXED_BUGGY}
             )
+        elif n == 2:
+            payload = _tool_call_stream(
+                "call_2",
+                "shell",
+                {
+                    "command": 'python3 -c "from ab_buggy import average; assert average([1,2,3]) == 2"'
+                },
+            )
         else:
-            payload = _tool_call_stream("call_2", "finish", {"answer": "Removed the stray + 1."})
+            payload = _tool_call_stream("call_3", "finish", {"answer": "Removed the stray + 1."})
         data = payload.encode()
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
@@ -124,10 +132,10 @@ def test_labmate_adapter_against_mock(tmp_path, mock_model):
     assert len(rows) == 1
     row = rows[0]
     assert row["check"]["pass"] is True
-    assert row["harness"]["model_calls"] == 2
+    assert row["harness"]["model_calls"] == 3
     assert row["status"] == "done"
     # The thinking budget is sent on every request (decision 004).
-    assert len(mock_model.requests) == 2
+    assert len(mock_model.requests) == 3
     assert all("thinking_budget_tokens" in r for r in mock_model.requests)
 
 

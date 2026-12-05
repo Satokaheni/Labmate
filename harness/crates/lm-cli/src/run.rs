@@ -123,6 +123,7 @@ fn result_json(r: &RunResult) -> Value {
         "model_calls": r.stats.model_calls,
         "tool_calls": r.stats.tool_calls,
         "failed_tool_calls": r.stats.failed_tool_calls,
+        "guard_refusals": r.stats.guard_refusals,
         "usage": {
             "prompt": r.stats.usage.prompt,
             "completion": r.stats.usage.completion,
