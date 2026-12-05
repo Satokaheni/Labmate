@@ -1,0 +1,227 @@
+"""Run benchmark trials: a fresh workspace and one harness subprocess per trial, then a check."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+from labbench.checks import check
+from labbench.fixtures import reset
+
+BENCH_DIR = Path(__file__).resolve().parents[1]
+HARNESS_DIR = Path(__file__).resolve().parents[2]
+GOALS_PATH = Path(__file__).with_name("goals.toml")
+STUB_PATH = BENCH_DIR / "stub" / "stub_harness.py"
+GRACE_S = 5.0
+PRESETS = {"stub": f"{shlex.quote(sys.executable)} {shlex.quote(str(STUB_PATH))} --mode good"}
+
+
+def load_goals() -> dict[str, dict]:
+    return tomllib.loads(GOALS_PATH.read_text())["goals"]
+
+
+def trial_dir(out: Path, goal: str, trial: int) -> Path:
+    return Path(out) / "trials" / f"{goal}-t{trial}"
+
+
+def load_results(out: Path) -> list[dict]:
+    path = Path(out) / "results.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def write_results(out: Path, rows: list[dict]) -> None:
+    text = "".join(json.dumps(row) + "\n" for row in rows)
+    (Path(out) / "results.jsonl").write_text(text)
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        # PermissionError (EPERM) is what macOS returns while group members are still exiting.
+        pass
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # members are mid-exit; keep polling
+    return True
+
+
+def _kill_group(proc: subprocess.Popen, grace_s: float = GRACE_S) -> None:
+    """SIGTERM the whole process group, wait up to grace_s, then SIGKILL whatever remains."""
+    pgid = proc.pid
+    _signal_group(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline:
+        proc.poll()  # reap the leader so only live group members count
+        if not _group_alive(pgid):
+            return
+        time.sleep(0.05)
+    _signal_group(pgid, signal.SIGKILL)
+
+
+def _parse_harness(stdout: str) -> dict | None:
+    text = stdout.strip()
+    if not text:
+        return None
+    for candidate in (text, text.splitlines()[-1]):
+        try:
+            value = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def _harness_commit() -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(HARNESS_DIR), "log", "-1", "--format=%H", "--", "."],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
+def _run_trial(
+    harness_cmd: str,
+    goal: str,
+    goal_cfg: dict,
+    trial: int,
+    out: Path,
+    *,
+    model: str,
+    cap_s: float,
+    plumbing: bool,
+    run_id: str,
+) -> dict:
+    tdir = trial_dir(out, goal, trial)
+    ws = tdir / "ws"
+    store = tdir / "events.db"
+    reset(ws)
+    prompt = goal_cfg["prompt"].format(ws=ws)
+    argv = shlex.split(harness_cmd) + [
+        "run",
+        prompt,
+        "--workspace",
+        str(ws),
+        "--model",
+        model,
+        "--store",
+        str(store),
+        "--json",
+    ]
+
+    t0 = time.monotonic()
+    proc = subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+    )
+    timed_out = False
+    try:
+        stdout, stderr = proc.communicate(timeout=cap_s)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_group(proc)
+        stdout, stderr = proc.communicate()
+    elapsed = round(time.monotonic() - t0, 3)
+
+    (tdir / "stderr.log").write_text(stderr or "")
+    harness = _parse_harness(stdout)
+    answer = str(harness.get("answer", "")) if harness else ""
+    (tdir / "answer.txt").write_text(answer)
+    if timed_out:
+        status = "timeout"
+    elif harness:
+        status = str(harness.get("status", "error"))
+    else:
+        status = "error"
+
+    return {
+        "run_id": run_id,
+        "model": model,
+        "goal": goal,
+        "trial": trial,
+        "exit": proc.returncode,
+        "status": status,
+        "elapsed_s": elapsed,
+        "timed_out": timed_out,
+        "harness": harness,
+        "check": check(goal, ws, answer),
+        "judge": "pending" if goal_cfg.get("judge") else None,
+        "plumbing": plumbing,
+    }
+
+
+def run_trials(
+    harness: str,
+    goals: list[str],
+    trials: int,
+    out: Path,
+    model: str = "stub",
+    plumbing: bool = False,
+    server_info: dict | None = None,
+    cap_s: float | None = None,
+) -> None:
+    """Run `trials` trials of each goal. `cap_s` overrides each goal's cap (for tests)."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = load_goals()
+    for goal in goals:
+        if goal not in cfg:
+            raise ValueError(f"unknown goal: {goal!r}")
+    harness_cmd = PRESETS.get(harness, harness)
+    run_id = out.name
+    meta = {
+        "run_id": run_id,
+        "harness": harness,
+        "harness_command": harness_cmd,
+        "model": model,
+        "plumbing": plumbing,
+        "server_info": server_info,
+        "harness_commit": _harness_commit(),
+        "start": dt.datetime.now(dt.UTC).isoformat(),
+        "end": None,
+    }
+    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+    write_results(out, [])
+
+    for goal in goals:
+        goal_cfg = cfg[goal]
+        goal_cap = cap_s if cap_s is not None else goal_cfg["cap_s"]
+        for trial in range(1, trials + 1):
+            row = _run_trial(
+                harness_cmd,
+                goal,
+                goal_cfg,
+                trial,
+                out,
+                model=model,
+                cap_s=goal_cap,
+                plumbing=plumbing,
+                run_id=run_id,
+            )
+            with (out / "results.jsonl").open("a") as fh:
+                fh.write(json.dumps(row) + "\n")
+
+    meta["end"] = dt.datetime.now(dt.UTC).isoformat()
+    (out / "meta.json").write_text(json.dumps(meta, indent=2))
