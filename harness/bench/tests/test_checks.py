@@ -172,3 +172,51 @@ def test_goals_toml_has_six_goals_with_expected_fields():
     assert goals["g2"]["needs"] == ["searxng"]
     assert goals["g2"]["judge"] is True
     assert goals["g1"]["judge"] is False
+
+
+# R40: g2 counts URLs with the same rule as the Rust guard's `answer_urls`.
+def test_g2_counts_bare_links_not_arxiv_ids(tmp_path):
+    reset(tmp_path)
+    bare = (
+        "Sources: arxiv.org/abs/2306.05685, arxiv.org/abs/2510.27106 and "
+        "nature.com/articles/s42256-025-01169-6."
+    )
+    result = check("g2", tmp_path, bare)
+    assert result["n_urls"] == 3
+    assert result["pass"] is True
+    ids = check("g2", tmp_path, "See arXiv:2406.12624 and arXiv:2404.13076.")
+    assert ids["n_urls"] == 0
+    assert ids["pass"] is False
+
+
+def test_g2_url_rule_matches_the_rust_guard(tmp_path):
+    reset(tmp_path)
+    text = (
+        "https://WWW.Example.org/A/ http://example.org/A mail me@site.com/x "
+        "see ./lib.rs/foo and ab.cd/c) docs.rs (no path) www.example.net/p"
+    )
+    result = check("g2", tmp_path, text)
+    # scheme URLs normalize to one entry; `@`- and `.`-preceded links and path-less hosts are out
+    assert result["urls"] == ["ab.cd/c", "example.net/p", "example.org/A"]
+
+
+# Parked M2: a candidate that never returns must not hang the runner.
+def test_looping_candidate_fails_check_within_timeout(tmp_path):
+    import time
+
+    reset(tmp_path)
+    (tmp_path / "ab_buggy.py").write_text("while True:\n    pass\n")
+    t0 = time.monotonic()
+    result = check("g1", tmp_path, "")
+    assert time.monotonic() - t0 < 15
+    assert result["pass"] is False
+    assert result["check_error"] == "candidate timed out"
+
+
+def test_crashing_candidate_reports_the_last_line(tmp_path):
+    reset(tmp_path)
+    (tmp_path / "ab_buggy.py").write_text("import os\nos.write(2, b'boom\\n')\nos._exit(3)\n")
+    result = check("g1", tmp_path, "")
+    assert result["pass"] is False
+    assert result["check_error"].startswith("candidate crashed: ")
+    assert "boom" in result["check_error"]

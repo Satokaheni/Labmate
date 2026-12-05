@@ -404,3 +404,90 @@ def test_a_good_trial_resets_the_model_error_streak(tmp_path, monkeypatch):
     out = tmp_path / "r"
     run_trials(harness=STUB_GOOD, goals=["g1"], trials=6, out=out)
     assert len(load_results(out)) == 6
+
+
+# S2: --set guard arms, honest aborted headers.
+FAKE_ARGV_ECHO = (
+    "#!{py}\nimport json, sys\n"
+    "print(json.dumps({{'status': 'done', 'answer': '', 'argv': sys.argv[1:]}}))\n"
+)
+
+
+def _fake_labmate(tmp_path, monkeypatch):
+    fake = tmp_path / "labmate-fake"
+    fake.write_text(FAKE_ARGV_ECHO.format(py=sys.executable))
+    fake.chmod(0o755)
+    monkeypatch.setattr(runner, "LABMATE_BIN", fake)
+    monkeypatch.setattr(
+        runner,
+        "binary_info",
+        lambda b, c: {"path": str(b), "sha256": "abc", "mtime": 1, "newer_sources": []},
+    )
+
+
+def test_sets_are_passed_to_labmate_and_recorded(tmp_path, monkeypatch):
+    _fake_labmate(tmp_path, monkeypatch)
+    out = tmp_path / "r"
+    sets = ["guards.enabled=false", "guards.citation_prompt=false"]
+    run_trials(
+        harness="labmate",
+        goals=["g1"],
+        trials=1,
+        out=out,
+        model="m",
+        harness_config=_write_config(tmp_path, MODELS_OPENAI),
+        plumbing=True,
+        sets=sets,
+    )
+    argv = load_results(out)[0]["harness"]["argv"]
+    pairs = [argv[i + 1] for i, a in enumerate(argv) if a == "--set"]
+    assert pairs == sets
+    assert json.loads((out / "meta.json").read_text())["sets"] == sets
+
+
+def test_set_with_non_labmate_harness_is_usage_error(tmp_path):
+    out = tmp_path / "r"
+    with pytest.raises(ValueError, match="--set"):
+        run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out, sets=["a.b=c"])
+    assert not out.exists()
+    from run import main
+
+    code = main(
+        ["run", "--harness", "stub", "--goals", "g1", "--out", str(tmp_path / "r2"), "--set", "a=b"]
+    )
+    assert code == 2
+
+
+def test_run_exits_nonzero_when_aborted(tmp_path, capsys):
+    from run import main
+
+    code = main(
+        ["run", "--harness", STUB_MODEL_ERROR, "--goals", "g1", "--out", str(tmp_path / "r")]
+    )
+    assert code == 1
+    assert "ABORTED:" in capsys.readouterr().out
+    ok = main(
+        [
+            "run",
+            "--harness",
+            STUB_GOOD,
+            "--goals",
+            "g3",
+            "--trials",
+            "1",
+            "--out",
+            str(tmp_path / "ok"),
+        ]
+    )
+    assert ok == 0
+
+
+def test_keyboard_interrupt_marks_the_run_interrupted(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "_run_trial", boom)
+    out = tmp_path / "r"
+    with pytest.raises(KeyboardInterrupt):
+        run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
+    assert json.loads((out / "meta.json").read_text())["aborted"] == "interrupted"

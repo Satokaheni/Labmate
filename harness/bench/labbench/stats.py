@@ -68,6 +68,11 @@ def _tokens(row: dict) -> int:
     return int(usage.get("prompt", 0)) + int(usage.get("completion", 0))
 
 
+def _refusals(row: dict) -> int:
+    """Guard refusals in one trial; a missing harness result or key counts as 0."""
+    return int((row.get("harness") or {}).get("guard_refusals", 0) or 0)
+
+
 def _goals(rows: list[dict]) -> list[str]:
     seen: list[str] = []
     for row in rows:
@@ -84,12 +89,22 @@ def _passing(rows: list[dict], goal: str) -> list[dict]:
     return [r for r in _goal_rows(rows, goal) if passed(r)]
 
 
-def _run_header(path: Path) -> str:
-    """Name plus, when meta.json has timestamps, wall hours and (if priced) cost."""
+def _run_header(path: Path) -> list[str]:
+    """Header line, then ABORTED and sets lines when meta.json has them."""
     meta_path = path / "meta.json"
     if not meta_path.exists():
-        return f"run {path.name}"
+        return [f"run {path.name}"]
     meta = json.loads(meta_path.read_text())
+    lines = [_wall_line(path, meta)]
+    if meta.get("aborted"):
+        lines.append(f"ABORTED: {meta['aborted']}")
+    if meta.get("sets"):
+        lines.append("sets: " + " ".join(meta["sets"]))
+    return lines
+
+
+def _wall_line(path: Path, meta: dict) -> str:
+    """Name plus, when meta.json has timestamps, wall hours and (if priced) cost."""
     if not meta.get("start") or not meta.get("end"):
         return f"run {path.name}  (wall time unknown: run did not finish)"
     start = dt.datetime.fromisoformat(meta["start"])
@@ -107,10 +122,10 @@ def _pass_cell(ok: list[dict], total: int) -> str:
 
 
 def _single_run(path: Path, rows: list[dict]) -> list[str]:
-    lines = [_run_header(path)]
+    lines = _run_header(path)
     lines.append(
         f"{'goal':<6}{'passes/n':>10}{'wilson 95%':>18}{'median s':>10}{'median tok':>12}"
-        f"{'timeouts':>10}{'errors':>8}{'blocked':>9}{'pending':>9}"
+        f"{'timeouts':>10}{'errors':>8}{'blocked':>9}{'pending':>9}{'refusals':>10}"
     )
     for goal in _goals(rows):
         goal_rows = _goal_rows(rows, goal)
@@ -122,9 +137,10 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
         errors = sum(1 for r in goal_rows if r["status"] in ERROR_STATUSES)
         blocked = sum(1 for r in ok if r["status"] == "blocked")
         pending = sum(1 for r in goal_rows if r["judge"] == "pending")
+        refusals = sum(_refusals(r) for r in goal_rows)
         lines.append(
             f"{goal:<6}{count:>10}{interval:>18}{med_s:>10}{med_tok:>12}"
-            f"{timeouts:>10}{errors:>8}{blocked:>9}{pending:>9}"
+            f"{timeouts:>10}{errors:>8}{blocked:>9}{pending:>9}{refusals:>10}"
         )
     return lines + [""]
 

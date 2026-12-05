@@ -271,14 +271,16 @@ def run_trials(
     cap_s: float | None = None,
     price_per_hour: float | None = None,
     harness_config: Path | None = None,
-) -> None:
-    """Run trials of each goal.
+    sets: list[str] | None = None,
+) -> dict:
+    """Run trials of each goal and return the run's meta (its `aborted` says why it stopped early).
 
     `trials` (None = each goal's goals.toml default) and `cap_s` (None = each goal's cap)
     override the defaults. `out` is made absolute first: goal prompts embed workspace paths,
     and the agent's file tools resolve a relative path against the workspace. Refuses an `out`
     that is a file or a non-empty directory. The run directory records what was measured: a
     copy of the harness config, the git state, and (for the labmate preset) the binary.
+    `sets` are `KEY=VALUE` config overrides passed to every labmate trial as `--set`.
     """
     out = Path(out).resolve()
     cfg = load_goals()
@@ -293,8 +295,16 @@ def run_trials(
         raise ValueError(
             "--model is required with --harness labmate (a model name from models.toml)"
         )
+    sets = list(sets or [])
+    if sets and harness != "labmate":
+        raise ValueError("--set only works with --harness labmate")
+    for item in sets:
+        if "=" not in item or item.startswith("="):
+            raise ValueError(f"--set needs KEY=VALUE, got {item!r}")
     model = model or "stub"
     harness_cmd, extra_args = resolve_harness(harness, harness_config)
+    for item in sets:
+        extra_args += ["--set", item]
     config_dir = (
         Path(harness_config)
         if harness_config
@@ -333,6 +343,7 @@ def run_trials(
         "dirty": git["dirty"],
         "git_status": git["status"],
         "binary": binary,
+        "sets": sets,
         "warnings": warnings,
         "aborted": None,
         "start": dt.datetime.now(dt.UTC).isoformat(),
@@ -386,10 +397,14 @@ def run_trials(
                     )
                     meta["aborted"] = msg
                     print(msg, file=sys.stderr)
-                    return
+                    return meta
+    except KeyboardInterrupt:
+        meta["aborted"] = "interrupted"
+        raise
     finally:
         meta["end"] = dt.datetime.now(dt.UTC).isoformat()
         save_meta()
+    return meta
 
 
 def _stderr_tail(tdir: Path, lines: int = 10) -> str:

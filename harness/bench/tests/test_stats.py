@@ -143,6 +143,36 @@ def test_errors_column_counts_infrastructure_failures(tmp_path):
     header = next(line for line in text.splitlines() if line.startswith("goal"))
     assert "errors" in header
     line = next(ln for ln in text.splitlines() if ln.startswith("g1"))
-    timeouts, errors, blocked, pending = line.split()[-4:]
-    assert header.split()[-4:] == ["timeouts", "errors", "blocked", "pending"]
-    assert (timeouts, errors, blocked, pending) == ("0", "2", "1", "0")
+    timeouts, errors, blocked, pending, refusals = line.split()[-5:]
+    assert header.split()[-5:] == ["timeouts", "errors", "blocked", "pending", "refusals"]
+    assert (timeouts, errors, blocked, pending, refusals) == ("0", "2", "1", "0", "0")
+
+
+def test_summarize_shows_aborted_and_sets(tmp_path):
+    meta = {
+        "start": "2026-01-01T00:00:00+00:00",
+        "end": "2026-01-01T01:00:00+00:00",
+        "aborted": "interrupted",
+        "sets": ["guards.enabled=false", "guards.loop=false"],
+    }
+    run = _write_run(tmp_path / "a", [_row()], meta)
+    lines = summary_text([run]).splitlines()
+    assert lines[1] == "ABORTED: interrupted"
+    assert "sets: guards.enabled=false guards.loop=false" in lines
+    clean = _write_run(tmp_path / "b", [_row()], {"aborted": None, "sets": []})
+    text = summary_text([clean])
+    assert "ABORTED" not in text and "sets:" not in text
+
+
+def test_summarize_has_refusals_column(tmp_path):
+    rows = [_row(trial=1), _row(trial=2), _row(trial=3)]
+    rows[0]["harness"]["guard_refusals"] = 2
+    rows[1]["harness"]["guard_refusals"] = 3
+    rows[2]["harness"] = None  # a missing harness result counts as 0
+    run = _write_run(tmp_path / "a", rows)
+    lines = summary_text([run]).splitlines()
+    header = next(line for line in lines if line.startswith("goal"))
+    assert "refusals" in header
+    cell = header.index("refusals") + len("refusals")
+    goal_line = next(line for line in lines if line.startswith("g1"))
+    assert goal_line[:cell].split()[-1] == "5"
