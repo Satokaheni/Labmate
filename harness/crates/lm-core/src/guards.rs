@@ -393,22 +393,35 @@ impl Guards {
 
 /// Whether a successful (exit 0) shell command counts as verifying the edited files.
 ///
-/// The rule:
-/// 1. Structure is judged on the command lines only; heredoc bodies are dropped.
-/// 2. The command lines are split into segments on `&&`. A segment starts a test runner or an
+/// The exit code of a `;`/newline list is the exit code of its last statement, so only that
+/// statement is judged. The rule:
+/// 1. Line continuations are joined: a backslash followed by a newline (outside single quotes)
+///    is removed together with the newline.
+/// 2. Heredoc bodies are dropped; structure is judged on the command lines only.
+/// 3. The remaining text is split into statements on `;` and newline outside quotes. Empty and
+///    whitespace-only statements are dropped, and only the LAST statement is judged.
+/// 4. That statement is split into segments on `&&`. A segment starts a test runner or an
 ///    interpreter when its first word, after leading `VAR=value` assignments, is one of:
 ///    - test runner (verifies by itself): `pytest`, `py.test`, `python[3] -m pytest|unittest`,
 ///      `cargo test`, `go test`, `npm test`, `dotnet test`;
-///    - interpreter (verifies only if the whole command text, heredoc bodies included, names an
-///      edited file by whole-word file name or stem): any other `python[3]`, `node`, `ruby`,
-///      `cargo run`, `go run`, `bash`/`sh` followed by a path.
-/// 3. That segment and every segment after it must hide nothing: no `|` (or `||`), no `;` or
-///    newline, no background `&`. `&&` and redirections (`2>&1`, `>&2`, `&>`) are fine.
+///    - interpreter (verifies only if the whole original command text, heredoc bodies included,
+///      names an edited file by whole-word file name or stem): any other `python[3]`, `node`,
+///      `ruby`, `cargo run`, `go run`, `bash`/`sh` followed by a path.
+/// 5. That segment and every segment after it must hide nothing: no `|` (or `||`) and no
+///    background `&`. `&&` and redirections (`2>&1`, `>&2`, `&>`) are fine.
 ///
 /// The exit code of a masked command belongs to something else, so it proves nothing.
 pub fn command_verifies(cmd: &str, edited: &[String]) -> bool {
-    let lines = strip_heredoc_bodies(cmd);
-    let segments = split_segments(&lines);
+    let joined = join_continuations(cmd);
+    let lines = strip_heredoc_bodies(&joined);
+    let Some(last) = split_statements(&lines)
+        .into_iter()
+        .rev()
+        .find(|s| !s.trim().is_empty())
+    else {
+        return false;
+    };
+    let segments = split_segments(&last);
     for (i, seg) in segments.iter().enumerate() {
         let words: Vec<&str> = seg
             .text
@@ -428,6 +441,71 @@ pub fn command_verifies(cmd: &str, edited: &[String]) -> bool {
     false
 }
 
+/// Removes each backslash-newline pair that is not inside single quotes.
+fn join_continuations(cmd: &str) -> String {
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut out = String::with_capacity(cmd.len());
+    let mut in_single = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_single {
+            in_single = c != '\'';
+            out.push(c);
+        } else if c == '\'' {
+            in_single = true;
+            out.push(c);
+        } else if c == '\\' && chars.get(i + 1) == Some(&'\n') {
+            i += 1;
+        } else if c == '\\' && i + 1 < chars.len() {
+            out.push(c);
+            out.push(chars[i + 1]);
+            i += 1;
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Splits command text into statements on `;` and newline outside quotes.
+fn split_statements(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut stmts = vec![String::new()];
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let cur = stmts.last_mut().expect("one statement");
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' && i + 1 < chars.len() {
+                cur.push(c);
+                i += 1;
+                cur.push(chars[i]);
+                i += 1;
+                continue;
+            }
+            cur.push(c);
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+            cur.push(c);
+        } else if c == '\\' && i + 1 < chars.len() {
+            cur.push(c);
+            cur.push(chars[i + 1]);
+            i += 1;
+        } else if c == ';' || c == '\n' {
+            stmts.push(String::new());
+        } else {
+            cur.push(c);
+        }
+        i += 1;
+    }
+    stmts
+}
+
 #[derive(Clone, Copy)]
 enum SegmentKind {
     TestRunner,
@@ -436,7 +514,7 @@ enum SegmentKind {
 
 struct Segment {
     text: String,
-    /// Holds a pipe, `;`, newline or background `&` outside quotes.
+    /// Holds a pipe or background `&` outside quotes.
     masks: bool,
 }
 
@@ -502,7 +580,7 @@ fn strip_heredoc_bodies(cmd: &str) -> String {
     out.join("\n")
 }
 
-/// Splits command text on `&&` outside quotes, noting which segments contain masking operators.
+/// Splits one statement on `&&` outside quotes, noting which segments contain masking operators.
 fn split_segments(text: &str) -> Vec<Segment> {
     let chars: Vec<char> = text.chars().collect();
     let mut segs = vec![Segment {
@@ -541,8 +619,8 @@ fn split_segments(text: &str) -> Vec<Segment> {
             seg.masks |= !redirect;
             seg.text.push(c);
         } else {
-            if matches!(c, '|' | ';' | '\n') {
-                seg.masks |= c != '\n' || !seg.text.trim().is_empty();
+            if c == '|' {
+                seg.masks = true;
             }
             seg.text.push(c);
         }

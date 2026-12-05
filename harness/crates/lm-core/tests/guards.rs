@@ -332,7 +332,8 @@ fn failed_fetch_is_not_a_seen_url() {
         &json!({"url": "https://b.org/two"}),
         &ToolOutput::err("HTTP 404"),
     );
-    assert!(refused(&g.check_finish("https://b.org/two")));
+    // The failed page must not count as seen: citing only the fetched page is enough.
+    assert_eq!(g.check_finish("https://a.org/one"), Verdict::Allow);
 }
 
 #[test]
@@ -652,6 +653,29 @@ const VERIFYING: &[(&str, &str, &str)] = &[
         "redirects",
     ),
     ("a.py", "pytest -q &>/dev/null", "&> is a redirection"),
+    ("a.py", "pytest -q\n", "trailing newline"),
+    ("a.py", "pytest -q\n\n   \n", "trailing blank lines"),
+    ("a.py", "cd /ws && \\\n  pytest -q", "line continuation"),
+    (
+        "a.py",
+        "cd /ws; pytest -q",
+        "runner is the last statement after ;",
+    ),
+    (
+        "a.py",
+        "cd /ws\npytest -q",
+        "runner is the last statement after newline",
+    ),
+    (
+        "a.py",
+        "cd /ws\npython3 a.py\n",
+        "interpreter last statement",
+    ),
+    (
+        "a.py",
+        "cd /ws && python3 - <<'EOF'\nimport a\nEOF\n",
+        "newline after the heredoc terminator",
+    ),
 ];
 
 const NOT_VERIFYING: &[(&str, &str)] = &[
@@ -672,6 +696,10 @@ const NOT_VERIFYING: &[(&str, &str)] = &[
     ("a.py", "pytest && echo a | cat"),
     ("a.py", "python3 - <<'EOF'\nimport a\nEOF\necho done"),
     ("a.py", "cat <<'EOF'\npytest a.py\nEOF"),
+    ("a.py", "pytest -q\necho done"),
+    ("a.py", "pytest -q &\n"),
+    ("a.py", "pytest -q | tail -5\n"),
+    ("a.py", "echo 'pytest; x'"),
 ];
 
 #[test]
