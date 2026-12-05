@@ -248,24 +248,4 @@ impl Store {
             None => Ok(None),
         }
     }
-
-    /// Current `PRAGMA journal_mode` (used by tests).
-    #[doc(hidden)]
-    pub fn journal_mode(&self) -> Result<String, StoreError> {
-        self.lock()?
-            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-            .map_err(sql("journal_mode"))
-    }
-
-    /// Inserts an event with an arbitrary kind string (used by tests).
-    #[doc(hidden)]
-    pub fn raw_insert_for_test(
-        &self,
-        s: &SessionId,
-        _seq: i64,
-        kind: &str,
-        payload: &str,
-    ) -> Result<i64, StoreError> {
-        self.insert_raw(s, kind, payload)
-    }
 }

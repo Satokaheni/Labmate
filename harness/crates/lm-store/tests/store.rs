@@ -41,7 +41,12 @@ fn reopen_keeps_events() {
 fn wal_mode_is_on() {
     let (_d, p) = temp_db();
     let store = Store::open(&p).unwrap();
-    assert_eq!(store.journal_mode().unwrap(), "wal");
+    let other = rusqlite::Connection::open(&p).unwrap();
+    let mode: String = other
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    drop(store);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -87,7 +92,13 @@ fn unknown_kind_is_error_not_panic() {
     let (_d, p) = temp_db();
     let store = Store::open(&p).unwrap();
     let s = store.new_session("goal", "m", "h").unwrap();
-    store.raw_insert_for_test(&s, 1, "bogus", "{}").unwrap();
+    let other = rusqlite::Connection::open(&p).unwrap();
+    other
+        .execute(
+            "INSERT INTO events (session_id, seq, ts, kind, payload) VALUES (?1, 1, 0.0, 'bogus', '{}')",
+            [&s.0],
+        )
+        .unwrap();
     assert!(store.timeline(&s).is_err());
 }
 
