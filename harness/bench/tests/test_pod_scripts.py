@@ -73,6 +73,14 @@ case "$1 $2" in
       [ -n "$id" ] || continue
       if [ -z "$3" ] || [ "$3" = "$id" ]; then echo "$id $name RUNNING"; fi
     done < "$PODS"
+    # A good headed listing with the pod's row, followed by a complaint: only the grep clause
+    # of the probe can refuse these.
+    if [ "$seen" -ge "$okn" ]; then
+      case "$mode" in
+        listed_unauthorized) echo "request was unauthorized for 2 other pods" ;;
+        listed_error) echo "Error: could not fetch cost data" ;;
+      esac
+    fi
     exit 0
     ;;
   "remove pod"|"pod delete")
@@ -1024,9 +1032,27 @@ def test_setup_backstop_refuses_lowercase_unauthorized(fake, tmp_path, body):
     _assert_refused(fake, tmp_path, body)
 
 
-def test_setup_backstop_refusal_quotes_the_error_line_not_the_warning(fake, tmp_path):
-    (fake.dir / "get_unauthorized").write_text("")
-    _assert_refused(fake, tmp_path, "Error: Unauthorized")
+@pytest.mark.parametrize(
+    "mode,quoted",
+    [("headerless", "Error: unauthorized"), ("fail", "Error: request failed")],
+)
+def test_setup_backstop_refusal_quotes_the_error_line_not_the_warning(fake, tmp_path, mode, quoted):
+    fake.set_list_mode(mode)
+    _assert_refused(fake, tmp_path, quoted)
+
+
+@pytest.mark.parametrize(
+    "mode,quoted",
+    [
+        ("listed_unauthorized", "request was unauthorized for 2 other pods"),
+        ("listed_error", "Error: could not fetch cost data"),
+    ],
+)
+def test_setup_backstop_refuses_a_listing_with_the_pod_and_a_complaint(
+    fake, tmp_path, mode, quoted
+):
+    fake.set_list_mode(mode)
+    _assert_refused(fake, tmp_path, quoted)
 
 
 def test_setup_backstop_refuses_when_timeout_is_absent(fake, tmp_path):
