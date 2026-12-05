@@ -62,7 +62,7 @@ pub fn is_research_goal(goal: &str, patterns: &[Regex]) -> bool {
 /// Normalized URLs in `text`: `https?://` URLs and bare `domain.tld/path` links.
 pub fn answer_urls(text: &str) -> Vec<String> {
     let re = Regex::new(
-        r#"(?i)https?://[^\s<>"'`]+|(?:^|[^\w@/.])((?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>"'`]+)"#,
+        r#"(?i)https?://[^\s<>"'`\[\]]+|(?:^|[^\w@/.])[_*]*((?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>"'`\[\]]+)"#,
     )
     .expect("static regex");
     let mut out: Vec<String> = Vec::new();
@@ -79,7 +79,7 @@ pub fn answer_urls(text: &str) -> Vec<String> {
     out
 }
 
-/// Lowercases the host; strips the scheme, a leading `www.` and trailing `/.,;:)]`.
+/// Lowercases the host; strips the scheme, a leading `www.` and trailing `/.,;:)]*_`.
 pub fn normalize_url(url: &str) -> String {
     let mut u = url.trim();
     let lower = u.to_ascii_lowercase();
@@ -88,7 +88,7 @@ pub fn normalize_url(url: &str) -> String {
     } else if lower.starts_with("http://") {
         u = &u[7..];
     }
-    let u = u.trim_end_matches(['/', '.', ',', ';', ':', ')', ']']);
+    let u = u.trim_end_matches(['/', '.', ',', ';', ':', ')', ']', '*', '_']);
     let (host, rest) = match u.find('/') {
         Some(i) => (&u[..i], &u[i..]),
         None => (u, ""),
@@ -377,7 +377,7 @@ impl Guards {
                 .iter()
                 .filter(|u| self.seen_urls.iter().any(|s| cites(u, s)))
                 .count();
-            if n < 2 {
+            if n < self.seen_urls.len().min(2) {
                 self.citations_refused = true;
                 return Verdict::Refuse {
                     guard: CITATIONS,

@@ -18,9 +18,9 @@ from labbench import e1
 from labbench.fixtures import FIXTURE_DIR, FIXTURE_NAMES
 
 # Mirrors `answer_urls` in crates/lm-core/src/guards.rs: scheme URLs plus bare `domain.tld/path`
-# links (not preceded by `@`, `/` or `.`), normalized by `_normalize_url` and de-duplicated.
+# links (not preceded by `@`, `/` or `.`; `[` `]` end a URL; leading `*`/`_` emphasis is skipped), normalized by `_normalize_url` and de-duplicated.
 URL_RE = re.compile(
-    r"https?://[^\s<>\"'`]+|(?:^|[^\w@/.])((?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"'`]+)",
+    r"https?://[^\s<>\"'`\[\]]+|(?:^|[^\w@/.])[_*]*((?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"'`\[\]]+)",
     re.IGNORECASE,
 )
 CANDIDATE_SCRIPT = Path(__file__).with_name("candidate_check.py")
@@ -46,14 +46,14 @@ def _ascii_lower(text: str) -> str:
 
 
 def _normalize_url(url: str) -> str:
-    """Lowercase the host; strip the scheme, a leading `www.` and trailing `/.,;:)]`."""
+    """Lowercase the host; strip the scheme, a leading `www.` and trailing `/.,;:)]*_`."""
     u = url.strip()
     lower = u.lower()
     if lower.startswith("https://"):
         u = u[8:]
     elif lower.startswith("http://"):
         u = u[7:]
-    u = u.rstrip("/.,;:)]")
+    u = u.rstrip("/.,;:)]*_")
     host, slash, rest = u.partition("/")
     host = _ascii_lower(host)
     host = host.removeprefix("www.")

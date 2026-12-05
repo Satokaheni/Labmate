@@ -7,7 +7,9 @@ workspace. The known-good fixes below are the minimal correct bodies.
 import tomllib
 from pathlib import Path
 
-from labbench.checks import check
+import pytest
+
+from labbench.checks import answer_urls, check
 from labbench.fixtures import FIXTURE_DIR, reset
 
 FIXED_AVERAGE = "def average(nums):\n    return sum(nums) / len(nums)\n"
@@ -198,6 +200,28 @@ def test_g2_url_rule_matches_the_rust_guard(tmp_path):
     result = check("g2", tmp_path, text)
     # scheme URLs normalize to one entry; `@`- and `.`-preceded links and path-less hosts are out
     assert result["urls"] == ["ab.cd/c", "example.net/p", "example.org/A"]
+
+
+MARKDOWN_URL_CASES = [
+    "[https://a.org/x](https://a.org/x)",
+    "[a.org/x](https://a.org/x)",
+    "**https://a.org/x**",
+    "*a.org/x*",
+    "_a.org/x_",
+    "<https://a.org/x>",
+]
+
+
+@pytest.mark.parametrize("text", MARKDOWN_URL_CASES)
+def test_answer_urls_see_through_markdown(text):
+    assert answer_urls(text) == ["a.org/x"]
+    assert answer_urls("foo_a.org/x and snake_case.org/y") == []
+
+
+def test_g2_markdown_urls_match_the_rust_guard(tmp_path):
+    reset(tmp_path)
+    result = check("g2", tmp_path, " ".join(MARKDOWN_URL_CASES))
+    assert result["urls"] == ["a.org/x"]
 
 
 # Parked M2: a candidate that never returns must not hang the runner.

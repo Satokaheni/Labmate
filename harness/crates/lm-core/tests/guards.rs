@@ -307,6 +307,23 @@ fn citations_count_only_seen_urls() {
 }
 
 #[test]
+fn one_seen_page_needs_one_citation() {
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    fetch(&mut g, "https://a.org/one");
+    assert_eq!(
+        g.check_finish("It says so: https://a.org/one"),
+        Verdict::Allow
+    );
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    fetch(&mut g, "https://a.org/one");
+    let Verdict::Refuse { guard, message } = g.check_finish("It says so.") else {
+        panic!("expected refuse");
+    };
+    assert_eq!(guard, "citations");
+    assert!(message.contains("cites 0 of"), "{message}");
+}
+
+#[test]
 fn failed_fetch_is_not_a_seen_url() {
     let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
     fetch(&mut g, "https://a.org/one");
@@ -315,9 +332,7 @@ fn failed_fetch_is_not_a_seen_url() {
         &json!({"url": "https://b.org/two"}),
         &ToolOutput::err("HTTP 404"),
     );
-    assert!(refused(
-        &g.check_finish("https://a.org/one https://b.org/two")
-    ));
+    assert!(refused(&g.check_finish("https://b.org/two")));
 }
 
 #[test]
@@ -351,6 +366,24 @@ fn answer_urls_rules() {
     assert_eq!(
         answer_urls("HTTPS://WWW.Example.COM/Path/)"),
         vec!["example.com/Path"]
+    );
+}
+
+#[test]
+fn answer_urls_see_through_markdown() {
+    for text in [
+        "[https://a.org/x](https://a.org/x)",
+        "[a.org/x](https://a.org/x)",
+        "**https://a.org/x**",
+        "*a.org/x*",
+        "_a.org/x_",
+        "<https://a.org/x>",
+    ] {
+        assert_eq!(answer_urls(text), vec!["a.org/x"], "{text}");
+    }
+    assert_eq!(
+        answer_urls("foo_a.org/x and snake_case.org/y"),
+        Vec::<String>::new()
     );
 }
 
@@ -482,6 +515,7 @@ fn pathless_seen_url_does_not_vouch_for_deep_links() {
     let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
     fetch(&mut g, "https://arxiv.org");
     fetch(&mut g, "https://a.org/x");
+    fetch(&mut g, "https://b.org/y");
     let Verdict::Refuse { message, .. } = g.check_finish("arxiv.org/abs/9999.99999 and a.org/x")
     else {
         panic!("expected refuse");
