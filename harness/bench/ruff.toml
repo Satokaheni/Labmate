@@ -1,0 +1,3 @@
+# The fixtures are verbatim data files with intentional bugs; keep them unformatted.
+extend = "../../ruff.toml"
+extend-exclude = ["fixtures"]

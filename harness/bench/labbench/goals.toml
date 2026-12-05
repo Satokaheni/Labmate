@@ -1,0 +1,37 @@
+# Goals for the harness benchmark. Prompts are verbatim from model-round/run_goals.sh
+# with $WS replaced by {ws} (the workspace directory).
+
+[goals.g1]
+prompt = "Review {ws}/ab_buggy.py for bugs, then fix the code and make sure it works."
+cap_s = 600
+trials = 5
+needs = []
+judge = false
+
+[goals.g2]
+prompt = "What are the main ways researchers measure the reliability of LLM-as-a-judge scores (for example inter-rater agreement with humans, self-consistency, position bias)? Summarize the approaches and recommend which to use for an empathy-rating judge."
+cap_s = 600
+trials = 5
+needs = ["searxng"]
+judge = true
+
+[goals.g3]
+prompt = "Create a LaTeX skeleton for a short research paper titled 'Aggregating LLM Judge Scores for Empathy Evaluation'. Include the preamble, title, abstract placeholder, and sections (Introduction, Related Work, Method, Experiments, Results, Discussion, Conclusion) each with a one-line note of what goes there. Do not write the full paper. Save it to {ws}/skeleton.tex."
+cap_s = 600
+trials = 5
+needs = []
+judge = false
+
+[goals.g4]
+prompt = "Generate unit tests for the factorial function in {ws}/ab_factorial.py, run them, find and fix the bug, and re-run until they pass."
+cap_s = 600
+trials = 5
+needs = []
+judge = false
+
+[goals.g5]
+prompt = "Review {ws}/ab_multi.py for bugs, then fix the code and make sure it works."
+cap_s = 600
+trials = 5
+needs = []
+judge = false
