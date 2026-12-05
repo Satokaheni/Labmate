@@ -16,15 +16,40 @@ PKILL_CMD=${HARD_STOP_PKILL:-pkill}
 CALL_TIMEOUT=${RUNPODCTL_CALL_TIMEOUT:-60}
 if ! [[ "$CALL_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then CALL_TIMEOUT=60; fi
 
-# runpodctl with a per-call timeout, so a hung call can never stall the cap check, the cleanup
-# or the notification. A call that times out fails like any other failure.
-rpc() {
+# runpodctl with a time limit in seconds ($1), so a hung call can never stall the cap check,
+# the cleanup or the notification. A watchdog forks the command and, on timeout,
+# sends TERM, waits up to 2 s for it to exit, then KILL, and exits 124. alarm+exec is not enough:
+# a Go binary such as runpodctl ignores SIGALRM. A timed-out call fails like any other failure.
+rpc_with() {  # $1 seconds, rest: runpodctl arguments
+  local limit=$1
+  shift
   if command -v perl >/dev/null 2>&1; then
-    perl -e 'alarm shift; exec @ARGV' "$CALL_TIMEOUT" runpodctl "$@"
+    perl -MPOSIX=:sys_wait_h -e '
+      my $t = shift;
+      my $pid = fork;
+      defined $pid or exit 125;
+      if (!$pid) { exec @ARGV; exit 127 }
+      $SIG{ALRM} = sub {
+        kill "TERM", $pid;
+        my $done = 0;
+        for (1 .. 20) {
+          if (waitpid($pid, WNOHANG) == $pid) { $done = 1; last }
+          select(undef, undef, undef, 0.1);
+        }
+        unless ($done) { kill "KILL", $pid; waitpid($pid, 0) }
+        exit 124;
+      };
+      alarm $t;
+      waitpid($pid, 0);
+      alarm 0;
+      exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+    ' "$limit" runpodctl "$@"
   else
     runpodctl "$@"
   fi
 }
+
+rpc() { rpc_with "$CALL_TIMEOUT" "$@"; }
 
 DRY=0
 NOW=0

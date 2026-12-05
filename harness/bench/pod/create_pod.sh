@@ -47,14 +47,39 @@ fi
 command -v runpodctl >/dev/null 2>&1 || { echo "runpodctl not found" >&2; exit 69; }
 mkdir -p "$STATE"
 
-# runpodctl with a per-call timeout. A call that times out fails like any other failure.
-rpc() {
+# runpodctl with a time limit in seconds ($1). A watchdog forks the command and, on timeout,
+# sends TERM, waits up to 2 s for it to exit, then KILL, and exits 124. alarm+exec is not enough:
+# a Go binary such as runpodctl ignores SIGALRM. A timed-out call fails like any other failure.
+rpc_with() {  # $1 seconds, rest: runpodctl arguments
+  local limit=$1
+  shift
   if command -v perl >/dev/null 2>&1; then
-    perl -e 'alarm shift; exec @ARGV' "$CALL_TIMEOUT" runpodctl "$@"
+    perl -MPOSIX=:sys_wait_h -e '
+      my $t = shift;
+      my $pid = fork;
+      defined $pid or exit 125;
+      if (!$pid) { exec @ARGV; exit 127 }
+      $SIG{ALRM} = sub {
+        kill "TERM", $pid;
+        my $done = 0;
+        for (1 .. 20) {
+          if (waitpid($pid, WNOHANG) == $pid) { $done = 1; last }
+          select(undef, undef, undef, 0.1);
+        }
+        unless ($done) { kill "KILL", $pid; waitpid($pid, 0) }
+        exit 124;
+      };
+      alarm $t;
+      waitpid($pid, 0);
+      alarm 0;
+      exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+    ' "$limit" runpodctl "$@"
   else
     runpodctl "$@"
   fi
 }
+
+rpc() { rpc_with "$CALL_TIMEOUT" "$@"; }
 
 # Print the pod listing and return 0 only if it is trusted: runpodctl get pod exited 0 in time
 # and the output has a line whose first field is exactly ID. Otherwise print nothing, return 1.
@@ -154,7 +179,7 @@ fi
 for gpu in "${GPUS[@]}"; do
   echo "trying $gpu" >&2
   RC=0
-  OUT=$(perl -e 'alarm shift; exec @ARGV' "$CREATE_TIMEOUT" runpodctl pod create \
+  OUT=$(rpc_with "$CREATE_TIMEOUT" pod create \
     --name "$NAME" --gpu-id "$gpu" --image "$IMAGE" \
     --container-disk-in-gb "$DISK_GB" --ports "22/tcp" --cloud-type SECURE 2>&1) || RC=$?
 

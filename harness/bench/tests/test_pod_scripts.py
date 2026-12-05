@@ -54,6 +54,7 @@ case "$1 $2" in
           exit 0
           ;;
         hang)
+          trap '' ALRM  # like a Go binary: SIGALRM is ignored
           exec sleep 30
           ;;
       esac
@@ -67,6 +68,7 @@ case "$1 $2" in
   "remove pod"|"pod delete")
     if [ "$1" = remove ]; then counter=remove_fails; else counter=delete_fails; fi
     if [ "$1" = remove ] && [ "$(cat "$FAKE_DIR/remove_mode" 2>/dev/null)" = hang ]; then
+      trap '' ALRM  # like a Go binary: SIGALRM is ignored
       exec sleep 30
     fi
     left=$(cat "$FAKE_DIR/$counter" 2>/dev/null || echo 0)
@@ -108,6 +110,7 @@ case "${FAKE_MODE:-stock}" in
     exit 0
     ;;
   hang)
+    trap '' ALRM  # like a Go binary: SIGALRM is ignored
     exec sleep 30
     ;;
 esac
@@ -216,7 +219,7 @@ def fake(tmp_path):
         # Keep retry waits tiny so the never-gone cases finish in a couple of seconds.
         "HARD_STOP_BACKOFFS": "0 0 0",
         "HARD_STOP_REPEAT_S": "0",
-        "HARD_STOP_CAP_S": "2",
+        "HARD_STOP_CAP_S": "4",
         "HARD_STOP_ARM_WAIT": "0.3",
         "RUNPODCTL_CALL_TIMEOUT": "2",
         "FAKE_DIR": str(fake_dir),
@@ -708,7 +711,8 @@ def test_dead_hard_stop_deletes_the_pod_and_fails(fake, tmp_path):
     dead = fake.dir.parent / "bin" / "dead-arm"
     dead.write_text(RECORDER_DEAD)
     dead.chmod(0o755)
-    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, HARD_STOP_BIN=str(dead)))
+    env = dict(fake.env, HARD_STOP_BIN=str(dead), HARD_STOP_ARM_WAIT=DEAD_ARM_WAIT)
+    result = run([POD / "create_pod.sh", "2"], env=env)
     assert result.returncode == 6, (result.returncode, result.stderr)
     assert "hard stop is not running" in result.stderr
     assert "remove pod pod123xyz" in fake.calls()
@@ -721,10 +725,14 @@ def test_dead_hard_stop_that_cannot_delete_the_pod_says_so_loudly(fake):
     dead.write_text(RECORDER_DEAD)
     dead.chmod(0o755)
     fake.set_remove_fails(99)
-    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, HARD_STOP_BIN=str(dead)))
+    env = dict(fake.env, HARD_STOP_BIN=str(dead), HARD_STOP_ARM_WAIT=DEAD_ARM_WAIT)
+    result = run([POD / "create_pod.sh", "2"], env=env)
     assert result.returncode == 6
     assert "STILL RUNNING" in result.stderr
     assert (fake.state / "pod.id").exists(), "keep the record so nothing else rents a pod"
+
+
+DEAD_ARM_WAIT = "2"  # a dead timer only gets more time to die; under load 0.3 s is a race
 
 
 def _dead_arm(fake):
@@ -738,7 +746,7 @@ def _abort_with_listing(fake, mode, timeout=60):
     dead = _dead_arm(fake)
     fake.set_list_mode(mode, ok=1)  # the pre-create listing is good, the later ones are not
     # FAKE_MODE=ok: the first GPU succeeds, so no listing happens between the create and the abort.
-    env = dict(fake.env, HARD_STOP_BIN=str(dead), FAKE_MODE="ok")
+    env = dict(fake.env, HARD_STOP_BIN=str(dead), FAKE_MODE="ok", HARD_STOP_ARM_WAIT=DEAD_ARM_WAIT)
     return run([POD / "create_pod.sh", "2"], env=env, timeout=timeout)
 
 
@@ -783,6 +791,23 @@ def test_create_with_hung_listing_is_bounded(fake):
     result = run([POD / "create_pod.sh", "2"], env=fake.env, timeout=30)
     assert time.time() - start < 15
     assert result.returncode == 5, (result.returncode, result.stderr)
+    assert fake.creates() == []
+
+
+def test_call_timeout_kills_a_command_that_ignores_sigalrm(fake):
+    # The real runpodctl is a Go binary: it ignores SIGALRM, so alarm+exec cannot stop it.
+    stubborn = fake.dir.parent / "stubborn-bin"
+    stubborn.mkdir()
+    exe = stubborn / "runpodctl"
+    exe.write_text(
+        '#!/usr/bin/env bash\ntrap \'\' ALRM TERM\necho "$*" >> "$FAKE_LOG"\nexec sleep 30\n'
+    )
+    exe.chmod(0o755)
+    env = dict(fake.env, PATH=f"{stubborn}{os.pathsep}{fake.env['PATH']}")
+    start = time.time()
+    result = run([POD / "create_pod.sh", "2"], env=env, timeout=30)
+    assert time.time() - start < 15
+    assert result.returncode == 5, (result.returncode, result.stderr)  # counted as a failed listing
     assert fake.creates() == []
 
 
