@@ -91,6 +91,12 @@ impl Registry {
         Registry { tools }
     }
 
+    /// Adds a tool (keyed by its spec name) after the built-ins, for embedders with their own tools.
+    pub fn with_tool(mut self, tool: Box<dyn Tool>) -> Registry {
+        self.tools.push((tool.spec().name, tool));
+        self
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools.iter().map(|(_, t)| t.spec()).collect()
     }

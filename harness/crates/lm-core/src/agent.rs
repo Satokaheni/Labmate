@@ -136,6 +136,7 @@ impl Agent {
                     .replace("{workspace}", &ws.display().to_string()),
             });
         }
+        let goal_start = history.len();
         history.push(Message::User { text: goal.into() });
 
         let session = match self.store.new_session(
@@ -184,7 +185,10 @@ impl Agent {
             Err(Stop::ModelError(m)) => (Status::ModelError, m),
             Err(Stop::Blocked(reason)) => {
                 log.event(EventKind::Budget, json!({ "reason": reason }));
-                (Status::Blocked, blocked_answer(&reason, history))
+                (
+                    Status::Blocked,
+                    blocked_answer(&reason, &history[goal_start..]),
+                )
             }
         };
         stats.elapsed_s = started.elapsed().as_secs_f64();
@@ -321,19 +325,28 @@ impl Agent {
             }
 
             for (i, tc) in resp.tool_calls.iter().enumerate() {
-                if let Some(answer) = self
+                // Never dispatch a tool with an already-cancelled token.
+                if child.is_cancelled() {
+                    pad_unrun(history, &resp.tool_calls[i..], "the run was cancelled");
+                    return Err(Stop::Cancelled);
+                }
+                let outcome = self
                     .run_call(tc, &ctx, &child, started, deadline, log, stats, history)
-                    .await?
-                {
-                    // Keep the history well-formed for chat mode: every call gets a result.
-                    for skipped in &resp.tool_calls[i + 1..] {
-                        history.push(Message::ToolResult {
-                            call_id: skipped.id.clone(),
-                            content: "not run: the run already finished".into(),
-                            is_error: false,
-                        });
+                    .await;
+                match outcome {
+                    Ok(None) => {}
+                    Ok(Some(answer)) => {
+                        pad_unrun(
+                            history,
+                            &resp.tool_calls[i + 1..],
+                            "the run already finished",
+                        );
+                        return Ok(answer);
                     }
-                    return Ok(answer);
+                    Err(stop) => {
+                        pad_unrun(history, &resp.tool_calls[i + 1..], "the run stopped");
+                        return Err(stop);
+                    }
                 }
             }
         }
@@ -432,7 +445,22 @@ impl Log<'_> {
     }
 }
 
-/// "Stopped: <reason>. Last actions: <last 3 tool calls with ok/error>." Never claims success.
+/// Marks the start of every placeholder result, so they can be told apart from real ones.
+const NOT_RUN: &str = "not run:";
+
+/// Answers every call in `calls` that never ran, keeping the history valid for the next request.
+fn pad_unrun(history: &mut Vec<Message>, calls: &[ToolCall], why: &str) {
+    for tc in calls {
+        history.push(Message::ToolResult {
+            call_id: tc.id.clone(),
+            content: format!("{NOT_RUN} {why}"),
+            is_error: false,
+        });
+    }
+}
+
+/// "Stopped: <reason>. Last actions: <last 3 real tool calls of this goal, ok/error>." Never claims success.
+/// `history` must start at this goal's user message.
 fn blocked_answer(reason: &str, history: &[Message]) -> String {
     let mut names = std::collections::HashMap::new();
     let mut actions: Vec<(String, bool)> = Vec::new();
@@ -444,11 +472,16 @@ fn blocked_answer(reason: &str, history: &[Message]) -> String {
                 }
             }
             Message::ToolResult {
-                call_id, is_error, ..
-            } => actions.push((
-                names.get(call_id).cloned().unwrap_or_else(|| "?".into()),
-                *is_error,
-            )),
+                call_id,
+                is_error,
+                content,
+            } => {
+                let name = names.get(call_id).cloned().unwrap_or_else(|| "?".into());
+                // Placeholders and `finish` are not work that was done.
+                if !content.starts_with(NOT_RUN) && name != finish::NAME {
+                    actions.push((name, *is_error));
+                }
+            }
             _ => {}
         }
     }

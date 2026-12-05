@@ -6,10 +6,47 @@ use std::time::Duration;
 use common::*;
 use lm_core::agent::{Agent, Status};
 use lm_core::config::HarnessConfig;
-use lm_model::Message;
+use lm_model::{Message, ToolSpec};
 use lm_store::{EventKind, Store};
-use lm_tools::Registry;
+use lm_tools::{Registry, Tool, ToolCtx, ToolOutput};
 use tokio_util::sync::CancellationToken;
+
+/// Blocks until cancelled (or 30 s), like a long shell command that honours `ctx.cancel`.
+struct SlowTool;
+
+#[async_trait::async_trait]
+impl Tool for SlowTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "slow_tool".into(),
+            description: "slow".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }
+    }
+    async fn call(&self, _args: serde_json::Value, ctx: &ToolCtx) -> ToolOutput {
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(30)) => ToolOutput::ok("slept"),
+            _ = ctx.cancel.cancelled() => ToolOutput::err("cancelled"),
+        }
+    }
+}
+
+/// Every assistant tool-call id must have exactly one ToolResult.
+fn assert_all_calls_answered(history: &[Message]) {
+    for m in history {
+        if let Message::Assistant { tool_calls, .. } = m {
+            for tc in tool_calls {
+                let n = history
+                    .iter()
+                    .filter(
+                        |h| matches!(h, Message::ToolResult { call_id, .. } if *call_id == tc.id),
+                    )
+                    .count();
+                assert_eq!(n, 1, "call {} has {n} results", tc.id);
+            }
+        }
+    }
+}
 
 fn cfg(max_iterations: u32, deadline_s: u64) -> HarnessConfig {
     HarnessConfig {
@@ -39,13 +76,21 @@ impl Env {
         self.dir.path()
     }
     fn agent(&self, model: FakeModel, c: HarnessConfig) -> Agent {
+        self.agent_with(model, c, |r| r)
+    }
+    fn agent_with(
+        &self,
+        model: FakeModel,
+        c: HarnessConfig,
+        f: impl FnOnce(Registry) -> Registry,
+    ) -> Agent {
         let names: Vec<String> = ["list_dir", "write_file", "read_file"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         Agent::new(
             Box::new(model),
-            Registry::standard(&names),
+            f(Registry::standard(&names)),
             Store::open(&self.db).unwrap(),
             c,
             "You work in {workspace}.".into(),
@@ -231,9 +276,15 @@ async fn calls_after_finish_in_same_turn_are_not_run() {
     let fin = r#"{"answer":"done"}"#;
     let model = FakeModel::new(vec![calls(&[("finish", fin), ("write_file", args)])]);
     let agent = env.agent(model, cfg(5, 60));
-    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
     assert_eq!(r.status, Status::Done);
     assert!(!env.ws().join("late.txt").exists());
+    assert_all_calls_answered(&history);
+    assert!(history.iter().any(|m| matches!(m,
+        Message::ToolResult { call_id, content, .. } if call_id == "c1" && content.starts_with("not run:"))));
 }
 
 #[tokio::test]
@@ -299,4 +350,83 @@ async fn run_in_reuses_history_with_one_system_message() {
         .filter(|m| matches!(m, Message::User { .. }))
         .count();
     assert_eq!(users, 2);
+}
+
+#[tokio::test]
+async fn deadline_during_tool_pads_remaining_calls() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![calls(&[("slow_tool", "{}"), ("list_dir", "{}")])]);
+    let agent = env.agent_with(model, cfg(5, 1), |r| r.with_tool(Box::new(SlowTool)));
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Blocked);
+    assert_all_calls_answered(&history);
+    let tl = env.timeline(&r);
+    assert!(
+        tl.iter()
+            .any(|e| e.kind == EventKind::Budget && e.payload["reason"] == "deadline")
+    );
+    // the padded list_dir never ran, so it is not claimed as a last action
+    assert!(r.answer.contains("slow_tool error"), "{}", r.answer);
+    assert!(!r.answer.contains("list_dir"), "{}", r.answer);
+}
+
+#[tokio::test]
+async fn cancel_between_tool_calls_stops_and_pads() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![calls(&[("slow_tool", "{}"), ("list_dir", "{}")])]);
+    let agent = env.agent_with(model, cfg(5, 60), |r| r.with_tool(Box::new(SlowTool)));
+    let mut history = Vec::new();
+    let cancel = CancellationToken::new();
+    let c2 = cancel.clone();
+    let canceller = async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        c2.cancel();
+    };
+    let (r, _) = tokio::join!(
+        agent.run_in(&mut history, "goal", env.ws(), cancel),
+        canceller
+    );
+    assert_eq!(r.status, Status::Cancelled);
+    assert_all_calls_answered(&history);
+    let tl = env.timeline(&r);
+    let tool_calls = tl.iter().filter(|e| e.kind == EventKind::ToolCall).count();
+    assert_eq!(tool_calls, 1, "second call must not be dispatched");
+    let kinds: Vec<EventKind> = tl.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        &kinds[kinds.len() - 2..],
+        &[EventKind::Cancel, EventKind::End]
+    );
+}
+
+#[tokio::test]
+async fn blocked_answer_lists_only_this_goals_real_calls() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![
+        // goal 1: a failing read, then finish
+        calls(&[("read_file", r#"{"path":"missing.txt"}"#)]),
+        finish("first"),
+        // goal 2: list_dir, a finish with no answer (error), list_dir, then the budget runs out
+        calls(&[("list_dir", "{}")]),
+        calls(&[("finish", "{}")]),
+        calls(&[("list_dir", "{}")]),
+    ]);
+    let agent = env.agent(model, cfg(3, 60));
+    let mut history = Vec::new();
+    let r1 = agent
+        .run_in(&mut history, "one", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r1.status, Status::Done);
+    let r2 = agent
+        .run_in(&mut history, "two", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r2.status, Status::Blocked);
+    assert!(
+        r2.answer
+            .ends_with("Last actions: list_dir ok, list_dir ok."),
+        "{}",
+        r2.answer
+    );
 }
