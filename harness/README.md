@@ -100,6 +100,11 @@ python bench/run.py run --harness labmate --model qwen38-27b --goals g2 --trials
   --set 'prompt_rules=[]' --set guards.citations=false \
   --out bench/runs/s2-qwen-g2-neither-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
 
+# Switch the pod to Gemma (the Qwen arms are done). On the pod:
+#   bash /root/work/pod/serve.sh gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
+# Then copy /root/work/server-info.json back to bench/.pod/server-info.json again. run.py warns
+# when the server's GGUF does not match --model's family.
+
 # Gemma 4 26B-A4B, guards off
 python bench/run.py run --harness labmate --model gemma4-26b-a4b --goals g1,g2,g3,g4,g5 --trials 5 \
   --set guards.enabled=false --set 'prompt_rules=[]' \

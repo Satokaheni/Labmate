@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -322,6 +323,14 @@ def run_trials(
                 f"{len(binary['newer_sources'])} harness source file(s) are newer than the "
                 f"binary ({names}); rebuild with cargo build --release before trusting this run"
             )
+    family = re.match(r"[a-z]+", model.lower())
+    gguf = str((server_info or {}).get("gguf", ""))
+    if server_info and family and family.group() not in gguf.lower():
+        warnings.append(
+            f"the server is running {gguf or 'an unknown GGUF'}, which does not look like "
+            f"{model} (family {family.group()!r}); restart the server on the right GGUF and "
+            "copy server-info.json back before trusting this run"
+        )
     out.mkdir(parents=True, exist_ok=True)
     if config_dir is not None and Path(config_dir).is_dir():
         shutil.copytree(config_dir, out / "config")
@@ -389,7 +398,10 @@ def run_trials(
                         f"{goal} trial {trial} exit 2 (usage or config error); run aborted. "
                         f"stderr tail:\n{tail}"
                     )
-                streak = streak + 1 if row["status"] == "model_error" else 0
+                if row["status"] == "model_error" and not _is_context_overflow(row):
+                    streak += 1
+                else:
+                    streak = 0
                 if streak >= MAX_CONSECUTIVE_MODEL_ERRORS:
                     msg = (
                         f"stopping: {streak} consecutive trials ended model_error (the model "
@@ -405,6 +417,20 @@ def run_trials(
         meta["end"] = dt.datetime.now(dt.UTC).isoformat()
         save_meta()
     return meta
+
+
+CONTEXT_OVERFLOW_MARKERS = ("context size", "context length", "exceed_context")
+
+
+def _is_context_overflow(row: dict) -> bool:
+    """A model_error trial that overflowed the context: the goal's fault, not a down server.
+
+    It is still recorded as model_error, but it must not count toward the abort streak.
+    """
+    if row.get("status") != "model_error":
+        return False
+    answer = str((row.get("harness") or {}).get("answer", "")).lower()
+    return any(marker in answer for marker in CONTEXT_OVERFLOW_MARKERS)
 
 
 def _stderr_tail(tdir: Path, lines: int = 10) -> str:

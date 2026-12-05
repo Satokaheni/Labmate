@@ -324,6 +324,32 @@ def test_labmate_run_records_binary_and_warns_when_stale(tmp_path, monkeypatch, 
     assert "newer than the binary" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "model,gguf,warns",
+    [
+        ("gemma4-26b-a4b", "Qwen3.8-27B-UD-Q4_K_M.gguf", True),
+        ("qwen38-27b", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", True),
+        ("gemma4-26b-a4b", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", False),
+        ("qwen38-27b", "Qwen3.8-27B-UD-Q4_K_M.gguf", False),
+    ],
+)
+def test_server_gguf_family_mismatch_warns(tmp_path, capsys, model, gguf, warns):
+    out = tmp_path / "r"
+    meta = run_trials(
+        harness=STUB_GOOD,
+        goals=["g1"],
+        trials=1,
+        out=out,
+        model=model,
+        server_info={"gguf": gguf},
+    )
+    mismatch = [w for w in meta["warnings"] if "server" in w and "GGUF" in w]
+    assert bool(mismatch) is warns
+    assert (bool(mismatch) and mismatch[0] in capsys.readouterr().err) or not warns
+    saved = json.loads((out / "meta.json").read_text())
+    assert saved["warnings"] == meta["warnings"]
+
+
 # M3: a claude_cli model is always a plumbing run.
 def test_claude_cli_model_is_forced_to_plumbing(tmp_path):
     cfg = _write_config(tmp_path, MODELS_CLAUDE)
@@ -404,6 +430,39 @@ def test_a_good_trial_resets_the_model_error_streak(tmp_path, monkeypatch):
     out = tmp_path / "r"
     run_trials(harness=STUB_GOOD, goals=["g1"], trials=6, out=out)
     assert len(load_results(out)) == 6
+
+
+def test_a_context_overflow_does_not_count_toward_the_model_error_streak(tmp_path, monkeypatch):
+    plan = iter(
+        [
+            ("model_error", "connection refused"),
+            ("model_error", "connection refused"),
+            ("model_error", "request (9000 tokens) exceeds the available context size (8192)"),
+            ("model_error", "connection refused"),
+            ("done", ""),
+        ]
+    )
+    real = runner._run_trial
+
+    def fake(*args, **kwargs):
+        row = real(*args, **kwargs)
+        row["status"], answer = next(plan)
+        row["harness"] = {"answer": answer}
+        return row
+
+    monkeypatch.setattr(runner, "_run_trial", fake)
+    out = tmp_path / "r"
+    meta = run_trials(harness=STUB_GOOD, goals=["g1"], trials=5, out=out)
+    rows = load_results(out)
+    assert len(rows) == 5 and not meta.get("aborted")
+    assert rows[2]["status"] == "model_error"
+
+
+@pytest.mark.parametrize("phrase", ["Context Length", "context size", "exceed_context_size_error"])
+def test_context_overflow_phrases(phrase):
+    assert runner._is_context_overflow({"status": "model_error", "harness": {"answer": phrase}})
+    assert not runner._is_context_overflow({"status": "done", "harness": {"answer": phrase}})
+    assert not runner._is_context_overflow({"status": "model_error", "harness": None})
 
 
 # S2: --set guard arms, honest aborted headers.
