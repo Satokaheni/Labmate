@@ -29,7 +29,7 @@ if [ "$PRINT" = 1 ]; then
 fi
 
 pkill -x llama-server 2>/dev/null || true
-sleep 3
+sleep "${SERVE_SETTLE_S:-3}"
 export LD_LIBRARY_PATH="$LLAMA_DIR:$CUDART_DIR"
 mkdir -p "$LOG_DIR"
 LOG=$LOG_DIR/server-$(basename "$MODEL").log
@@ -54,18 +54,26 @@ if [ "$OK" != 1 ]; then
 fi
 
 NCTX=$(grep -oE 'n_ctx_slot *= *[0-9]+' "$LOG" | head -1 | grep -oE '[0-9]+$' || true)
+if [ -z "$NCTX" ]; then
+  echo "could not find n_ctx_slot in $LOG; server-info.json not written (the recorded context size must be real, not 0)" >&2
+  exit 1
+fi
 SHA=$(sha256sum "$MODEL" | cut -d' ' -f1)
+# The recorded argv is the real one: the array llama-server was launched with, sampler args
+# and all, passed through as arguments.
 SI_BUILD=b12942 SI_NCTX=$NCTX SI_SHA=$SHA SI_GGUF=$(basename "$MODEL") SI_OUT=$W/server-info.json \
   python3 -c '
-import json, os
+import json, os, sys
+argv = sys.argv[1:]
 info = {
     "llama_cpp_build": os.environ["SI_BUILD"],
-    "n_ctx_slot": int(os.environ["SI_NCTX"] or 0),
+    "n_ctx_slot": int(os.environ["SI_NCTX"]),
     "gguf": os.environ["SI_GGUF"],
     "gguf_sha256": os.environ["SI_SHA"],
-    "flags": "--parallel 2 --ctx-size 131072 --cache-type-k q8_0 --cache-type-v q8_0 -fa on --swa-full --jinja --api-key not-needed -ngl 999",
+    "argv": argv,
+    "flags": " ".join(argv[1:]),
 }
 with open(os.environ["SI_OUT"], "w") as f:
     json.dump(info, f, indent=2)
-'
-echo "server up: $(basename "$MODEL"), n_ctx_slot=${NCTX:-?}, info in $W/server-info.json"
+' "${CMD[@]}"
+echo "server up: $(basename "$MODEL"), n_ctx_slot=$NCTX, info in $W/server-info.json"

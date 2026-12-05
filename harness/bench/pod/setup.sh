@@ -1,14 +1,32 @@
 #!/usr/bin/env bash
 # Pod side: llama.cpp b12942, native SearXNG (started in the background), and the
-# GGUFs pinned in models.lock. Usage: setup.sh [models.lock path]
+# GGUFs pinned in models.lock. Usage: setup.sh [--backstop-only] [models.lock path]
+#
+# Optional pod-side backstop: with BACKSTOP_MINUTES set, a background timer on the pod runs
+# `runpodctl stop pod $RUNPOD_POD_ID` after that many minutes, in case the Mac side hard stop
+# never fires. Pass hours*60+15 (create_pod.sh prints it). --backstop-only arms just that.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 W=${W:-/root/work}
+BACKSTOP_ONLY=0
+if [ "${1:-}" = "--backstop-only" ]; then BACKSTOP_ONLY=1; shift; fi
 LOCK=${1:-$HERE/models.lock}
 LLAMA_URL=https://github.com/ggml-org/llama.cpp/releases/download/b12942
 
 mkdir -p "$W/logs" "$W/gguf" "$W/llama2"
+
+if [ -n "${BACKSTOP_MINUTES:-}" ]; then
+  if ! [[ "$BACKSTOP_MINUTES" =~ ^[0-9]+$ ]]; then
+    echo "BACKSTOP_MINUTES must be a whole number" >&2
+    exit 64
+  fi
+  nohup sh -c "sleep $((BACKSTOP_MINUTES*60)); runpodctl stop pod \$RUNPOD_POD_ID" \
+    > "$W/logs/backstop.log" 2>&1 < /dev/null &
+  echo "backstop armed: this pod stops itself in $BACKSTOP_MINUTES min"
+fi
+if [ "$BACKSTOP_ONLY" = 1 ]; then exit 0; fi
+
 export HF_HOME=$W/hf
 
 # llama.cpp: the tarballs extract to llama-b12942/ and cudart-llama-b12942-.../ (as serve.sh expects)

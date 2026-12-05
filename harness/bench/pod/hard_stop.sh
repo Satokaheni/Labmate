@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Mac side: at an absolute deadline, remove the pod and confirm it is gone. Cleanup of
-# the tunnel and local processes always runs, even when removal failed.
+# Mac side: at an absolute deadline, remove the pod and confirm it is gone, retrying with
+# backoff for up to 30 minutes. If it is still not gone, log loudly and fire a macOS
+# notification. Cleanup of the tunnel and local processes always runs, even when removal failed.
 # Usage: hard_stop.sh [--dry-run] [--now] <pod-id> <minutes>
 #
 # This script runs the timer itself. caffeinate only keeps the Mac awake in the
@@ -41,7 +42,7 @@ log() {
 
 if [ "$DRY" = 1 ]; then
   log "dry-run: would wait until the deadline ($MINUTES min from start), in 30 s steps"
-  log "dry-run: would run runpodctl remove pod $POD_ID (up to 3 tries), then runpodctl get pod to confirm"
+  log "dry-run: would run runpodctl remove pod $POD_ID with backoff (30 s, 60 s, 120 s, then every 120 s, for at most 30 min) until runpodctl get pod confirms it is gone"
   log "dry-run: would kill tunnel from $STATE/tunnel.pid"
   log "dry-run: would run $PKILL_CMD -f labmate processes"
   exit 0
@@ -71,24 +72,44 @@ fi
 set +e
 
 log "deadline reached: removing pod $POD_ID"
-for attempt in 1 2 3; do
+# Retry with backoff until the pod is confirmed gone, for at most CAP seconds. Every round is
+# remove, then list: a remove that "worked" but left the pod listed is retried too, and a
+# remove that errored but left no pod counts as gone. Overrides exist for tests.
+BACKOFFS=(${HARD_STOP_BACKOFFS:-30 60 120})
+REPEAT_S=${HARD_STOP_REPEAT_S:-120}
+CAP_S=${HARD_STOP_CAP_S:-1800}
+STARTED=$(date +%s)
+GONE=0
+attempt=0
+while :; do
+  attempt=$((attempt + 1))
   RC=0
   OUT=$(runpodctl remove pod "$POD_ID" 2>&1) || RC=$?
   log "remove attempt $attempt rc=$RC: $(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-300)"
-  if [ "$RC" -eq 0 ]; then break; fi
-done
-
-GONE=0
-if LIST=$(runpodctl get pod 2>&1); then
-  if printf '%s\n' "$LIST" | awk -v id="$POD_ID" '$1 == id { found = 1 } END { exit !found }'; then
-    log "NOT REMOVED: pod $POD_ID is still listed after 3 attempts"
+  if LIST=$(runpodctl get pod 2>&1); then
+    if printf '%s\n' "$LIST" | awk -v id="$POD_ID" '$1 == id { found = 1 } END { exit !found }'; then
+      log "pod $POD_ID is still listed after attempt $attempt"
+    else
+      log "removed and confirmed gone: pod $POD_ID"
+      GONE=1
+      break
+    fi
   else
-    log "removed and confirmed gone: pod $POD_ID"
-    GONE=1
+    log "NOT CONFIRMED: runpodctl get pod failed, so the state of pod $POD_ID is unknown"
   fi
-else
-  log "NOT CONFIRMED: runpodctl get pod failed, so the state of pod $POD_ID is unknown"
-fi
+  ELAPSED=$(( $(date +%s) - STARTED ))
+  if [ "$ELAPSED" -ge "$CAP_S" ]; then
+    log "NOT REMOVED: pod $POD_ID still not confirmed gone after $attempt attempts / ${ELAPSED}s"
+    break
+  fi
+  if [ "$attempt" -le "${#BACKOFFS[@]}" ]; then
+    WAIT=${BACKOFFS[$((attempt - 1))]}
+  else
+    WAIT=$REPEAT_S
+  fi
+  log "retrying removal in ${WAIT}s"
+  sleep "$WAIT"
+done
 
 # Cleanup always runs, whatever the removal result.
 if [ -f "$STATE/tunnel.pid" ]; then
@@ -103,4 +124,9 @@ if [ "$GONE" = 1 ]; then
   exit 0
 fi
 log "LOUD: pod $POD_ID may still be running and billing. Remove it by hand: runpodctl remove pod $POD_ID"
+# A macOS notification, so the owner sees it without reading a log. Failure (no osascript,
+# no GUI session) is ignored.
+if command -v osascript >/dev/null 2>&1; then
+  osascript -e "display notification \"Pod $POD_ID may still be billing. Run: runpodctl remove pod $POD_ID\" with title \"Labmate hard stop FAILED\"" >/dev/null 2>&1
+fi
 exit 1

@@ -2,6 +2,10 @@
 # Mac side: rent the benchmark GPU pod, then arm the hard stop. Tries each GPU once.
 # Usage: create_pod.sh [--dry-run] <hours>
 #
+# The hard stop runs on this Mac, in its own session, and is checked after arming. For a
+# second line of defence on the pod itself, run setup.sh there with
+# BACKSTOP_MINUTES=<hours*60+15>; this script prints the number.
+#
 # Billing safety: refuse if a pod is already recorded or listed. Bound every create
 # with a timeout. After any create that yields no id, list pods again before trying
 # anything else, and adopt a labmate-bench pod that appeared.
@@ -30,6 +34,7 @@ if [ "$DRY" = 1 ]; then
     echo "dry-run: runpodctl pod create --name $NAME --gpu-id \"$gpu\" --image $IMAGE --container-disk-in-gb $DISK_GB --ports \"22/tcp\" --cloud-type SECURE"
   done
   echo "dry-run: would arm hard stop after $HOURS h"
+  echo "dry-run: pod-side backstop: run setup.sh on the pod with BACKSTOP_MINUTES=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 15 }')"
   echo "dry-run: no pod created"
   exit 0
 fi
@@ -44,9 +49,41 @@ bench_pod_ids() {
   printf '%s\n' "$out" | awk -v n="$NAME" 'index($0, n) { print $1 }'
 }
 
+# Remove a pod the hard stop could not be armed for, and say so loudly. Exits 6.
+abort_unarmed() {  # $1 pod id
+  echo "ERROR: the hard stop is not running, so pod $1 would bill without a timer. Deleting it now." >&2
+  local rc=0 i
+  for i in 1 2 3; do
+    runpodctl remove pod "$1" >&2 2>&1 || rc=$?
+    if ! runpodctl get pod 2>/dev/null | awk -v id="$1" '$1 == id { found = 1 } END { exit !found }'; then
+      echo "pod $1 deleted; nothing is billing. Fix the hard stop, then rerun." >&2
+      rm -f "$STATE/pod.id"
+      exit 6
+    fi
+    sleep 2
+  done
+  echo "STILL RUNNING: could not delete pod $1. Run now: runpodctl remove pod $1" >&2
+  exit 6
+}
+
 arm_hard_stop() {  # $1 pod id, $2 minutes
-  nohup "$HARD_STOP_BIN" "$1" "$2" > "$STATE/hard_stop.out" 2>&1 < /dev/null &
-  echo $! > "$STATE/hard_stop.pid"
+  # Own session (setsid), so closing this terminal or a Ctrl-C here cannot take the timer
+  # down with it. perl is there on macOS; setsid on Linux.
+  local launcher=()
+  if command -v perl >/dev/null 2>&1; then
+    launcher=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV')
+  elif command -v setsid >/dev/null 2>&1; then
+    launcher=(setsid)
+  else
+    echo "warning: neither perl nor setsid found; the hard stop shares this terminal's session" >&2
+  fi
+  nohup "${launcher[@]}" "$HARD_STOP_BIN" "$1" "$2" > "$STATE/hard_stop.out" 2>&1 < /dev/null &
+  local pid=$!
+  echo $pid > "$STATE/hard_stop.pid"
+  sleep "${HARD_STOP_ARM_WAIT:-1}"
+  if ! kill -0 "$pid" 2>/dev/null; then
+    abort_unarmed "$1"
+  fi
 }
 
 record_pod() {  # $1 pod id, $2 price, $3 projected
@@ -57,6 +94,7 @@ record_pod() {  # $1 pod id, $2 price, $3 projected
   arm_hard_stop "$1" "$minutes"
   echo "POD $1 PRICE $2 PROJECTED $3"
   echo "hard stop armed: pod $1 in $minutes min (pid $(cat "$STATE/hard_stop.pid"))" >&2
+  echo "pod-side backstop: run setup.sh on the pod with BACKSTOP_MINUTES=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 15 }')" >&2
 }
 
 finish_pod() {  # $1 pod id, $2 price ("-" if unknown)

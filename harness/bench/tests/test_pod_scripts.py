@@ -8,6 +8,7 @@ timer or kills a real process.
 """
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -96,8 +97,22 @@ cat <<'JSON'
 JSON
 """
 
+# Stays alive like a real timer would, so create_pod.sh's "is it running?" check passes.
+# The fixture kills the pids it records.
 RECORDER_ARMED = """#!/usr/bin/env bash
 echo "$*" >> "$FAKE_DIR/armed"
+echo $$ >> "$FAKE_DIR/armed.pids"
+exec sleep 120
+"""
+
+RECORDER_DEAD = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_DIR/armed"
+exit 1
+"""
+
+# Never the real osascript: a failed hard stop must not pop a real notification in tests.
+RECORDER_OSASCRIPT = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_DIR/osascript.log"
 """
 
 RECORDER_PKILL = """#!/usr/bin/env bash
@@ -131,6 +146,10 @@ class Fake:
         path = self.dir / "armed"
         return path.read_text().splitlines() if path.exists() else []
 
+    def notifications(self):
+        path = self.dir / "osascript.log"
+        return path.read_text().splitlines() if path.exists() else []
+
     def pkill_calls(self):
         path = self.dir / "pkill.log"
         return path.read_text().splitlines() if path.exists() else []
@@ -154,15 +173,31 @@ def fake(tmp_path):
     pk.write_text(RECORDER_PKILL)
     pk.chmod(0o755)
 
+    osa = bindir / "osascript"
+    osa.write_text(RECORDER_OSASCRIPT)
+    osa.chmod(0o755)
+
     env = {
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        # Keep retry waits tiny so the never-gone cases finish in a couple of seconds.
+        "HARD_STOP_BACKOFFS": "0 0 0",
+        "HARD_STOP_REPEAT_S": "0",
+        "HARD_STOP_CAP_S": "2",
+        "HARD_STOP_ARM_WAIT": "0.3",
         "FAKE_DIR": str(fake_dir),
         "FAKE_LOG": str(fake_dir / "calls.log"),
         "HARD_STOP_BIN": str(arm),
         "HARD_STOP_PKILL": str(pk),
         "BENCH_POD_STATE": str(tmp_path / "state"),
     }
-    return Fake(env, fake_dir, tmp_path / "state")
+    yield Fake(env, fake_dir, tmp_path / "state")
+    pids = fake_dir / "armed.pids"
+    if pids.exists():
+        for pid in pids.read_text().split():
+            try:
+                os.kill(int(pid), 15)
+            except (ProcessLookupError, ValueError):
+                pass
 
 
 def run(args, env=None, timeout=60):
@@ -457,7 +492,7 @@ def test_pod_never_removed_exits_nonzero_loudly_and_still_cleans_up(fake):
     result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
     assert result.returncode != 0
     removes = [c for c in fake.calls() if c.startswith("remove pod")]
-    assert len(removes) == 3
+    assert len(removes) >= 3
     log = (fake.state / "hard_stop.log").read_text()
     assert "NOT REMOVED" in log
     assert fake.pkill_calls(), "cleanup must run even when removal failed"
@@ -562,6 +597,189 @@ def test_unwritable_state_dir_retries_and_fails_loudly_when_pod_never_goes(fake,
         locked.chmod(0o700)
     assert result.returncode == 1
     removes = [c for c in fake.calls() if c.startswith("remove pod")]
-    assert len(removes) == 3
+    assert len(removes) >= 3
     assert fake.calls()[-1] == "get pod"
     assert fake.pkill_calls(), "cleanup must still run"
+
+
+# --- I6: the hard stop is as strong as the billing rule ------------------------------
+
+
+def test_removal_retries_with_backoff_until_the_pod_is_gone(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    fake.set_remove_fails(5)  # more than the old 3 immediate tries
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    removes = [c for c in fake.calls() if c.startswith("remove pod")]
+    assert len(removes) == 6
+    assert fake.pods() == ""
+    assert fake.notifications() == []
+    assert "removed and confirmed gone" in (fake.state / "hard_stop.log").read_text()
+
+
+def test_a_pod_still_listed_after_a_clean_remove_is_retried(fake):
+    # remove exits 0 but the pod stays listed for one more round (eventual consistency)
+    fake.set_pods("pod123xyz labmate-bench\n")
+    stubborn = fake.dir / "stubborn"
+    stubborn.write_text("1")
+    wrapper = Path(fake.env["PATH"].split(os.pathsep)[0]) / "runpodctl"
+    original = wrapper.read_text()
+    wrapper.write_text(
+        original.replace(
+            '    grep -v "^$3 " "$PODS" > "$PODS.tmp" || true',
+            '    if [ "$(cat "$FAKE_DIR/stubborn" 2>/dev/null)" = 1 ]; then echo 0 > "$FAKE_DIR/stubborn"; echo "removed $3"; exit 0; fi\n'
+            '    grep -v "^$3 " "$PODS" > "$PODS.tmp" || true',
+        )
+    )
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    removes = [c for c in fake.calls() if c.startswith("remove pod")]
+    assert len(removes) == 2
+    assert fake.pods() == ""
+
+
+def test_pod_that_never_goes_fires_a_macos_notification_and_logs_loudly(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    fake.set_remove_fails(999)
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert result.returncode == 1
+    (call,) = fake.notifications()
+    assert "display notification" in call and "pod123xyz" in call
+    log = (fake.state / "hard_stop.log").read_text()
+    assert "LOUD" in log and "NOT REMOVED" in log
+    assert fake.pkill_calls(), "cleanup must still run"
+
+
+def test_hard_stop_is_armed_in_its_own_session_and_verified_alive(fake):
+    result = run([POD / "create_pod.sh", "2"], env=fake.env)
+    assert result.returncode == 0, result.stderr
+    assert wait_for(fake.dir / "armed.pids")
+    pid = int((fake.dir / "armed.pids").read_text().split()[0])
+    assert int((fake.state / "hard_stop.pid").read_text()) == pid
+    # own session: the timer's session id is its own pid, not the script's
+    sid = subprocess.run(
+        ["ps", "-o", "sess=,pgid=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.split()
+    parent_pgid = os.getpgid(os.getpid())
+    assert sid and int(sid[1]) != parent_pgid
+    assert int(sid[1]) == pid, f"timer is not its own group leader: {sid}"
+
+
+def test_dead_hard_stop_deletes_the_pod_and_fails(fake, tmp_path):
+    dead = fake.dir.parent / "bin" / "dead-arm"
+    dead.write_text(RECORDER_DEAD)
+    dead.chmod(0o755)
+    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, HARD_STOP_BIN=str(dead)))
+    assert result.returncode == 6, (result.returncode, result.stderr)
+    assert "hard stop is not running" in result.stderr
+    assert "remove pod pod123xyz" in fake.calls()
+    assert fake.pods() == ""
+    assert not (fake.state / "pod.id").exists()
+
+
+def test_dead_hard_stop_that_cannot_delete_the_pod_says_so_loudly(fake):
+    dead = fake.dir.parent / "bin" / "dead-arm"
+    dead.write_text(RECORDER_DEAD)
+    dead.chmod(0o755)
+    fake.set_remove_fails(99)
+    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, HARD_STOP_BIN=str(dead)))
+    assert result.returncode == 6
+    assert "STILL RUNNING" in result.stderr
+    assert (fake.state / "pod.id").exists(), "keep the record so nothing else rents a pod"
+
+
+def test_create_tells_the_owner_the_pod_side_backstop_minutes(fake):
+    result = run([POD / "create_pod.sh", "2"], env=fake.env)
+    assert result.returncode == 0, result.stderr
+    assert "BACKSTOP_MINUTES=135" in result.stderr  # 2 h * 60 + 15
+    assert "BACKSTOP_MINUTES" not in result.stdout
+    half = run([POD / "create_pod.sh", "--dry-run", "0.5"], env=fake.env)
+    assert "BACKSTOP_MINUTES=45" in half.stdout
+
+
+def test_setup_backstop_stops_the_pod_after_the_delay(fake, tmp_path):
+    env = dict(fake.env, BACKSTOP_MINUTES="0", RUNPOD_POD_ID="podX", W=str(tmp_path / "w"))
+    result = run([POD / "setup.sh", "--backstop-only"], env=env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "backstop" in result.stdout
+    assert wait_for(fake.dir / "calls.log", 5)
+    deadline = time.time() + 5
+    while "stop pod podX" not in fake.calls() and time.time() < deadline:
+        time.sleep(0.05)
+    assert "stop pod podX" in fake.calls()
+
+
+def test_setup_backstop_is_off_without_the_variable_and_rejects_junk(fake, tmp_path):
+    env = dict(fake.env, W=str(tmp_path / "w"))
+    env.pop("BACKSTOP_MINUTES", None)
+    off = run([POD / "setup.sh", "--backstop-only"], env=env, timeout=30)
+    assert off.returncode == 0 and "backstop" not in off.stdout
+    bad = run(
+        [POD / "setup.sh", "--backstop-only"], env=dict(env, BACKSTOP_MINUTES="soon"), timeout=30
+    )
+    assert bad.returncode == 64
+    time.sleep(0.3)
+    assert fake.calls() == []
+
+
+# --- M5: server-info.json records the real command ------------------------------------
+
+FAKE_LLAMA = """#!/usr/bin/env bash
+printf '%s\\n' "$@" > "$W/llama_argv.txt"
+echo $$ >> "$W/llama.pids"
+if [ -z "$FAKE_NO_NCTX" ]; then echo "slot init: id 0 | n_ctx_slot = 65536"; fi
+exec sleep 60
+"""
+
+
+@pytest.fixture
+def serve_env(fake, tmp_path):
+    w = tmp_path / "w"
+    llama = w / "llama2" / "llama-b12942"
+    llama.mkdir(parents=True)
+    exe = llama / "llama-server"
+    exe.write_text(FAKE_LLAMA)
+    exe.chmod(0o755)
+    (w / "gguf").mkdir()
+    (w / "gguf" / "x.gguf").write_bytes(b"gguf-bytes")
+    bindir = Path(fake.env["PATH"].split(os.pathsep)[0])
+    for name, body in {
+        "curl": '#!/bin/sh\necho \'{"status":"ok"}\'\n',
+        "pkill": "#!/bin/sh\nexit 0\n",
+        "sha256sum": "#!/bin/sh\necho 'abc123  -'\n",
+    }.items():
+        (bindir / name).write_text(body)
+        (bindir / name).chmod(0o755)
+    env = dict(fake.env, W=str(w), SERVE_SETTLE_S="0")
+    yield env, w
+    pids = w / "llama.pids"
+    if pids.exists():
+        for pid in pids.read_text().split():
+            try:
+                os.kill(int(pid), 15)
+            except (ProcessLookupError, ValueError):
+                pass
+
+
+def test_server_info_records_the_full_launch_argv(serve_env):
+    env, w = serve_env
+    result = run(
+        [POD / "serve.sh", "x.gguf", "--temp", "1.0", "--top-k", "20"], env=env, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    info = json.loads((w / "server-info.json").read_text())
+    launched = (w / "llama_argv.txt").read_text().splitlines()
+    assert info["argv"][1:] == launched, "info must be exactly what llama-server received"
+    assert info["argv"][0].endswith("llama-server")
+    assert launched[-4:] == ["--temp", "1.0", "--top-k", "20"]  # trailing sampler args included
+    assert info["flags"] == " ".join(launched)
+    assert info["n_ctx_slot"] == 65536
+    assert info["gguf_sha256"] == "abc123"
+
+
+def test_missing_n_ctx_slot_is_an_error_not_zero(serve_env):
+    env, w = serve_env
+    result = run([POD / "serve.sh", "x.gguf"], env=dict(env, FAKE_NO_NCTX="1"), timeout=60)
+    assert result.returncode != 0
+    assert "n_ctx_slot" in result.stderr
+    assert not (w / "server-info.json").exists()

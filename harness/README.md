@@ -42,7 +42,11 @@ python bench/run.py judge bench/runs/<name>          # list trials that need a v
 
 An e1 trial is skipped (no result row) when `$LABMATE_BENCH_DIR/e1-base` hasn't been built, so build it first with `bench/e1/make_e1.py build`.
 
-`--harness labmate` uses `harness/target/release/labmate` and `--config harness/config`. Point `--harness-config DIR` at another config directory. Runs marked `--plumbing` check the wiring only and never go in the table below.
+`--harness labmate` uses `harness/target/release/labmate` and `--config harness/config`. Point `--harness-config DIR` at another config directory. Runs marked `--plumbing` check the wiring only and never go in the table below; a model whose provider is `claude_cli` is always tagged that way. `--model` is required with `--harness labmate`. The runner gives each trial `--deadline-s (cap - 20)` so the harness ends "blocked: deadline" before the runner's cap kills it, stops after 3 consecutive `model_error` trials, and aborts on the first trial that exits 2. Each run directory holds a copy of the config, the git state and, for labmate, the binary's sha256 (`meta.json`).
+
+### Pod billing safety
+
+`bench/pod/create_pod.sh <hours>` arms `hard_stop.sh` in its own session and checks it is alive; if it is not, the pod is deleted at once. The hard stop retries removal with backoff (30 s, 60 s, 120 s, then every 120 s, 30 min at most) and fires a macOS notification if the pod is still there. For a pod-side backstop, run `BACKSTOP_MINUTES=<hours*60+15> bash setup.sh` on the pod (create_pod.sh prints the number).
 
 ## Results
 
