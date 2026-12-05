@@ -1,6 +1,7 @@
 //! Run guards: checks on this run's own tool calls and answer text. They never call the model.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 
 use lm_tools::ToolOutput;
@@ -168,6 +169,8 @@ pub struct Guards {
     /// A `web_fetch` succeeded or a `web_search` returned results.
     got_source: bool,
     seen_urls: HashSet<String>,
+    /// How often each (tool, arguments, result) signature has come up this goal.
+    signatures: HashMap<(String, String, u64), u32>,
     test_runner: Regex,
     interpreter: Regex,
 }
@@ -198,6 +201,7 @@ impl Guards {
             research_goal: is_research_goal(goal, &patterns),
             got_source: false,
             seen_urls: HashSet::new(),
+            signatures: HashMap::new(),
             test_runner: Regex::new(
                 r"(?i)\b(pytest|unittest|cargo\s+test|go\s+test|npm\s+test|dotnet\s+test)\b",
             )
@@ -218,7 +222,33 @@ impl Guards {
             self.observe_verification(name, args, out);
         }
         self.observe_web(name, args, out);
-        None
+        self.observe_loop(name, args, out)
+    }
+
+    /// Counts the call's signature: tool name, arguments (canonical JSON) and a hash of the result.
+    fn observe_loop(&mut self, name: &str, args: &Value, out: &ToolOutput) -> Option<LoopSignal> {
+        if !self.cfg.loop_detection {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        out.content.hash(&mut h);
+        let key = (name.to_string(), args.to_string(), h.finish());
+        let n = {
+            let c = self.signatures.entry(key).or_insert(0);
+            *c += 1;
+            *c
+        };
+        if n > self.cfg.loop_repeat {
+            Some(LoopSignal::Stop(format!(
+                "loop: {name} repeated {n} times with the same result"
+            )))
+        } else if n == self.cfg.loop_repeat {
+            Some(LoopSignal::Nudge(format!(
+                "You have called {name} with the same arguments {n} times and got the same result each time. Try a different approach, or finish with what you have."
+            )))
+        } else {
+            None
+        }
     }
 
     fn observe_web(&mut self, name: &str, args: &Value, out: &ToolOutput) {

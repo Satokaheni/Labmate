@@ -610,3 +610,119 @@ async fn guard_events_are_logged() {
             .starts_with("Not finished:")
     );
 }
+
+const NUDGE_READ: &str = "You have called read_file with the same arguments 3 times and got the same result each time. Try a different approach, or finish with what you have.";
+
+fn loop_agent(env: &Env, model: FakeModel) -> Agent {
+    env.agent(model, cfg(8, 60))
+}
+
+#[tokio::test]
+async fn loop_stop_ends_blocked_with_reason() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "same").unwrap();
+    let read = calls(&[("read_file", r#"{"path":"a.txt"}"#)]);
+    let model = FakeModel::new(uniq(vec![read; 6]));
+    let agent = loop_agent(&env, model.clone());
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Blocked);
+    assert!(
+        r.answer.contains("loop: read_file repeated 4 times"),
+        "{}",
+        r.answer
+    );
+    assert_eq!(r.stats.model_calls, 4);
+    assert_eq!(r.stats.guard_refusals, 0);
+    assert_all_calls_answered(&history);
+    let reqs = model.requests();
+    let last = reqs[3].messages.last().cloned().unwrap();
+    assert!(matches!(&last, Message::User { text } if text == NUDGE_READ), "{last:?}");
+    // The nudge comes after the turn's tool result, never between results.
+    let n = reqs[3].messages.len();
+    assert!(matches!(reqs[3].messages[n - 2], Message::ToolResult { .. }));
+    let ev: Vec<_> = env
+        .timeline(&r)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Guard)
+        .collect();
+    assert_eq!(ev.len(), 2);
+    assert_eq!(ev[0].payload["guard"], "loop");
+    assert_eq!(ev[0].payload["action"], "nudge");
+    assert_eq!(ev[1].payload["action"], "stop");
+}
+
+#[tokio::test]
+async fn loop_stop_pads_remaining_calls_of_the_turn() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "same").unwrap();
+    let read = ("read_file", r#"{"path":"a.txt"}"#);
+    // 2 calls per turn: the 4th identical call is the second call of turn 2.
+    let two = calls(&[read, read]);
+    let three = calls(&[read, read, read]);
+    let model = FakeModel::new(uniq(vec![two, three]));
+    let agent = loop_agent(&env, model);
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Blocked);
+    assert!(r.answer.contains("repeated 4 times"), "{}", r.answer);
+    assert_all_calls_answered(&history);
+}
+
+#[tokio::test]
+async fn two_nudges_in_one_turn_are_one_combined_user_message() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "same").unwrap();
+    std::fs::write(env.ws().join("b.txt"), "other").unwrap();
+    let both = calls(&[
+        ("read_file", r#"{"path":"a.txt"}"#),
+        ("read_file", r#"{"path":"b.txt"}"#),
+    ]);
+    let model = FakeModel::new(uniq(vec![both.clone(), both.clone(), both, finish("ok")]));
+    let agent = loop_agent(&env, model.clone());
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done);
+    assert_all_calls_answered(&history);
+    let last = model.requests()[3].messages.last().cloned().unwrap();
+    let Message::User { text } = last else {
+        panic!("expected a user message")
+    };
+    assert_eq!(text, format!("{NUDGE_READ}\n\n{NUDGE_READ}"));
+    let n = model.requests()[3]
+        .messages
+        .iter()
+        .filter(|m| matches!(m, Message::User { text } if text.starts_with("You have called")))
+        .count();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
+async fn repeated_malformed_call_is_caught() {
+    let env = Env::new();
+    let bad = calls(&[("read_file", "{not json")]);
+    let model = FakeModel::new(uniq(vec![bad; 6]));
+    let agent = loop_agent(&env, model);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Blocked);
+    assert!(r.answer.contains("loop: read_file repeated 4 times"), "{}", r.answer);
+}
+
+#[tokio::test]
+async fn loop_detection_off_runs_to_the_budget() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "same").unwrap();
+    let mut c = cfg(6, 60);
+    c.guards.loop_detection = false;
+    let read = calls(&[("read_file", r#"{"path":"a.txt"}"#)]);
+    let model = FakeModel::new(uniq(vec![read; 8]));
+    let agent = env.agent(model, c);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert!(r.answer.contains("iteration budget"), "{}", r.answer);
+}

@@ -489,3 +489,74 @@ fn search_results_without_urls_do_not_trigger_citations() {
     search(&mut g, "1. A title with no link\n   snippet");
     assert_eq!(g.check_finish("done"), Verdict::Allow);
 }
+
+fn loop_cfg() -> GuardConfig {
+    GuardConfig {
+        loop_repeat: 3,
+        ..GuardConfig::default()
+    }
+}
+
+fn read_same(g: &mut Guards) -> Option<lm_core::guards::LoopSignal> {
+    g.observe(
+        "read_file",
+        &json!({"path": "a.txt"}),
+        &ToolOutput::ok("same"),
+    )
+}
+
+#[test]
+fn third_identical_call_nudges_fourth_stops() {
+    use lm_core::guards::LoopSignal;
+    let mut g = guards(loop_cfg());
+    assert_eq!(read_same(&mut g), None);
+    assert_eq!(read_same(&mut g), None);
+    assert_eq!(
+        read_same(&mut g),
+        Some(LoopSignal::Nudge(
+            "You have called read_file with the same arguments 3 times and got the same result each time. Try a different approach, or finish with what you have.".into()
+        ))
+    );
+    assert_eq!(
+        read_same(&mut g),
+        Some(LoopSignal::Stop(
+            "loop: read_file repeated 4 times with the same result".into()
+        ))
+    );
+}
+
+#[test]
+fn same_call_with_changing_result_is_not_a_loop() {
+    let mut g = guards(loop_cfg());
+    for i in 0..5 {
+        let out = ToolOutput::ok(format!("Fri Dec {i}"));
+        assert_eq!(g.observe("shell", &json!({"command": "date"}), &out), None);
+    }
+}
+
+#[test]
+fn argument_key_order_does_not_change_the_signature() {
+    let mut g = guards(loop_cfg());
+    let out = ToolOutput::ok("x");
+    let a: Value = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
+    let b: Value = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
+    g.observe("t", &a, &out);
+    g.observe("t", &b, &out);
+    assert!(g.observe("t", &a, &out).is_some());
+}
+
+#[test]
+fn loop_detection_off_gives_no_signal() {
+    let mut cfg = loop_cfg();
+    cfg.loop_detection = false;
+    let mut g = guards(cfg);
+    for _ in 0..6 {
+        assert_eq!(read_same(&mut g), None);
+    }
+    let mut cfg = loop_cfg();
+    cfg.enabled = false;
+    let mut g = guards(cfg);
+    for _ in 0..6 {
+        assert_eq!(read_same(&mut g), None);
+    }
+}

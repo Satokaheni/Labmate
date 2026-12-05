@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::HarnessConfig;
 use crate::finish;
-use crate::guards::{Guards, Verdict};
+use crate::guards::{Guards, LoopSignal, Verdict};
 
 const NUDGE: &str = "Reply with a tool call, or call finish with your answer.";
 /// How long a tool gets to wind down (kill its process tree) after the deadline cancels it.
@@ -106,6 +106,8 @@ enum Stop {
         reason: String,
         answer: String,
     },
+    /// The loop guard ended the run after repeated identical calls.
+    Loop(String),
     Cancelled,
     ModelError(String),
 }
@@ -231,6 +233,10 @@ impl Agent {
                     "{}\n\nThe model's last answer (not verified): {answer}",
                     blocked_answer(&reason, &history[goal_start..])
                 ),
+            ),
+            Err(Stop::Loop(reason)) => (
+                Status::Blocked,
+                blocked_answer(&reason, &history[goal_start..]),
             ),
             Err(Stop::Blocked(reason)) => {
                 log.event(EventKind::Budget, json!({ "reason": reason }));
@@ -391,6 +397,8 @@ impl Agent {
                 continue;
             }
 
+            // Loop nudges wait until every result of this turn is in history.
+            let mut nudges: Vec<String> = Vec::new();
             for (i, tc) in resp.tool_calls.iter().enumerate() {
                 // Never dispatch a tool with an already-cancelled token.
                 if child.is_cancelled() {
@@ -399,7 +407,16 @@ impl Agent {
                 }
                 let outcome = self
                     .run_call(
-                        tc, &ctx, &child, started, deadline, log, stats, history, guards,
+                        tc,
+                        &ctx,
+                        &child,
+                        started,
+                        deadline,
+                        log,
+                        stats,
+                        history,
+                        guards,
+                        &mut nudges,
                     )
                     .await;
                 match outcome {
@@ -418,6 +435,11 @@ impl Agent {
                     }
                 }
             }
+            if !nudges.is_empty() {
+                history.push(Message::User {
+                    text: nudges.join("\n\n"),
+                });
+            }
         }
     }
 
@@ -434,6 +456,7 @@ impl Agent {
         stats: &mut RunStats,
         history: &mut Vec<Message>,
         guards: &mut Guards,
+        nudges: &mut Vec<String>,
     ) -> Result<Option<String>, Stop> {
         log.event(
             EventKind::ToolCall,
@@ -449,13 +472,19 @@ impl Agent {
         };
         let mut finished = None;
         let mut deadline_hit = false;
-        let mut observed = None;
         let mut refused = false;
+        let mut observed: Option<Value> = None;
         let out = match serde_json::from_str::<Value>(raw) {
-            Err(e) => ToolOutput::err(format!(
-                "could not parse arguments for `{}` as JSON: {e}",
-                tc.name
-            )),
+            Err(e) => {
+                // Hash the raw text, so a repeated malformed call has one signature.
+                if tc.name != finish::NAME {
+                    observed = Some(Value::String(raw.to_string()));
+                }
+                ToolOutput::err(format!(
+                    "could not parse arguments for `{}` as JSON: {e}",
+                    tc.name
+                ))
+            }
             Ok(args) if tc.name == finish::NAME => match finish::answer(&args) {
                 Ok(a) => {
                     finished = Some(a);
@@ -464,7 +493,10 @@ impl Agent {
                 Err(e) => ToolOutput::err(e),
             },
             Ok(args) => match self.registry.get(&tc.name) {
-                None => ToolOutput::err(format!("unknown tool `{}`", tc.name)),
+                None => {
+                    observed = Some(args);
+                    ToolOutput::err(format!("unknown tool `{}`", tc.name))
+                }
                 Some(tool) => {
                     let remaining = deadline.saturating_sub(started.elapsed());
                     observed = Some(args.clone());
@@ -504,8 +536,17 @@ impl Agent {
                 }
             }
         } else if let Some(args) = &observed {
-            // Task 6 turns a loop signal into a nudge or a stop.
-            let _ = guards.observe(&tc.name, args, &out);
+            match guards.observe(&tc.name, args, &out) {
+                Some(LoopSignal::Nudge(m)) => {
+                    log_guard(log, "loop", "nudge", &m);
+                    nudges.push(m);
+                }
+                Some(LoopSignal::Stop(reason)) => {
+                    log_guard(log, "loop", "stop", &reason);
+                    stop = Some(Stop::Loop(reason));
+                }
+                None => {}
+            }
         }
 
         let content = cap(&out.content, self.cfg.tool_result_chars);
