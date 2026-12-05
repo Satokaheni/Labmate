@@ -1,8 +1,10 @@
-use lm_core::config::load_harness;
+use lm_core::config::{load_harness, load_harness_with};
 use std::path::{Path, PathBuf};
 
 fn minimal_dir() -> PathBuf {
-    let p = std::env::temp_dir().join(format!("lm-core-test-{}", std::process::id()));
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let p = std::env::temp_dir().join(format!("lm-core-test-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&p).unwrap();
     std::fs::write(
         p.join("harness.toml"),
@@ -62,4 +64,91 @@ fn unknown_key_is_rejected_with_its_name() {
     .unwrap();
     let e = load_harness(&p).unwrap_err().to_string();
     assert!(e.contains("harness.toml") && e.contains("bogus_key"), "{e}");
+}
+
+fn sets(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn guards_default_on_when_table_missing() {
+    let h = load_harness(&minimal_dir()).unwrap();
+    let g = &h.guards;
+    assert!(
+        g.enabled
+            && g.verification
+            && g.deliverable
+            && g.research
+            && g.citations
+            && g.loop_detection
+    );
+    assert_eq!((g.max_refusals, g.loop_repeat), (2, 3));
+    assert_eq!(
+        g.research_patterns,
+        vec!["(?i)\\b(research|literature|papers?|sources?|summari[sz]e|recommend)".to_string()]
+    );
+    assert!(h.prompt_rules.is_empty());
+}
+
+#[test]
+fn set_overrides_nested_guard_flag() {
+    let h = load_harness_with(&minimal_dir(), &sets(&["guards.citations=false"])).unwrap();
+    let g = &h.guards;
+    assert!(!g.citations);
+    assert!(g.enabled && g.verification && g.deliverable && g.research && g.loop_detection);
+    assert_eq!((g.max_refusals, g.loop_repeat), (2, 3));
+}
+
+#[test]
+fn set_replaces_prompt_rules_with_empty_list() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    assert!(!load_harness(&dir).unwrap().prompt_rules.is_empty());
+    let h = load_harness_with(&dir, &sets(&["prompt_rules=[]"])).unwrap();
+    assert!(h.prompt_rules.is_empty());
+}
+
+#[test]
+fn set_with_unknown_key_is_config_error() {
+    let e = load_harness_with(&minimal_dir(), &sets(&["guards.nope=true"]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("nope"), "{e}");
+}
+
+#[test]
+fn set_without_equals_is_config_error() {
+    let e = load_harness_with(&minimal_dir(), &sets(&["guards.citations"]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("guards.citations"), "{e}");
+}
+
+#[test]
+fn set_through_a_non_table_is_config_error() {
+    let e = load_harness_with(
+        &minimal_dir(),
+        &sets(&["max_iterations=5", "max_iterations.x=1"]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("max_iterations.x"), "{e}");
+}
+
+#[test]
+fn set_with_bad_value_is_config_error() {
+    let e = load_harness_with(&minimal_dir(), &sets(&["guards.citations=maybe"]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("guards.citations"), "{e}");
+}
+
+#[test]
+fn bad_research_pattern_is_config_error() {
+    let e = load_harness_with(&minimal_dir(), &sets(&["guards.research_patterns=['(']"]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("research_patterns") && e.contains("\"(\""),
+        "{e}"
+    );
 }

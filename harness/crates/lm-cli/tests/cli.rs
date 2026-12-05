@@ -446,3 +446,63 @@ fn chat_keeps_history_across_lines() {
     );
     assert!(second.contains("beta goal"));
 }
+
+fn config_hashes(env: &Env) -> Vec<String> {
+    let db = rusqlite::Connection::open(env.store()).unwrap();
+    let mut st = db
+        .prepare("SELECT config_hash FROM sessions ORDER BY rowid")
+        .unwrap();
+    st.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+const CITE_RULE: &str = "When you answer from web sources, cite them: put the URL of the page that supports each finding next to it, and leave out claims you cannot tie to a source you read.";
+
+#[test]
+fn prompt_rule_is_appended_and_changes_config_hash() {
+    let env = Env::new(2, vec![text("ok")]);
+    std::fs::write(env.config().join("prompts/cite_sources.md"), CITE_RULE).unwrap();
+    let h = std::fs::read_to_string(env.config().join("harness.toml")).unwrap();
+    std::fs::write(
+        env.config().join("harness.toml"),
+        format!("prompt_rules = [\"prompts/cite_sources.md\"]\n{h}"),
+    )
+    .unwrap();
+
+    assert_eq!(env.run_cmd("g").output().unwrap().status.code(), Some(0));
+    let out = env
+        .run_cmd("g")
+        .args(["--set", "prompt_rules=[]"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+
+    let reqs = env.requests();
+    let with = reqs[0]["messages"][0]["content"].as_str().unwrap();
+    let without = reqs[1]["messages"][0]["content"].as_str().unwrap();
+    assert!(with.ends_with(CITE_RULE), "{with}");
+    assert!(with.contains(&format!("\n\n{CITE_RULE}")), "{with}");
+    assert!(!without.contains(CITE_RULE), "{without}");
+    let hashes = config_hashes(&env);
+    assert_eq!(hashes.len(), 2);
+    assert_ne!(hashes[0], hashes[1]);
+}
+
+#[test]
+fn missing_prompt_rule_file_is_exit_2() {
+    let env = Env::new(2, vec![text("ok")]);
+    let out = env
+        .run_cmd("g")
+        .args(["--set", "prompt_rules=['prompts/nope.md']"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cannot read") && err.contains("nope.md"),
+        "{err}"
+    );
+    assert!(env.requests().is_empty());
+}

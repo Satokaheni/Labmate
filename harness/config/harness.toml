@@ -6,3 +6,14 @@ searxng_url = "http://127.0.0.1:18080"
 tools = ["read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "shell", "run_tests", "web_search", "web_fetch"]
 system_prompt = "prompts/system.md"
 default_model = "qwen38-27b"
+prompt_rules = ["prompts/cite_sources.md"]
+
+[guards]
+enabled = true
+verification = true
+deliverable = true
+research = true
+citations = true
+loop_detection = true
+max_refusals = 2
+loop_repeat = 3

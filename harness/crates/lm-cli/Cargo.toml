@@ -23,6 +23,7 @@ assert_cmd = "2"
 serde_json.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 
 [target.'cfg(unix)'.dev-dependencies]

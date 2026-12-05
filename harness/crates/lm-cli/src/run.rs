@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use lm_core::agent::{Agent, RunResult, Status};
-use lm_core::config::load_harness;
+use lm_core::config::load_harness_with;
 use lm_model::client_for;
 use lm_model::config::load_models;
 use lm_store::Store;
@@ -40,6 +40,9 @@ pub struct Common {
     /// Wall-clock deadline in seconds; overrides `deadline_s` in harness.toml for this run.
     #[arg(long, value_name = "SECONDS")]
     pub deadline_s: Option<u64>,
+    /// Override a harness.toml setting for this run, e.g. `--set guards.citations=false`.
+    #[arg(long = "set", value_name = "KEY=VALUE")]
+    pub sets: Vec<String>,
 }
 
 pub struct Setup {
@@ -61,7 +64,7 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
     let workspace = workspace.canonicalize().unwrap_or(workspace);
 
     let config_dir = paths::config_dir(c.config.clone());
-    let mut cfg = load_harness(&config_dir)?;
+    let mut cfg = load_harness_with(&config_dir, &c.sets)?;
     if let Some(d) = c.deadline_s {
         cfg.deadline_s = d;
     }
@@ -76,8 +79,15 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
     })?;
     let client = client_for(model_cfg)?;
     let prompt_path = config_dir.join(&cfg.system_prompt);
-    let system_prompt = std::fs::read_to_string(&prompt_path)
+    let mut system_prompt = std::fs::read_to_string(&prompt_path)
         .map_err(|e| CliError(format!("cannot read {}: {e}", prompt_path.display())))?;
+    for rule in &cfg.prompt_rules {
+        let rule_path = config_dir.join(rule);
+        let text = std::fs::read_to_string(&rule_path)
+            .map_err(|e| CliError(format!("cannot read {}: {e}", rule_path.display())))?;
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(text.trim_end());
+    }
     let registry = Registry::checked(&cfg.tools).map_err(CliError)?;
 
     let store_path = paths::store_path(c.store.clone());

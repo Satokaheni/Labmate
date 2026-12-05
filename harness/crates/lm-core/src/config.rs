@@ -21,6 +21,44 @@ pub struct HarnessConfig {
     pub tools: Vec<String>,
     pub system_prompt: PathBuf,
     pub default_model: String,
+    #[serde(default)]
+    pub guards: GuardConfig,
+    /// Extra system-prompt files (relative to the config dir), appended in order.
+    #[serde(default)]
+    pub prompt_rules: Vec<PathBuf>,
+}
+
+/// Switches and limits for the run guards. Every guard defaults to on.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GuardConfig {
+    pub enabled: bool,
+    pub verification: bool,
+    pub deliverable: bool,
+    pub research: bool,
+    pub citations: bool,
+    pub loop_detection: bool,
+    pub max_refusals: u32,
+    pub loop_repeat: u32,
+    pub research_patterns: Vec<String>,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        GuardConfig {
+            enabled: true,
+            verification: true,
+            deliverable: true,
+            research: true,
+            citations: true,
+            loop_detection: true,
+            max_refusals: 2,
+            loop_repeat: 3,
+            research_patterns: vec![
+                "(?i)\\b(research|literature|papers?|sources?|summari[sz]e|recommend)".into(),
+            ],
+        }
+    }
 }
 
 fn d_max_iterations() -> u32 {
@@ -41,11 +79,72 @@ fn d_searxng_url() -> String {
 
 /// Load `<dir>/harness.toml`.
 pub fn load_harness(dir: &Path) -> Result<HarnessConfig, ConfigError> {
+    load_harness_with(dir, &[])
+}
+
+/// Load `<dir>/harness.toml`, then apply each `KEY=VALUE` override (a dotted key path; the
+/// value is a TOML value) before deserializing.
+pub fn load_harness_with(dir: &Path, sets: &[String]) -> Result<HarnessConfig, ConfigError> {
     let path = dir.join("harness.toml");
     let file = file_label(&path);
     let text = std::fs::read_to_string(&path).map_err(|source| ConfigError::Read {
         file: file.clone(),
         source,
     })?;
-    toml::from_str(&text).map_err(|source| ConfigError::Parse { file, source })
+    let mut table: toml::Table = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+        file: file.clone(),
+        source,
+    })?;
+    for set in sets {
+        apply_set(&mut table, set, &file)?;
+    }
+    let cfg: HarnessConfig =
+        toml::Value::Table(table)
+            .try_into()
+            .map_err(|source| ConfigError::Parse {
+                file: file.clone(),
+                source,
+            })?;
+    for p in &cfg.guards.research_patterns {
+        if let Err(e) = regex::Regex::new(p) {
+            return Err(ConfigError::Invalid {
+                file,
+                message: format!("guards.research_patterns: invalid regex {p:?}: {e}"),
+            });
+        }
+    }
+    Ok(cfg)
+}
+
+fn apply_set(table: &mut toml::Table, set: &str, file: &str) -> Result<(), ConfigError> {
+    let bad = |message: String| ConfigError::Invalid {
+        file: file.to_string(),
+        message,
+    };
+    let (key, raw) = set
+        .split_once('=')
+        .ok_or_else(|| bad(format!("--set {set:?}: expected KEY=VALUE")))?;
+    let key = key.trim();
+    let parts: Vec<&str> = key.split('.').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err(bad(format!("--set {set:?}: empty key segment")));
+    }
+    let mut v: toml::Table = toml::from_str(&format!("v = {}", raw.trim()))
+        .map_err(|e| bad(format!("--set {key}: bad value {:?}: {e}", raw.trim())))?;
+    let value = v.remove("v").expect("parsed `v = ...`");
+    let (last, parents) = parts.split_last().expect("non-empty");
+    let mut cur = table;
+    for (i, part) in parents.iter().enumerate() {
+        let entry = cur
+            .entry(part.to_string())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        cur = entry.as_table_mut().ok_or_else(|| {
+            bad(format!(
+                "--set {key}: {} is not a table",
+                parts[..=i].join(".")
+            ))
+        })?;
+    }
+    cur.insert(last.to_string(), value);
+    Ok(())
 }
