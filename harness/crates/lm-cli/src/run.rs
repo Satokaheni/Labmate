@@ -1,0 +1,144 @@
+//! Shared setup for `run` and `chat`, plus the `run` command itself.
+
+use std::path::PathBuf;
+
+use lm_core::agent::{Agent, RunResult, Status};
+use lm_core::config::load_harness;
+use lm_model::client_for;
+use lm_model::config::load_models;
+use lm_store::Store;
+use lm_tools::Registry;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::paths;
+
+/// A usage or config problem: exit 2 with a one-line message.
+#[derive(Debug)]
+pub struct CliError(pub String);
+
+impl<E: std::fmt::Display> From<E> for CliError {
+    fn from(e: E) -> Self {
+        CliError(e.to_string())
+    }
+}
+
+#[derive(clap::Args, Debug)]
+pub struct Common {
+    /// Directory the agent works in (default: the current directory).
+    #[arg(long)]
+    pub workspace: Option<PathBuf>,
+    /// Model name from models.toml (default: `default_model` in harness.toml).
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Config directory (default: $LABMATE_CONFIG, else ~/.labmate/config).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Event store path (default: $LABMATE_STORE, else ~/.labmate/store/events.db).
+    #[arg(long)]
+    pub store: Option<PathBuf>,
+}
+
+pub struct Setup {
+    pub agent: Agent,
+    pub workspace: PathBuf,
+}
+
+pub fn setup(c: &Common) -> Result<Setup, CliError> {
+    let workspace = match &c.workspace {
+        Some(w) => w.clone(),
+        None => std::env::current_dir()?,
+    };
+    if !workspace.is_dir() {
+        return Err(CliError(format!(
+            "workspace {} does not exist or is not a directory",
+            workspace.display()
+        )));
+    }
+    let workspace = workspace.canonicalize().unwrap_or(workspace);
+
+    let config_dir = paths::config_dir(c.config.clone());
+    let cfg = load_harness(&config_dir)?;
+    let models = load_models(&config_dir.join("models.toml"))?;
+    let name = c.model.clone().unwrap_or_else(|| cfg.default_model.clone());
+    let model_cfg = models.get(&name).ok_or_else(|| {
+        let known: Vec<&str> = models.keys().map(String::as_str).collect();
+        CliError(format!(
+            "unknown model {name:?} (models.toml defines: {})",
+            known.join(", ")
+        ))
+    })?;
+    let client = client_for(model_cfg)?;
+    let prompt_path = config_dir.join(&cfg.system_prompt);
+    let system_prompt = std::fs::read_to_string(&prompt_path)
+        .map_err(|e| CliError(format!("cannot read {}: {e}", prompt_path.display())))?;
+    let registry = Registry::standard(&cfg.tools);
+
+    let store_path = paths::store_path(c.store.clone());
+    if let Some(parent) = store_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| CliError(format!("cannot create {}: {e}", parent.display())))?;
+    }
+    let store = Store::open(&store_path)
+        .map_err(|e| CliError(format!("cannot open store {}: {e}", store_path.display())))?;
+
+    Ok(Setup {
+        agent: Agent::new(client, registry, store, cfg, system_prompt, name),
+        workspace,
+    })
+}
+
+pub fn exit_code(s: Status) -> i32 {
+    match s {
+        Status::Done => 0,
+        Status::Blocked => 1,
+        Status::ModelError => 3,
+        Status::Cancelled => 130,
+    }
+}
+
+fn result_json(r: &RunResult) -> Value {
+    json!({
+        "status": r.status.as_str(),
+        "answer": r.answer,
+        "session_id": r.session.0,
+        "elapsed_s": r.stats.elapsed_s,
+        "model_calls": r.stats.model_calls,
+        "tool_calls": r.stats.tool_calls,
+        "failed_tool_calls": r.stats.failed_tool_calls,
+        "usage": {
+            "prompt": r.stats.usage.prompt,
+            "completion": r.stats.usage.completion,
+            "cached": r.stats.usage.cached,
+            "reasoning": r.stats.usage.reasoning,
+        },
+    })
+}
+
+pub async fn run(goal: &str, c: &Common, json_out: bool, cancel: CancellationToken) -> i32 {
+    let s = match setup(c) {
+        Ok(s) => s,
+        Err(CliError(msg)) => {
+            eprintln!("labmate: {msg}");
+            if json_out {
+                println!("{}", json!({ "status": "error", "answer": msg }));
+            }
+            return 2;
+        }
+    };
+    let r = s.agent.run(goal, &s.workspace, cancel).await;
+    if json_out {
+        println!("{}", result_json(&r));
+    } else {
+        println!("{}", r.answer);
+        eprintln!(
+            "[{}] session {} ({} model calls, {} tool calls, {:.1}s)",
+            r.status.as_str(),
+            r.session.0,
+            r.stats.model_calls,
+            r.stats.tool_calls,
+            r.stats.elapsed_s
+        );
+    }
+    exit_code(r.status)
+}
