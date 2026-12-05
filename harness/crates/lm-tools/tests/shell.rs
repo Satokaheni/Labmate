@@ -173,3 +173,24 @@ async fn dropping_the_tool_future_kills_the_tree() {
         pid.trim()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_meta_reports_exit_code() {
+    let ws = tempfile::tempdir().unwrap();
+    let c = ctx(ws.path());
+    let r = run(json!({"command": "exit 3"}), &c).await;
+    assert!(!r.is_error, "{}", r.content);
+    assert_eq!(r.meta, json!({"exit_code": 3, "timed_out": false}));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_meta_reports_timeout() {
+    let ws = tempfile::tempdir().unwrap();
+    let c = ctx(ws.path());
+    let r = run(json!({"command": "sleep 5", "timeout_s": 1}), &c).await;
+    assert!(r.is_error);
+    assert_eq!(r.meta["timed_out"], json!(true));
+    assert!(r.meta["exit_code"].is_null(), "{}", r.meta);
+}

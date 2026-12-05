@@ -3,6 +3,7 @@
 mod cap;
 mod fs;
 mod paths;
+mod process;
 mod search;
 mod shell;
 mod web;
@@ -30,6 +31,8 @@ pub struct ToolCtx {
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// Machine-readable facts about the call; `Value::Null` unless the tool sets it.
+    pub meta: Value,
 }
 
 impl ToolOutput {
@@ -37,13 +40,20 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            meta: Value::Null,
         }
+    }
+
+    pub fn with_meta(mut self, meta: Value) -> Self {
+        self.meta = meta;
+        self
     }
 
     pub fn err(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
             is_error: true,
+            meta: Value::Null,
         }
     }
 }
