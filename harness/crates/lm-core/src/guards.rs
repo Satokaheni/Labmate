@@ -362,13 +362,19 @@ impl Guards {
                 };
             }
             self.refusals += 1;
+            let left = self.cfg.max_refusals - self.refusals;
+            let then = if left == 0 {
+                "the run will then end as blocked".to_string()
+            } else {
+                let times = if left == 1 { "time" } else { "times" };
+                format!("it will be refused {left} more {times}, then the run ends as blocked")
+            };
             return Verdict::Refuse {
                 guard: VERIFICATION,
                 message: format!(
                     "Not finished: you edited {files}, but no test run or run of the edited code \
                      has passed since the last edit. Run the tests (run_tests) or run the edited \
-                     code, then finish. If it cannot be verified, finish again and say so; the \
-                     run will then end as blocked."
+                     code, then finish. If it cannot be verified, finish again and say so; {then}."
                 ),
             };
         }

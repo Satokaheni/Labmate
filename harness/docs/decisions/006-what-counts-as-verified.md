@@ -8,7 +8,7 @@ After a code edit, what counts as verified before `finish` is allowed?
 
 ## Options
 
-- **Test tool or real run.** A passing `run_tests`, or a `shell` run of the edited code (an interpreter or a test runner, exit 0, naming an edited file). Trade-off: exit 0 on an ad-hoc snippet proves the code ran, not that it is right.
+- **Test tool or real run.** A passing `run_tests`, or a `shell` command that runs a test runner, or an interpreter on a command naming an edited file, exiting 0. Trade-off: exit 0 on an ad-hoc snippet proves the code ran, not that it is right.
 - **Test tool only.** Only a passing `run_tests`. Strictest, but it would refuse all 15 S1 code trials, and the g1 and g5 workspaces have no tests.
 
 S1 evidence: in all 15 Qwen code trials (g1, g4, g5) the model ran a `shell` command after its last edit that named the edited file and exited 0. g1 and g5 used ad-hoc `python3` snippets. g4 ran pytest or unittest through `shell`. No trial claimed a check it had not run.

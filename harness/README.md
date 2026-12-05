@@ -39,10 +39,10 @@ Guards are checks on the run's own tool calls, the files in the workspace and th
 
 | Guard | Switch | What it does |
 |---|---|---|
-| verification | `guards.verification` | After a code edit, `finish` is refused until a passing `run_tests`, or a `shell` run of the edited code (an interpreter or test runner, exit 0, naming an edited file), has happened since the last edit. After `max_refusals` refusals, the next unverified `finish` ends the run as `blocked`; the model's answer is kept in the result but marked "not verified". |
+| verification | `guards.verification` | After a code edit, `finish` is refused until a passing `run_tests`, or a `shell` command that runs a test runner, or an interpreter on a command naming an edited file, exiting 0, has happened since the last edit. After `max_refusals` refusals, the next unverified `finish` ends the run as `blocked`; the model's answer is kept in the result but marked "not verified". |
 | deliverable | `guards.deliverable` | If the goal names a file to produce and it is missing or empty, `finish` is refused once. |
 | research | `guards.research` | On a research goal, `finish` is refused once if no source was fetched. `guards.research_patterns` lists the regexes that mark a goal as research. |
-| citations | `guards.citations` | On a research answer, `finish` is refused once if it cites fewer than 2 URLs the run fetched or saw. It applies only when the run has seen at least one URL with a path. Bare `domain.tld/path` links count; arXiv ids do not. |
+| citations | `guards.citations` | On any run that fetched or saw a URL with a path (research or not), `finish` is refused once if it cites fewer than 2 URLs the run fetched or saw. Bare `domain.tld/path` links count; arXiv ids do not. |
 | loop detection | `guards.loop_detection` | The `loop_repeat`-th identical call (default 3) gets a nudge; the next one ends the run as `blocked`. Identical means the same tool, arguments and result; for tools other than `write_file`/`edit_file` it also means no successful `write_file`/`edit_file` happened in between, so the same failing `run_tests` after a new edit is progress. Repeating the identical edit itself still counts as a loop. |
 
 Other keys: `guards.max_refusals` (default 2). The citation prompt rule has its own switch: remove `prompts/cite_sources.md` from `prompt_rules` (`--set 'prompt_rules=[]'`).

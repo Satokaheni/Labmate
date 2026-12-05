@@ -120,9 +120,15 @@ fn refusal_message_and_block_at_max_refusals() {
     assert_eq!(guard, "verification");
     assert_eq!(
         message,
-        "Not finished: you edited a.py, src/b.rs, but no test run or run of the edited code has passed since the last edit. Run the tests (run_tests) or run the edited code, then finish. If it cannot be verified, finish again and say so; the run will then end as blocked."
+        "Not finished: you edited a.py, src/b.rs, but no test run or run of the edited code has passed since the last edit. Run the tests (run_tests) or run the edited code, then finish. If it cannot be verified, finish again and say so; it will be refused 1 more time, then the run ends as blocked."
     );
-    assert!(refused(&g.check_finish("x")));
+    let Verdict::Refuse { message, .. } = g.check_finish("x") else {
+        panic!("expected refuse");
+    };
+    assert!(
+        message.ends_with("finish again and say so; the run will then end as blocked."),
+        "{message}"
+    );
     let Verdict::Block { guard, reason } = g.check_finish("x") else {
         panic!("expected block");
     };

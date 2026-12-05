@@ -8,7 +8,7 @@ g2 went 0/5 in S1, judged by an Opus subagent. Every answer left whole groups of
 
 ## Options
 
-- **Prompt rule + guard.** A system-prompt line asking for a source URL per finding, plus a guard that refuses `finish` once if a research answer cites fewer than 2 URLs the run actually fetched or saw. Each has its own switch.
+- **Prompt rule + guard.** A system-prompt line asking for a source URL per finding, plus a guard that refuses `finish` once if the answer cites fewer than 2 URLs the run actually fetched or saw. It applies to any run that fetched or saw a URL with a path, research goal or not. Each has its own switch.
 - **Guard as specced only.**
 - **Prompt rule only.**
 
