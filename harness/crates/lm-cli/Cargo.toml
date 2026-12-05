@@ -1,0 +1,11 @@
+[package]
+name = "lm-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "labmate"
+path = "src/main.rs"
+
+[dependencies]
