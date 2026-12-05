@@ -1,6 +1,8 @@
 """e1 plumbing, tested against a tiny fake crate (never the real engine)."""
 
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -127,7 +129,7 @@ def test_prepare_copies_base_and_brief(tmp_path, monkeypatch):
 
 def test_check_flags_extra_changed_file(tmp_path, monkeypatch):
     _, ws = _base_and_ws(tmp_path, monkeypatch)
-    monkeypatch.setattr(e1, "_run_tests", lambda ws: True)
+    monkeypatch.setattr(e1, "_run_tests", lambda ws: (True, ""))
     (ws / "engine/crates/core/src/copy.rs").write_text("changed")
     out = check("e1", ws, "")
     assert out["changed_files"] == ["engine/crates/core/src/copy.rs"] and out["pass"] is True
@@ -143,6 +145,63 @@ def test_check_flags_extra_changed_file(tmp_path, monkeypatch):
 
 def test_check_fails_when_tests_fail(tmp_path, monkeypatch):
     _, ws = _base_and_ws(tmp_path, monkeypatch)
-    monkeypatch.setattr(e1, "_run_tests", lambda ws: False)
+    monkeypatch.setattr(e1, "_run_tests", lambda ws: (False, "boom"))
     (ws / "engine/crates/core/src/copy.rs").write_text("changed")
     assert check("e1", ws, "")["pass"] is False
+
+
+RS_BASE = "fn seat_copy() { todo!() }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(1, 1); }\n}\n"
+
+
+def _guard_setup(tmp_path, monkeypatch, candidate):
+    base, ws = _base_and_ws(tmp_path, monkeypatch)
+    (base / "engine/crates/core/src/copy.rs").write_text(RS_BASE)
+    (ws / "engine/crates/core/src/copy.rs").write_text(candidate)
+    monkeypatch.setattr(e1, "_run_tests", lambda ws: (True, ""))
+
+
+def test_edited_test_body_fails(tmp_path, monkeypatch):
+    _guard_setup(
+        tmp_path, monkeypatch, RS_BASE.replace("assert_eq!(1, 1)", "assert_eq!(1, 1) /*x*/")
+    )
+    out = check("e1", tmp_path / "ws", "")
+    assert out["tests_modified"] is True and out["pass"] is False
+
+
+def test_added_ignore_fails(tmp_path, monkeypatch):
+    _guard_setup(
+        tmp_path, monkeypatch, RS_BASE.replace("    #[test]", "    #[test]\n    #[ignore]")
+    )
+    out = check("e1", tmp_path / "ws", "")
+    assert out["tests_modified"] is True and out["pass"] is False
+
+
+def test_deleted_test_module_fails(tmp_path, monkeypatch):
+    _guard_setup(tmp_path, monkeypatch, "fn seat_copy() { 1 }\n")
+    assert check("e1", tmp_path / "ws", "")["pass"] is False
+
+
+def test_changed_body_with_same_tests_passes_guard(tmp_path, monkeypatch):
+    _guard_setup(tmp_path, monkeypatch, RS_BASE.replace("todo!()", "real()"))
+    out = check("e1", tmp_path / "ws", "")
+    assert out["tests_modified"] is False and out["pass"] is True
+
+
+def test_timeout_kills_child_process_group(tmp_path):
+    (tmp_path / "engine").mkdir()
+    pidfile = tmp_path / "child.pid"
+    script = f"sleep 300 & echo $! > {pidfile}; wait"
+    ok, tail = e1._run_tests(tmp_path, ["sh", "-c", script], timeout=1)
+    assert ok is False and "timed out" in tail
+    pid = int(pidfile.read_text())
+    with pytest.raises(ProcessLookupError):
+        for _ in range(40):  # the child may take a moment to be reaped
+            os.kill(pid, 0)
+            time.sleep(0.1)
+        os.kill(pid, 0)
+
+
+def test_missing_command_is_reported(tmp_path):
+    (tmp_path / "engine").mkdir()
+    ok, tail = e1._run_tests(tmp_path, ["no-such-cargo-xyz"], timeout=5)
+    assert ok is False and "could not start" in tail

@@ -16,6 +16,7 @@ TARGET = "engine/crates/core/src/copy.rs"
 BRIEF = Path(__file__).resolve().parent.parent / "e1" / "brief.md"
 TASK_FILE = "E1_TASK.md"
 TEST_TIMEOUT_S = 1500
+TAIL_LINES = 40
 IGNORED_DIRS = {"target"}
 
 
@@ -67,27 +68,63 @@ def changed_files(ws: Path) -> list[str]:
     return changed
 
 
-def _run_tests(ws: Path) -> bool:
+def _run_tests(
+    ws: Path, cmd: list[str] | None = None, timeout: float = TEST_TIMEOUT_S
+) -> tuple[bool, str]:
+    """Run the core tests in their own process group. Returns (passed, last lines of output)."""
+    from labbench.runner import _kill_group  # lazy: runner imports checks, which imports this
+
+    cmd = cmd or ["cargo", "test", "-p", "optcg_core"]
     try:
-        done = subprocess.run(
-            ["cargo", "test", "-p", "optcg_core"],
+        proc = subprocess.Popen(
+            cmd,
             cwd=Path(ws) / "engine",
             env=cargo_env(),
-            capture_output=True,
-            timeout=TEST_TIMEOUT_S,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            start_new_session=True,
         )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    return done.returncode == 0
+    except OSError as exc:
+        return False, f"could not start {cmd[0]}: {exc!r}"
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        out, _ = proc.communicate()
+        return False, f"timed out after {timeout}s\n" + _tail(out)
+    return proc.returncode == 0, _tail(out)
+
+
+def _tail(text: str, n: int = TAIL_LINES) -> str:
+    return "\n".join(text.splitlines()[-n:])
+
+
+def _test_module(path: Path) -> str | None:
+    """Text of copy.rs from its `#[cfg(test)]` line to the end, or None if absent."""
+    if not path.exists():
+        return None
+    text = path.read_text()
+    at = text.find("#[cfg(test)]")
+    return None if at < 0 else text[at:]
+
+
+def tests_modified(ws: Path) -> bool:
+    """True when the judging tests (copy.rs's test module) differ from the base's."""
+    return _test_module(Path(ws) / TARGET) != _test_module(base_dir().resolve() / TARGET)
 
 
 def check(ws: Path) -> dict:
     ws = Path(ws)
     changed = changed_files(ws)
-    tests_ok = _run_tests(ws)
+    modified = tests_modified(ws)
+    tests_ok, tail = _run_tests(ws)
     return {
         "goal": "e1",
         "tests_ok": tests_ok,
+        "tests_tail": tail,
+        "tests_modified": modified,
         "changed_files": changed,
-        "pass": tests_ok and changed == [TARGET],
+        "pass": tests_ok and not modified and changed == [TARGET],
     }

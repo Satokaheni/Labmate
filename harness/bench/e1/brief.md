@@ -30,8 +30,8 @@ only if the build needs it.
 A game holds its cards in a list indexed by slot; every card has a `uid`. The copy is built by
 choosing, for every slot, which uid it should hold, collecting that into a table `to` indexed by slot
 (start from the identity: every slot keeps its own uid), cloning the game, and calling the existing
-`Game::relabel(&to)`. Because uid and card move together, relabeling a place means the place now holds
-another uid and that uid's card. Existing helpers you will want: `Game::slot(uid)`, `Game::card(uid)`,
+`Game::relabel(&to)`. `relabel` renames cards: each uid keeps its canonical card and each place keeps its state
+(knowledge, rested, DON!!), so it swaps which cards sit in which places. Existing helpers you will want: `Game::slot(uid)`, `Game::card(uid)`,
 `Game::zone_uids(owner, zone)`, `Seat::BOTH`, `Seat::index()`, `Rng::below`, `Rng::shuffle`,
 `has_trigger(game, uid)`, and `Game::forget_picks(seat)`. Each card has per-seat knowledge in
 `known[seat.index()]` with an `identity` flag (the seat knows which card it is) and a `position` flag
@@ -64,8 +64,8 @@ another uid and that uid's card. Existing helpers you will want: `Game::slot(uid
    and Life in that order, take that zone's such cards as the places; the pool is the same uids sorted
    ascending; shuffle the pool with the same deal RNG and deal it over the places in order.
 5. **Known cards keep their uid and place.** A card `seat` knows by identity *and* position is never
-   moved. Every place keeps its knowledge flags (relabeling moves the card with its flags per the
-   existing `relabel`; do not edit flags yourself).
+   moved. Every place keeps its knowledge flags (`relabel` leaves each place's state where it is, so
+   the cards swap places while the places keep their flags; do not edit flags yourself).
 6. **Fresh random source for the copy.** After relabeling, the copy's own RNG field `rng` is replaced
    with `Rng::new(seed ^ RESEED)`, and `forget_picks(seat)` is called on the copy so it cannot replay
    what `seat` did not see. Return the copy.
