@@ -1,13 +1,17 @@
 """Dry-run and parser tests for the pod scripts in bench/pod/.
 
 Nothing here rents a pod or contacts RunPod. Every runpodctl call goes to a
-fake script placed first on PATH, and the tests assert which calls it saw.
+fake script placed first on PATH. The fake keeps its own pod list, so a create
+that silently makes a pod shows up in the next listing. The hard-stop timer and
+the process killer are replaced by recorder scripts, so no test starts a real
+timer or kills a real process.
 """
 
 import importlib.util
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -23,18 +27,45 @@ GPU_ORDER = [
 
 FAKE_RUNPODCTL = r"""#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
+PODS="$FAKE_DIR/pods"
+touch "$PODS"
 gpu=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--gpu-id" ]; then gpu="$a"; fi
   prev="$a"
 done
+case "$1 $2" in
+  "get pod")
+    echo "ID NAME STATUS"
+    while read -r id name; do
+      [ -n "$id" ] && echo "$id $name RUNNING"
+    done < "$PODS"
+    exit 0
+    ;;
+  "remove pod")
+    left=$(cat "$FAKE_DIR/remove_fails" 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then
+      echo $((left - 1)) > "$FAKE_DIR/remove_fails"
+      echo "remove failed (transient)" >&2
+      exit 1
+    fi
+    grep -v "^$3 " "$PODS" > "$PODS.tmp" || true
+    mv "$PODS.tmp" "$PODS"
+    echo "removed $3"
+    exit 0
+    ;;
+  "pod create") ;;
+  *)
+    echo "fake runpodctl: unexpected $*" >&2
+    exit 2
+    ;;
+esac
 case "${FAKE_MODE:-stock}" in
   stock)
     if [ "$gpu" = "NVIDIA L40" ]; then
       echo '{"error": "no instances available"}'
       echo "Usage: runpodctl pod create [flags]"
-      echo "  --gpu-id string   GPU type {name}"
       exit 1
     fi
     ;;
@@ -47,7 +78,15 @@ case "${FAKE_MODE:-stock}" in
     echo '{"id": "pod9", "costPerHr": 0.5'
     exit 0
     ;;
+  silent)
+    echo "pod123xyz labmate-bench" >> "$PODS"
+    exit 0
+    ;;
+  hang)
+    exec sleep 30
+    ;;
 esac
+echo "pod123xyz labmate-bench" >> "$PODS"
 cat <<'JSON'
 {
   "id": "pod123xyz",
@@ -57,18 +96,73 @@ cat <<'JSON'
 JSON
 """
 
+RECORDER_ARMED = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_DIR/armed"
+"""
+
+RECORDER_PKILL = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_DIR/pkill.log"
+"""
+
+
+class Fake:
+    def __init__(self, env, fake_dir, state):
+        self.env = env
+        self.dir = fake_dir
+        self.state = state
+
+    def calls(self):
+        path = self.dir / "calls.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def creates(self):
+        return [c for c in self.calls() if c.startswith("pod create")]
+
+    def set_pods(self, text):
+        (self.dir / "pods").write_text(text)
+
+    def pods(self):
+        return (self.dir / "pods").read_text()
+
+    def set_remove_fails(self, n):
+        (self.dir / "remove_fails").write_text(str(n))
+
+    def armed(self):
+        path = self.dir / "armed"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def pkill_calls(self):
+        path = self.dir / "pkill.log"
+        return path.read_text().splitlines() if path.exists() else []
+
 
 @pytest.fixture
-def fake_runpodctl(tmp_path):
-    """Put a fake runpodctl first on PATH. Returns (env overrides, call log path)."""
+def fake(tmp_path):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     exe = bindir / "runpodctl"
     exe.write_text(FAKE_RUNPODCTL)
     exe.chmod(0o755)
-    log = tmp_path / "calls.log"
-    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log)}
-    return env, log
+
+    fake_dir = tmp_path / "fake"
+    fake_dir.mkdir()
+    (fake_dir / "pods").write_text("")
+    arm = bindir / "record-arm"
+    arm.write_text(RECORDER_ARMED)
+    arm.chmod(0o755)
+    pk = bindir / "record-pkill"
+    pk.write_text(RECORDER_PKILL)
+    pk.chmod(0o755)
+
+    env = {
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        "FAKE_DIR": str(fake_dir),
+        "FAKE_LOG": str(fake_dir / "calls.log"),
+        "HARD_STOP_BIN": str(arm),
+        "HARD_STOP_PKILL": str(pk),
+        "BENCH_POD_STATE": str(tmp_path / "state"),
+    }
+    return Fake(env, fake_dir, tmp_path / "state")
 
 
 def run(args, env=None, timeout=60):
@@ -98,6 +192,15 @@ def load_parser():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def wait_for(path, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return path.exists()
 
 
 # --- bash -n on every script -------------------------------------------------
@@ -200,81 +303,167 @@ def test_serve_print_cmd_passes_sampler_args_through():
 # --- create_pod.sh -------------------------------------------------------------
 
 
-def test_create_dry_run_lists_four_gpus_in_order_and_calls_nothing(fake_runpodctl, tmp_path):
-    env, log = fake_runpodctl
-    env = dict(env, BENCH_POD_STATE=str(tmp_path / "state"))
-    result = run([POD / "create_pod.sh", "--dry-run", "2"], env=env)
+def test_create_dry_run_lists_four_gpus_in_order_and_calls_nothing(fake):
+    result = run([POD / "create_pod.sh", "--dry-run", "2"], env=fake.env)
     assert result.returncode == 0, result.stderr
     positions = [result.stdout.index(f'"{gpu}"') for gpu in GPU_ORDER]
     assert positions == sorted(positions)
     assert len(re.findall(r"runpodctl pod create", result.stdout)) == 4
     assert "--container-disk-in-gb 120" in result.stdout
     assert "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404" in result.stdout
-    assert not log.exists()
-    assert not (tmp_path / "state" / "pod.id").exists()
+    assert fake.calls() == []
+    assert fake.armed() == []
+    assert not (fake.state / "pod.id").exists()
 
 
-def test_create_rejects_missing_hours(fake_runpodctl):
-    env, log = fake_runpodctl
-    result = run([POD / "create_pod.sh"], env=env)
+def test_create_rejects_missing_hours(fake):
+    result = run([POD / "create_pod.sh"], env=fake.env)
     assert result.returncode != 0
-    assert not log.exists()
+    assert fake.calls() == []
 
 
-def test_create_retries_next_gpu_after_error_reply_and_records_pod(fake_runpodctl, tmp_path):
-    env, log = fake_runpodctl
-    state = tmp_path / "state"
-    env = dict(env, BENCH_POD_STATE=str(state), FAKE_MODE="stock")
-    result = run([POD / "create_pod.sh", "2"], env=env)
+def test_create_retries_next_gpu_after_error_reply_and_records_pod(fake):
+    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, FAKE_MODE="stock"))
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "POD pod123xyz PRICE 0.69 PROJECTED 1.38"
-    assert (state / "pod.id").read_text().strip() == "pod123xyz"
-    calls = log.read_text().splitlines()
-    assert len(calls) == 2
-    assert f"--gpu-id {GPU_ORDER[0]}" in calls[0]
-    assert f"--gpu-id {GPU_ORDER[1]}" in calls[1]
+    assert (fake.state / "pod.id").read_text().strip() == "pod123xyz"
+    creates = fake.creates()
+    assert len(creates) == 2
+    assert f"--gpu-id {GPU_ORDER[0]}" in creates[0]
+    assert f"--gpu-id {GPU_ORDER[1]}" in creates[1]
 
 
-def test_create_reports_no_gpu_after_trying_each_once(fake_runpodctl, tmp_path):
-    env, log = fake_runpodctl
-    state = tmp_path / "state"
-    env = dict(env, BENCH_POD_STATE=str(state), FAKE_MODE="none")
-    result = run([POD / "create_pod.sh", "2"], env=env)
+def test_create_reports_no_gpu_after_trying_each_once(fake):
+    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, FAKE_MODE="none"))
     assert result.returncode == 2
     assert "no GPU available" in result.stderr
-    calls = log.read_text().splitlines()
-    assert len(calls) == 4
-    for gpu, call in zip(GPU_ORDER, calls, strict=True):
+    creates = fake.creates()
+    assert len(creates) == 4
+    for gpu, call in zip(GPU_ORDER, creates, strict=True):
         assert f"--gpu-id {gpu}" in call
-    assert not (state / "pod.id").exists()
+    assert not (fake.state / "pod.id").exists()
 
 
-def test_create_stops_when_reply_has_an_id_but_does_not_parse(fake_runpodctl, tmp_path):
-    env, log = fake_runpodctl
-    env = dict(env, BENCH_POD_STATE=str(tmp_path / "state"), FAKE_MODE="unparsed")
-    result = run([POD / "create_pod.sh", "2"], env=env)
+def test_create_stops_when_reply_has_an_id_but_does_not_parse(fake):
+    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, FAKE_MODE="unparsed"))
     assert result.returncode == 3
-    assert len(log.read_text().splitlines()) == 1
+    assert len(fake.creates()) == 1
+    assert not (fake.state / "pod.id").exists()
 
 
-# --- hard_stop.sh and tunnel.sh -------------------------------------------------
+def test_silent_create_that_made_a_pod_is_adopted_not_recreated(fake):
+    # The create prints nothing, but the pod exists. The script must list pods,
+    # adopt the one it finds, and never issue a second create.
+    result = run([POD / "create_pod.sh", "2"], env=dict(fake.env, FAKE_MODE="silent"))
+    assert result.returncode == 0, result.stderr
+    assert len(fake.creates()) == 1
+    assert (fake.state / "pod.id").read_text().strip() == "pod123xyz"
+    assert result.stdout.strip() == "POD pod123xyz PRICE - PROJECTED -"
+    assert wait_for(fake.dir / "armed")
+    assert fake.armed() == ["pod123xyz 120"]
 
 
-def test_hard_stop_dry_run_describes_actions_and_calls_nothing(fake_runpodctl, tmp_path):
-    env, log = fake_runpodctl
-    env = dict(env, BENCH_POD_STATE=str(tmp_path / "state"))
-    result = run([POD / "hard_stop.sh", "--dry-run", "pod123xyz", "1"], env=env)
+def test_hung_create_is_bounded_and_not_retried_when_no_pod_appears(fake):
+    env = dict(fake.env, FAKE_MODE="hang", BENCH_CREATE_TIMEOUT="1")
+    result = run([POD / "create_pod.sh", "2"], env=env, timeout=30)
+    assert result.returncode == 3, result.stderr
+    assert len(fake.creates()) == 1
+    assert not (fake.state / "pod.id").exists()
+
+
+def test_existing_pod_id_file_refuses_before_any_create(fake):
+    fake.state.mkdir(parents=True, exist_ok=True)
+    (fake.state / "pod.id").write_text("old-pod\n")
+    result = run([POD / "create_pod.sh", "2"], env=fake.env)
+    assert result.returncode == 4
+    assert fake.creates() == []
+    assert (fake.state / "pod.id").read_text() == "old-pod\n"
+
+
+def test_listed_labmate_bench_pod_refuses_before_any_create(fake):
+    fake.set_pods("abc999 labmate-bench\n")
+    result = run([POD / "create_pod.sh", "2"], env=fake.env)
+    assert result.returncode == 4
+    assert "abc999" in result.stderr
+    assert fake.creates() == []
+    assert not (fake.state / "pod.id").exists()
+
+
+def test_create_arms_hard_stop_with_hours_times_60(fake):
+    result = run([POD / "create_pod.sh", "2"], env=fake.env)
+    assert result.returncode == 0, result.stderr
+    assert wait_for(fake.dir / "armed")
+    assert fake.armed() == ["pod123xyz 120"]
+
+
+def test_fractional_hours_arm_hard_stop_in_whole_minutes(fake):
+    result = run([POD / "create_pod.sh", "0.5"], env=fake.env)
+    assert result.returncode == 0, result.stderr
+    assert wait_for(fake.dir / "armed")
+    assert fake.armed() == ["pod123xyz 30"]
+
+
+# --- hard_stop.sh --------------------------------------------------------------
+
+
+def test_hard_stop_dry_run_describes_actions_and_calls_nothing(fake):
+    result = run([POD / "hard_stop.sh", "--dry-run", "pod123xyz", "1"], env=fake.env)
     assert result.returncode == 0, result.stderr
     assert "remove pod pod123xyz" in result.stdout
     assert "tunnel" in result.stdout
-    assert not log.exists()
+    assert fake.calls() == []
 
 
-def test_hard_stop_rejects_non_numeric_minutes(fake_runpodctl):
-    env, log = fake_runpodctl
-    result = run([POD / "hard_stop.sh", "--dry-run", "pod123xyz", "soon"], env=env)
+def test_hard_stop_rejects_non_numeric_minutes(fake):
+    result = run([POD / "hard_stop.sh", "--dry-run", "pod123xyz", "soon"], env=fake.env)
     assert result.returncode != 0
-    assert not log.exists()
+    assert fake.calls() == []
+
+
+def test_zero_minute_run_removes_then_lists_and_logs_success(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    calls = fake.calls()
+    assert calls == ["remove pod pod123xyz", "get pod"]
+    assert fake.pods() == ""
+    log = (fake.state / "hard_stop.log").read_text()
+    assert "removed and confirmed gone" in log
+    assert fake.pkill_calls(), "cleanup should still run"
+
+
+def test_now_flag_skips_the_wait_even_with_minutes(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    start = time.time()
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "5"], env=fake.env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert time.time() - start < 20
+    assert fake.pods() == ""
+
+
+def test_remove_failing_twice_then_succeeding_is_retried(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    fake.set_remove_fails(2)
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert result.returncode == 0, result.stderr
+    removes = [c for c in fake.calls() if c.startswith("remove pod")]
+    assert len(removes) == 3
+    assert fake.pods() == ""
+
+
+def test_pod_never_removed_exits_nonzero_loudly_and_still_cleans_up(fake):
+    fake.set_pods("pod123xyz labmate-bench\n")
+    fake.set_remove_fails(99)
+    result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
+    assert result.returncode != 0
+    removes = [c for c in fake.calls() if c.startswith("remove pod")]
+    assert len(removes) == 3
+    log = (fake.state / "hard_stop.log").read_text()
+    assert "NOT REMOVED" in log
+    assert fake.pkill_calls(), "cleanup must run even when removal failed"
+
+
+# --- tunnel.sh ----------------------------------------------------------------
 
 
 def test_tunnel_print_cmd_forwards_both_ports():
@@ -319,10 +508,10 @@ def test_pod_state_dir_is_gitignored():
     assert "bench/.pod/" in gitignore
 
 
-def test_no_pkill_pattern_matches_its_own_command_line():
+def test_pkill_patterns_use_the_bracket_form():
     # A literal 'labmate' inside a pkill -f pattern would match the killer's own
     # command line. The bracket form 'labmat[e]' does not match itself.
     for script in POD.glob("*.sh"):
         for line in script.read_text().splitlines():
-            if "pkill" in line and " -f " in line:
+            if " -f '" in line:
                 assert "labmat[e]" in line, line
