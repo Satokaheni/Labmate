@@ -42,6 +42,10 @@ case "$1 $2" in
     okn=$(cat "$FAKE_DIR/list_ok" 2>/dev/null || echo 0)
     seen=$(cat "$FAKE_DIR/list_seen" 2>/dev/null || echo 0)
     echo $((seen + 1)) > "$FAKE_DIR/list_seen"
+    if [ -e "$FAKE_DIR/get_unauthorized" ]; then
+      echo "Error: Unauthorized"
+      exit 0
+    fi
     echo "warning: 'runpodctl get pod' is deprecated, use 'runpodctl pod list' instead" >&2
     if [ "$seen" -ge "$okn" ]; then
       case "$mode" in
@@ -448,6 +452,35 @@ def test_hung_create_is_bounded_and_not_retried_when_no_pod_appears(fake):
     assert not (fake.state / "pod.id").exists()
 
 
+PERL_SHIM = """#!/bin/sh
+# Records the time limit of any `pod create` watchdog call, then fails it; other calls pass through.
+case "$*" in
+  *"pod create"*)
+    prev=""
+    for a in "$@"; do
+      if [ "$a" = runpodctl ]; then echo "$prev" >> "$FAKE_DIR/create_limit"; fi
+      prev="$a"
+    done
+    exit 1
+    ;;
+esac
+exec /usr/bin/perl "$@"
+"""
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("0", "120"), ("-5", "120"), ("soon", "120"), ("7", "7")]
+)
+def test_create_validates_the_create_timeout_value(fake, value, expected):
+    shim = Path(fake.env["PATH"].split(os.pathsep)[0]) / "perl"
+    shim.write_text(PERL_SHIM)
+    shim.chmod(0o755)
+    env = dict(fake.env, BENCH_CREATE_TIMEOUT=value)
+    run([POD / "create_pod.sh", "2"], env=env, timeout=30)
+    limits = (fake.dir / "create_limit").read_text().split()
+    assert limits and set(limits) == {expected}, limits
+
+
 def test_existing_pod_id_file_refuses_before_any_create(fake):
     fake.state.mkdir(parents=True, exist_ok=True)
     (fake.state / "pod.id").write_text("old-pod\n")
@@ -530,7 +563,7 @@ def test_remove_failing_twice_then_succeeding_is_retried(fake):
 
 def test_pod_never_removed_exits_nonzero_loudly_and_still_cleans_up(fake):
     fake.set_pods("pod123xyz labmate-bench\n")
-    fake.set_remove_fails(99)
+    fake.set_remove_fails(999)
     result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=fake.env, timeout=30)
     assert result.returncode != 0
     removes = [c for c in fake.calls() if c.startswith("remove pod")]
@@ -632,7 +665,7 @@ def test_unwritable_state_dir_retries_and_fails_loudly_when_pod_never_goes(fake,
     locked.chmod(0o500)
     try:
         fake.set_pods("pod123xyz labmate-bench\n")
-        fake.set_remove_fails(99)
+        fake.set_remove_fails(999)
         env = dict(fake.env, BENCH_POD_STATE=str(locked / "state"))
         result = run([POD / "hard_stop.sh", "--now", "pod123xyz", "0"], env=env, timeout=30)
     finally:
@@ -724,7 +757,7 @@ def test_dead_hard_stop_that_cannot_delete_the_pod_says_so_loudly(fake):
     dead = fake.dir.parent / "bin" / "dead-arm"
     dead.write_text(RECORDER_DEAD)
     dead.chmod(0o755)
-    fake.set_remove_fails(99)
+    fake.set_remove_fails(999)
     env = dict(fake.env, HARD_STOP_BIN=str(dead), HARD_STOP_ARM_WAIT=DEAD_ARM_WAIT)
     result = run([POD / "create_pod.sh", "2"], env=env)
     assert result.returncode == 6
@@ -856,14 +889,16 @@ def test_create_tells_the_owner_the_pod_side_backstop_minutes(fake):
 
 
 def _backstop_env(fake, tmp_path, **extra):
-    return dict(
+    fake.set_pods("podX labmate-bench\n")
+    env = dict(
         fake.env,
         BACKSTOP_MINUTES="0",
         BACKSTOP_RETRY_S="0",
         RUNPOD_POD_ID="podX",
         W=str(tmp_path / "w"),
-        **extra,
     )
+    env.update(extra)
+    return env
 
 
 def _wait_for_call(fake, call, timeout=5.0):
@@ -901,6 +936,69 @@ def test_setup_backstop_refuses_without_a_pod_id(fake, tmp_path):
     time.sleep(0.3)
     assert fake.calls() == []
     assert not (tmp_path / "w").exists(), "nothing may be created before the id is checked"
+
+
+def test_setup_backstop_arms_when_authorized(fake, tmp_path):
+    result = run(
+        [POD / "setup.sh", "--backstop-only"], env=_backstop_env(fake, tmp_path), timeout=30
+    )
+    assert result.returncode == 0, result.stderr
+    assert "backstop armed" in result.stdout
+    assert "get pod podX" in fake.calls()
+    assert _wait_for_call(fake, "pod delete podX")
+
+
+def test_setup_backstop_refuses_loudly_when_unauthorized(fake, tmp_path):
+    (fake.dir / "get_unauthorized").write_text("")
+    result = run(
+        [POD / "setup.sh", "--backstop-only"], env=_backstop_env(fake, tmp_path), timeout=30
+    )
+    assert result.returncode == 65, (result.returncode, result.stderr)
+    assert (
+        "BACKSTOP NOT ARMED: runpodctl on this pod cannot read pod podX (Error: Unauthorized). "
+        "The Mac-side hard stop is the only timer." in result.stderr
+    )
+    time.sleep(1.0)  # the delay is 0 s: a wrongly armed timer would have fired by now
+    assert not any(c.startswith(("pod delete", "remove pod")) for c in fake.calls())
+
+
+def test_setup_backstop_refuses_when_the_listing_fails(fake, tmp_path):
+    fake.set_list_mode("fail")
+    result = run(
+        [POD / "setup.sh", "--backstop-only"], env=_backstop_env(fake, tmp_path), timeout=30
+    )
+    assert result.returncode == 65, (result.returncode, result.stderr)
+    assert "BACKSTOP NOT ARMED" in result.stderr
+
+
+SLEEP_SHIM = """#!/bin/sh
+echo "$$ $1" >> "$FAKE_DIR/sleep.log"
+exec /bin/sleep "$@"
+"""
+
+
+def test_setup_backstop_minutes_with_leading_zero(fake, tmp_path):
+    shim = Path(fake.env["PATH"].split(os.pathsep)[0]) / "sleep"
+    shim.write_text(SLEEP_SHIM)
+    shim.chmod(0o755)
+    env = _backstop_env(fake, tmp_path, BACKSTOP_MINUTES="08")
+    log = fake.dir / "sleep.log"
+    try:
+        result = run([POD / "setup.sh", "--backstop-only"], env=env, timeout=30)
+        assert result.returncode == 0, result.stderr
+        assert "value too great" not in result.stderr
+        assert "deletes itself in 08 min" in result.stdout
+        deadline = time.time() + 5
+        while time.time() < deadline and not log.exists():
+            time.sleep(0.05)
+        assert log.read_text().split()[1] == "480"  # read in base 10, not as invalid octal
+    finally:
+        if log.exists():
+            for pid in log.read_text().split()[::2]:
+                try:
+                    os.kill(int(pid), 15)
+                except ProcessLookupError:
+                    pass
 
 
 def test_setup_never_uses_runpodctl_stop():
@@ -1041,6 +1139,7 @@ def test_setup_pip_install_survives_an_externally_managed_python(tmp_path):
         "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
         "W": str(w),
         "BACKSTOP_MINUTES": None,
+        "PIP_BREAK_SYSTEM_PACKAGES": None,
         "FAKE_PIP_LOG": str(tmp_path / "pip.log"),
         "FAKE_PY_LOG": str(tmp_path / "py.log"),
     }

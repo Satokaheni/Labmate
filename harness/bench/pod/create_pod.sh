@@ -19,6 +19,7 @@ BENCH=$(cd "$HERE/.." && pwd)
 STATE=${BENCH_POD_STATE:-$BENCH/.pod}
 HARD_STOP_BIN=${HARD_STOP_BIN:-$HERE/hard_stop.sh}
 CREATE_TIMEOUT=${BENCH_CREATE_TIMEOUT:-120}
+if ! [[ "$CREATE_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then CREATE_TIMEOUT=120; fi
 CALL_TIMEOUT=${RUNPODCTL_CALL_TIMEOUT:-60}
 if ! [[ "$CALL_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then CALL_TIMEOUT=60; fi
 NAME=labmate-bench
@@ -152,7 +153,7 @@ record_pod() {  # $1 pod id, $2 price, $3 projected
   arm_hard_stop "$1" "$minutes"
   echo "POD $1 PRICE $2 PROJECTED $3"
   echo "hard stop armed: pod $1 in $minutes min (pid $(cat "$STATE/hard_stop.pid"))" >&2
-  echo "pod-side backstop: run setup.sh on the pod with BACKSTOP_MINUTES=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 15 }')" >&2
+  echo "pod-side backstop: run setup.sh on the pod with BACKSTOP_MINUTES=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 15 }') (it refuses loudly if the pod cannot authenticate)" >&2
 }
 
 finish_pod() {  # $1 pod id, $2 price ("-" if unknown)

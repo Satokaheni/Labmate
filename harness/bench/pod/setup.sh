@@ -5,7 +5,9 @@
 # Optional pod-side backstop: with BACKSTOP_MINUTES set, a background timer on the pod deletes
 # the pod after that many minutes (runpodctl pod delete, else the legacy remove pod; up to 5
 # attempts, BACKSTOP_RETRY_S apart), in case the Mac side hard stop never fires. A stopped pod
-# still bills for disk, so it deletes. It refuses to arm without RUNPOD_POD_ID. Pass
+# still bills for disk, so it deletes. It refuses to arm without RUNPOD_POD_ID, and first checks
+# that runpodctl on the pod can read its own pod; if not it prints BACKSTOP NOT ARMED (exit 65
+# with --backstop-only) and the Mac-side hard stop is the only timer. Pass
 # hours*60+15 (create_pod.sh prints it). --backstop-only arms just that.
 set -euo pipefail
 
@@ -34,16 +36,36 @@ fi
 
 mkdir -p "$W/logs" "$W/gguf" "$W/llama2"
 
+# Test the pod's own access before arming: a pod-side runpodctl that cannot authenticate would
+# make the timer pretend to protect the pod. Authorized = exit 0, no "Unauthorized", no line
+# starting "Error". If not, say so loudly and do not arm; the Mac-side hard stop is the only timer.
+ARM=0
 if [ -n "${BACKSTOP_MINUTES:-}" ]; then
+  if command -v timeout >/dev/null 2>&1; then
+    probe=$(timeout -k 5 30 runpodctl get pod "$RUNPOD_POD_ID" 2>&1) && probe_rc=0 || probe_rc=$?
+  else
+    probe=$(runpodctl get pod "$RUNPOD_POD_ID" 2>&1) && probe_rc=0 || probe_rc=$?
+  fi
+  if [ "$probe_rc" -eq 0 ] && ! printf '%s\n' "$probe" | grep -Eq 'Unauthorized|^Error'; then
+    ARM=1
+  else
+    first=$(printf '%s\n' "$probe" | sed -n 1p)
+    [ -n "$first" ] || first="exit status $probe_rc, no output"
+    echo "BACKSTOP NOT ARMED: runpodctl on this pod cannot read pod $RUNPOD_POD_ID ($first). The Mac-side hard stop is the only timer." >&2
+    if [ "$BACKSTOP_ONLY" = 1 ]; then exit 65; fi
+  fi
+fi
+
+if [ "$ARM" = 1 ]; then
   # Success is not a reason to stop: a successful delete kills this container, so a loop that
   # is still running means the pod survived.
-  nohup env POD="$RUNPOD_POD_ID" DELAY="$((BACKSTOP_MINUTES*60))" RETRY_S="${BACKSTOP_RETRY_S:-60}" sh -c '
+  nohup env POD="$RUNPOD_POD_ID" DELAY="$((10#$BACKSTOP_MINUTES * 60))" RETRY_S="${BACKSTOP_RETRY_S:-60}" sh -c '
     sleep "$DELAY"
     i=0
     while [ "$i" -lt 5 ]; do
       i=$((i + 1))
       if command -v timeout >/dev/null 2>&1; then
-        timeout 60 runpodctl pod delete "$POD" || timeout 60 runpodctl remove pod "$POD"
+        timeout -k 10 60 runpodctl pod delete "$POD" || timeout -k 10 60 runpodctl remove pod "$POD"
       else
         runpodctl pod delete "$POD" || runpodctl remove pod "$POD"
       fi
