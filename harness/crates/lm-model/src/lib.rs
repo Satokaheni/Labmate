@@ -1,3 +1,4 @@
+pub mod claude_cli;
 pub mod config;
 pub mod error;
 pub mod openai;
@@ -25,8 +26,6 @@ pub trait ModelClient: Send + Sync {
 pub fn client_for(cfg: &ModelConfig) -> Result<Box<dyn ModelClient>, ModelError> {
     match cfg.provider {
         Provider::OpenAi => Ok(Box::new(openai::OpenAiClient::new(cfg)?)),
-        Provider::ClaudeCli => Err(ModelError::Config(
-            "claude_cli client lands in Task 7".into(),
-        )),
+        Provider::ClaudeCli => Ok(Box::new(claude_cli::ClaudeCliClient::new(cfg)?)),
     }
 }
