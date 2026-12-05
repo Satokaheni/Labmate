@@ -40,7 +40,7 @@ if [ "$DRY" = 1 ]; then
     echo "dry-run: runpodctl pod create --name $NAME --gpu-id \"$gpu\" --image $IMAGE --container-disk-in-gb $DISK_GB --ports \"22/tcp\" --cloud-type SECURE"
   done
   echo "dry-run: would arm hard stop after $HOURS h"
-  echo "dry-run: pod-side backstop: run setup.sh on the pod with BACKSTOP_MINUTES=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 15 }')"
+  echo "dry-run: pod-side backstop: run setup.sh on the pod with BACKSTOP_MINUTES=$(awk -v h="$HOURS" 'BEGIN { printf "%d", h * 60 + 15 }') (it refuses loudly if the pod cannot authenticate)"
   echo "dry-run: no pod created"
   exit 0
 fi

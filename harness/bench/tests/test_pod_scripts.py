@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -43,7 +44,8 @@ case "$1 $2" in
     seen=$(cat "$FAKE_DIR/list_seen" 2>/dev/null || echo 0)
     echo $((seen + 1)) > "$FAKE_DIR/list_seen"
     if [ -e "$FAKE_DIR/get_unauthorized" ]; then
-      echo "Error: Unauthorized"
+      msg=$(cat "$FAKE_DIR/get_unauthorized")
+      echo "${msg:-Error: Unauthorized}"
       exit 0
     fi
     echo "warning: 'runpodctl get pod' is deprecated, use 'runpodctl pod list' instead" >&2
@@ -52,6 +54,9 @@ case "$1 $2" in
         fail)
           echo "Error: request failed" >&2
           exit 1
+          ;;
+        empty)
+          exit 0
           ;;
         headerless)
           echo "Error: unauthorized"
@@ -65,7 +70,8 @@ case "$1 $2" in
     fi
     printf 'ID\tNAME\tGPU\tIMAGE NAME\tSTATUS\n'
     while read -r id name; do
-      [ -n "$id" ] && echo "$id $name RUNNING"
+      [ -n "$id" ] || continue
+      if [ -z "$3" ] || [ "$3" = "$id" ]; then echo "$id $name RUNNING"; fi
     done < "$PODS"
     exit 0
     ;;
@@ -888,8 +894,23 @@ def test_create_tells_the_owner_the_pod_side_backstop_minutes(fake):
     assert "BACKSTOP_MINUTES=45" in half.stdout
 
 
+TIMEOUT_SHIM = """#!/bin/sh
+# Drops `-k N` and the duration, then runs the command.
+if [ "$1" = -k ]; then shift 2; fi
+shift
+exec "$@"
+"""
+
+
+def _install_timeout_shim(fake):
+    shim = Path(fake.env["PATH"].split(os.pathsep)[0]) / "timeout"
+    shim.write_text(TIMEOUT_SHIM)
+    shim.chmod(0o755)
+
+
 def _backstop_env(fake, tmp_path, **extra):
     fake.set_pods("podX labmate-bench\n")
+    _install_timeout_shim(fake)
     env = dict(
         fake.env,
         BACKSTOP_MINUTES="0",
@@ -944,6 +965,7 @@ def test_setup_backstop_arms_when_authorized(fake, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "backstop armed" in result.stdout
+    assert "read access to pod podX verified" in result.stdout
     assert "get pod podX" in fake.calls()
     assert _wait_for_call(fake, "pod delete podX")
 
@@ -962,6 +984,63 @@ def test_setup_backstop_refuses_loudly_when_unauthorized(fake, tmp_path):
     assert not any(c.startswith(("pod delete", "remove pod")) for c in fake.calls())
 
 
+def _assert_refused(fake, tmp_path, quoted=None):
+    result = run(
+        [POD / "setup.sh", "--backstop-only"], env=_backstop_env(fake, tmp_path), timeout=30
+    )
+    assert result.returncode == 65, (result.returncode, result.stderr)
+    assert "BACKSTOP NOT ARMED" in result.stderr
+    if quoted:
+        assert f"({quoted})" in result.stderr, result.stderr
+    time.sleep(1.0)
+    assert not any(c.startswith(("pod delete", "remove pod")) for c in fake.calls())
+
+
+def test_setup_backstop_refuses_on_empty_probe_output(fake, tmp_path):
+    fake.set_list_mode("empty")
+    _assert_refused(
+        fake,
+        tmp_path,
+        "warning: 'runpodctl get pod' is deprecated, use 'runpodctl pod list' instead",
+    )
+
+
+def test_setup_backstop_refuses_when_listing_lacks_the_pod(fake, tmp_path):
+    env_pods = "otherPod labmate-bench\n"
+    result_env = _backstop_env(fake, tmp_path)
+    fake.set_pods(env_pods)
+    result = run([POD / "setup.sh", "--backstop-only"], env=result_env, timeout=30)
+    assert result.returncode == 65, (result.returncode, result.stderr)
+    assert "BACKSTOP NOT ARMED" in result.stderr
+    time.sleep(1.0)
+    assert not any(c.startswith(("pod delete", "remove pod")) for c in fake.calls())
+
+
+@pytest.mark.parametrize(
+    "body", ["error: unauthorized", '{"message": "request unauthorized", "code": 401}']
+)
+def test_setup_backstop_refuses_lowercase_unauthorized(fake, tmp_path, body):
+    (fake.dir / "get_unauthorized").write_text(body)
+    _assert_refused(fake, tmp_path, body)
+
+
+def test_setup_backstop_refusal_quotes_the_error_line_not_the_warning(fake, tmp_path):
+    (fake.dir / "get_unauthorized").write_text("")
+    _assert_refused(fake, tmp_path, "Error: Unauthorized")
+
+
+def test_setup_backstop_refuses_when_timeout_is_absent(fake, tmp_path):
+    if shutil.which("timeout", path=os.environ["PATH"]):
+        pytest.skip("a real timeout is on PATH")
+    env = _backstop_env(fake, tmp_path)
+    (Path(env["PATH"].split(os.pathsep)[0]) / "timeout").unlink()
+    result = run([POD / "setup.sh", "--backstop-only"], env=env, timeout=30)
+    assert result.returncode == 65, (result.returncode, result.stderr)
+    assert "no timeout command, so the delete could hang" in result.stderr
+    assert "BACKSTOP NOT ARMED" in result.stderr
+    assert fake.calls() == []
+
+
 def test_setup_backstop_refuses_when_the_listing_fails(fake, tmp_path):
     fake.set_list_mode("fail")
     result = run(
@@ -972,7 +1051,7 @@ def test_setup_backstop_refuses_when_the_listing_fails(fake, tmp_path):
 
 
 SLEEP_SHIM = """#!/bin/sh
-echo "$$ $1" >> "$FAKE_DIR/sleep.log"
+echo "$$ $PPID $1" >> "$FAKE_DIR/sleep.log"
 exec /bin/sleep "$@"
 """
 
@@ -991,10 +1070,12 @@ def test_setup_backstop_minutes_with_leading_zero(fake, tmp_path):
         deadline = time.time() + 5
         while time.time() < deadline and not log.exists():
             time.sleep(0.05)
-        assert log.read_text().split()[1] == "480"  # read in base 10, not as invalid octal
+        assert log.read_text().split()[2] == "480"  # read in base 10, not as invalid octal
     finally:
         if log.exists():
-            for pid in log.read_text().split()[::2]:
+            words = log.read_text().split()
+            # the parent sh runs the delete loop: kill it first, then the sleep itself
+            for pid in (words[1], words[0]):
                 try:
                     os.kill(int(pid), 15)
                 except ProcessLookupError:

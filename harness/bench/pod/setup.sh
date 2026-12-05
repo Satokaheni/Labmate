@@ -37,22 +37,30 @@ fi
 mkdir -p "$W/logs" "$W/gguf" "$W/llama2"
 
 # Test the pod's own access before arming: a pod-side runpodctl that cannot authenticate would
-# make the timer pretend to protect the pod. Authorized = exit 0, no "Unauthorized", no line
-# starting "Error". If not, say so loudly and do not arm; the Mac-side hard stop is the only timer.
+# make the timer pretend to protect the pod. Authorized needs positive evidence: exit 0, no
+# "unauthorized" or line starting "error" (any case), AND a listing line whose first field is
+# exactly this pod's id. Anything else refuses loudly and does not arm; the Mac-side hard stop
+# is then the only timer. Here-strings, not pipes, so nothing can die on SIGPIPE under pipefail.
 ARM=0
 if [ -n "${BACKSTOP_MINUTES:-}" ]; then
-  if command -v timeout >/dev/null 2>&1; then
-    probe=$(timeout -k 5 30 runpodctl get pod "$RUNPOD_POD_ID" 2>&1) && probe_rc=0 || probe_rc=$?
-  else
-    probe=$(runpodctl get pod "$RUNPOD_POD_ID" 2>&1) && probe_rc=0 || probe_rc=$?
-  fi
-  if [ "$probe_rc" -eq 0 ] && ! printf '%s\n' "$probe" | grep -Eq 'Unauthorized|^Error'; then
-    ARM=1
-  else
-    first=$(printf '%s\n' "$probe" | sed -n 1p)
-    [ -n "$first" ] || first="exit status $probe_rc, no output"
-    echo "BACKSTOP NOT ARMED: runpodctl on this pod cannot read pod $RUNPOD_POD_ID ($first). The Mac-side hard stop is the only timer." >&2
+  refuse() {  # $1 reason in parentheses
+    echo "BACKSTOP NOT ARMED: runpodctl on this pod cannot read pod $RUNPOD_POD_ID ($1). The Mac-side hard stop is the only timer." >&2
     if [ "$BACKSTOP_ONLY" = 1 ]; then exit 65; fi
+  }
+  if ! command -v timeout >/dev/null 2>&1; then
+    refuse "no timeout command, so the delete could hang"
+  else
+    probe=$(timeout -k 5 30 runpodctl get pod "$RUNPOD_POD_ID" 2>&1) && probe_rc=0 || probe_rc=$?
+    if [ "$probe_rc" -eq 0 ] \
+      && ! grep -Eiq 'unauthorized|^error' <<<"$probe" \
+      && awk -v id="$RUNPOD_POD_ID" '$1 == id { f = 1 } END { exit !f }' <<<"$probe"; then
+      ARM=1
+    else
+      first=$(grep -Ei -m1 'error|unauthorized' <<<"$probe" || true)
+      [ -n "$first" ] || first=$(sed -n 1p <<<"$probe")
+      [ -n "$first" ] || first="exit status $probe_rc, no output"
+      refuse "$first"
+    fi
   fi
 fi
 
@@ -72,7 +80,7 @@ if [ "$ARM" = 1 ]; then
       if [ "$i" -lt 5 ]; then sleep "$RETRY_S"; fi
     done
   ' > "$W/logs/backstop.log" 2>&1 < /dev/null &
-  echo "backstop armed: this pod deletes itself in $BACKSTOP_MINUTES min"
+  echo "backstop armed: this pod deletes itself in $BACKSTOP_MINUTES min (read access to pod $RUNPOD_POD_ID verified; delete access cannot be checked without deleting)"
 fi
 if [ "$BACKSTOP_ONLY" = 1 ]; then exit 0; fi
 
