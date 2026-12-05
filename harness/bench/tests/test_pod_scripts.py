@@ -1,0 +1,328 @@
+"""Dry-run and parser tests for the pod scripts in bench/pod/.
+
+Nothing here rents a pod or contacts RunPod. Every runpodctl call goes to a
+fake script placed first on PATH, and the tests assert which calls it saw.
+"""
+
+import importlib.util
+import os
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+BENCH = Path(__file__).resolve().parents[1]
+POD = BENCH / "pod"
+GPU_ORDER = [
+    "NVIDIA L40",
+    "NVIDIA RTX A6000",
+    "NVIDIA L40S",
+    "NVIDIA RTX 6000 Ada Generation",
+]
+
+FAKE_RUNPODCTL = r"""#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+gpu=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--gpu-id" ]; then gpu="$a"; fi
+  prev="$a"
+done
+case "${FAKE_MODE:-stock}" in
+  stock)
+    if [ "$gpu" = "NVIDIA L40" ]; then
+      echo '{"error": "no instances available"}'
+      echo "Usage: runpodctl pod create [flags]"
+      echo "  --gpu-id string   GPU type {name}"
+      exit 1
+    fi
+    ;;
+  none)
+    echo '{"error": "no instances available"}'
+    echo "Usage: runpodctl pod create [flags]"
+    exit 1
+    ;;
+  unparsed)
+    echo '{"id": "pod9", "costPerHr": 0.5'
+    exit 0
+    ;;
+esac
+cat <<'JSON'
+{
+  "id": "pod123xyz",
+  "costPerHr": 0.69,
+  "memoryInGb": 62
+}
+JSON
+"""
+
+
+@pytest.fixture
+def fake_runpodctl(tmp_path):
+    """Put a fake runpodctl first on PATH. Returns (env overrides, call log path)."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / "runpodctl"
+    exe.write_text(FAKE_RUNPODCTL)
+    exe.chmod(0o755)
+    log = tmp_path / "calls.log"
+    env = {"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}", "FAKE_LOG": str(log)}
+    return env, log
+
+
+def run(args, env=None, timeout=60):
+    merged = dict(os.environ)
+    merged.update(env or {})
+    return subprocess.run(
+        ["bash", *map(str, args)],
+        capture_output=True,
+        text=True,
+        env=merged,
+        timeout=timeout,
+    )
+
+
+def run_py(args, stdin=""):
+    return subprocess.run(
+        ["python3", *map(str, args)],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def load_parser():
+    spec = importlib.util.spec_from_file_location("parse_create", POD / "parse_create.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# --- bash -n on every script -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["create_pod.sh", "setup.sh", "serve.sh", "tunnel.sh", "hard_stop.sh"],
+)
+def test_script_passes_bash_syntax_check(script):
+    result = run(["-n", POD / script])
+    assert result.returncode == 0, result.stderr
+
+
+# --- parser -------------------------------------------------------------------
+
+PRETTY_SUCCESS = """{
+  "id": "pod123xyz",
+  "costPerHr": 0.69,
+  "machine": {
+    "gpuDisplayName": "NVIDIA L40"
+  }
+}
+"""
+
+ERROR_THEN_USAGE = """{"error": "no instances available"}
+Usage: runpodctl pod create [flags] {name}
+  --gpu-id string   GPU type
+"""
+
+
+def test_parser_reads_pretty_printed_success_reply():
+    parser = load_parser()
+    pod = parser.find_pod(PRETTY_SUCCESS)
+    assert pod["id"] == "pod123xyz"
+    assert pod["costPerHr"] == 0.69
+
+
+def test_parser_ignores_error_reply_followed_by_usage_text():
+    parser = load_parser()
+    assert parser.find_pod(ERROR_THEN_USAGE) is None
+
+
+def test_parser_finds_success_after_leading_noise():
+    parser = load_parser()
+    assert parser.find_pod("warning: slow {not json\n" + PRETTY_SUCCESS)["id"] == "pod123xyz"
+
+
+def test_parser_cli_prints_id_and_price_and_exits_nonzero_without_id():
+    ok = run_py([POD / "parse_create.py"], stdin=PRETTY_SUCCESS)
+    assert ok.returncode == 0
+    assert ok.stdout.strip() == "pod123xyz\t0.69"
+    bad = run_py([POD / "parse_create.py"], stdin=ERROR_THEN_USAGE)
+    assert bad.returncode == 1
+    assert bad.stdout == ""
+
+
+# --- serve.sh -----------------------------------------------------------------
+
+SERVER_FLAGS = [
+    ("--parallel", "2"),
+    ("--ctx-size", "131072"),
+    ("--cache-type-k", "q8_0"),
+    ("--cache-type-v", "q8_0"),
+    ("-fa", "on"),
+    ("--swa-full", None),
+    ("--jinja", None),
+    ("--api-key", "not-needed"),
+    ("-ngl", "999"),
+]
+
+
+def serve_print_cmd(*extra):
+    result = run([POD / "serve.sh", "--print-cmd", "x.gguf", *extra])
+    assert result.returncode == 0, result.stderr
+    return result.stdout.split()
+
+
+@pytest.mark.parametrize("flag,value", SERVER_FLAGS)
+def test_serve_print_cmd_has_each_global_flag_exactly_once(flag, value):
+    words = serve_print_cmd()
+    assert words.count(flag) == 1, words
+    if value is not None:
+        assert words[words.index(flag) + 1] == value
+
+
+def test_serve_print_cmd_uses_pinned_llama_build_and_gguf_path():
+    text = " ".join(serve_print_cmd())
+    assert "llama-b12942" in text
+    assert "/root/work/gguf/x.gguf" in text
+    assert "--host 127.0.0.1" in text and "--port 8000" in text
+
+
+def test_serve_print_cmd_passes_sampler_args_through():
+    words = serve_print_cmd("--temp", "1.0", "--top-p", "0.95")
+    assert words[words.index("--temp") + 1] == "1.0"
+    assert words[words.index("--top-p") + 1] == "0.95"
+
+
+# --- create_pod.sh -------------------------------------------------------------
+
+
+def test_create_dry_run_lists_four_gpus_in_order_and_calls_nothing(fake_runpodctl, tmp_path):
+    env, log = fake_runpodctl
+    env = dict(env, BENCH_POD_STATE=str(tmp_path / "state"))
+    result = run([POD / "create_pod.sh", "--dry-run", "2"], env=env)
+    assert result.returncode == 0, result.stderr
+    positions = [result.stdout.index(f'"{gpu}"') for gpu in GPU_ORDER]
+    assert positions == sorted(positions)
+    assert len(re.findall(r"runpodctl pod create", result.stdout)) == 4
+    assert "--container-disk-in-gb 120" in result.stdout
+    assert "runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404" in result.stdout
+    assert not log.exists()
+    assert not (tmp_path / "state" / "pod.id").exists()
+
+
+def test_create_rejects_missing_hours(fake_runpodctl):
+    env, log = fake_runpodctl
+    result = run([POD / "create_pod.sh"], env=env)
+    assert result.returncode != 0
+    assert not log.exists()
+
+
+def test_create_retries_next_gpu_after_error_reply_and_records_pod(fake_runpodctl, tmp_path):
+    env, log = fake_runpodctl
+    state = tmp_path / "state"
+    env = dict(env, BENCH_POD_STATE=str(state), FAKE_MODE="stock")
+    result = run([POD / "create_pod.sh", "2"], env=env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "POD pod123xyz PRICE 0.69 PROJECTED 1.38"
+    assert (state / "pod.id").read_text().strip() == "pod123xyz"
+    calls = log.read_text().splitlines()
+    assert len(calls) == 2
+    assert f"--gpu-id {GPU_ORDER[0]}" in calls[0]
+    assert f"--gpu-id {GPU_ORDER[1]}" in calls[1]
+
+
+def test_create_reports_no_gpu_after_trying_each_once(fake_runpodctl, tmp_path):
+    env, log = fake_runpodctl
+    state = tmp_path / "state"
+    env = dict(env, BENCH_POD_STATE=str(state), FAKE_MODE="none")
+    result = run([POD / "create_pod.sh", "2"], env=env)
+    assert result.returncode == 2
+    assert "no GPU available" in result.stderr
+    calls = log.read_text().splitlines()
+    assert len(calls) == 4
+    for gpu, call in zip(GPU_ORDER, calls, strict=True):
+        assert f"--gpu-id {gpu}" in call
+    assert not (state / "pod.id").exists()
+
+
+def test_create_stops_when_reply_has_an_id_but_does_not_parse(fake_runpodctl, tmp_path):
+    env, log = fake_runpodctl
+    env = dict(env, BENCH_POD_STATE=str(tmp_path / "state"), FAKE_MODE="unparsed")
+    result = run([POD / "create_pod.sh", "2"], env=env)
+    assert result.returncode == 3
+    assert len(log.read_text().splitlines()) == 1
+
+
+# --- hard_stop.sh and tunnel.sh -------------------------------------------------
+
+
+def test_hard_stop_dry_run_describes_actions_and_calls_nothing(fake_runpodctl, tmp_path):
+    env, log = fake_runpodctl
+    env = dict(env, BENCH_POD_STATE=str(tmp_path / "state"))
+    result = run([POD / "hard_stop.sh", "--dry-run", "pod123xyz", "1"], env=env)
+    assert result.returncode == 0, result.stderr
+    assert "remove pod pod123xyz" in result.stdout
+    assert "tunnel" in result.stdout
+    assert not log.exists()
+
+
+def test_hard_stop_rejects_non_numeric_minutes(fake_runpodctl):
+    env, log = fake_runpodctl
+    result = run([POD / "hard_stop.sh", "--dry-run", "pod123xyz", "soon"], env=env)
+    assert result.returncode != 0
+    assert not log.exists()
+
+
+def test_tunnel_print_cmd_forwards_both_ports():
+    result = run([POD / "tunnel.sh", "--print-cmd", "1.2.3.4", "2222"])
+    assert result.returncode == 0, result.stderr
+    assert "-L 18000:127.0.0.1:8000" in result.stdout
+    assert "-L 18080:127.0.0.1:8080" in result.stdout
+    assert "root@1.2.3.4" in result.stdout
+    assert "-p 2222" in result.stdout
+
+
+# --- pinned inputs -----------------------------------------------------------------
+
+
+def test_models_lock_pins_the_two_ggufs_to_full_revisions():
+    lines = [
+        line.split()
+        for line in (POD / "models.lock").read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    ]
+    assert lines == [
+        [
+            "unsloth/Qwen3.8-27B-GGUF@4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+            "Qwen3.8-27B-UD-Q4_K_M.gguf",
+        ],
+        [
+            "unsloth/gemma-4-26B-A4B-it-GGUF@c099eb48e663fd284577b04978a94ffccb261841",
+            "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+        ],
+    ]
+
+
+def test_setup_uses_pinned_llama_cpp_urls():
+    text = (POD / "setup.sh").read_text()
+    assert "github.com/ggml-org/llama.cpp/releases/download/b12942" in text
+    assert "llama-b12942-bin-ubuntu-cuda-12.8-x64.tar.gz" in text
+    assert "cudart-llama-b12942-bin-ubuntu-cuda-12.8-x64.tar.gz" in text
+
+
+def test_pod_state_dir_is_gitignored():
+    gitignore = (BENCH.parent / ".gitignore").read_text().splitlines()
+    assert "bench/.pod/" in gitignore
+
+
+def test_no_pkill_pattern_matches_its_own_command_line():
+    # A literal 'labmate' inside a pkill -f pattern would match the killer's own
+    # command line. The bracket form 'labmat[e]' does not match itself.
+    for script in POD.glob("*.sh"):
+        for line in script.read_text().splitlines():
+            if "pkill" in line and " -f " in line:
+                assert "labmat[e]" in line, line

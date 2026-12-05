@@ -1,0 +1,3 @@
+# Pinned GGUFs for the pod: <repo>@<revision> <file>. setup.sh downloads each line.
+unsloth/Qwen3.8-27B-GGUF@4af51b3542f775b0a8e4b310bfb3f17e01c306c9 Qwen3.8-27B-UD-Q4_K_M.gguf
+unsloth/gemma-4-26B-A4B-it-GGUF@c099eb48e663fd284577b04978a94ffccb261841 gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
