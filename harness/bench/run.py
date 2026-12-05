@@ -17,6 +17,12 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="run goals through a harness")
     run.add_argument("--harness", required=True, help="preset name or command prefix")
+    run.add_argument(
+        "--harness-config",
+        type=Path,
+        default=None,
+        help="config dir for --harness labmate (default: harness/config)",
+    )
     run.add_argument("--model", default="stub")
     run.add_argument("--goals", required=True, help="comma-separated goal ids, e.g. g1,g3")
     run.add_argument(
@@ -56,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
                 plumbing=args.plumbing,
                 server_info=server_info,
                 price_per_hour=args.price_per_hour,
+                harness_config=args.harness_config,
             )
             print(summary_text([args.out]), end="")
         elif args.cmd == "summarize":

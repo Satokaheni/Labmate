@@ -13,6 +13,7 @@ import time
 import tomllib
 from pathlib import Path
 
+from labbench import e1
 from labbench.checks import check
 from labbench.fixtures import reset
 
@@ -21,7 +22,20 @@ HARNESS_DIR = Path(__file__).resolve().parents[2]
 GOALS_PATH = Path(__file__).with_name("goals.toml")
 STUB_PATH = BENCH_DIR / "stub" / "stub_harness.py"
 GRACE_S = 5.0
+LABMATE_BIN = HARNESS_DIR / "target" / "release" / "labmate"
+DEFAULT_HARNESS_CONFIG = HARNESS_DIR / "config"
+E1_MISSING_MSG = "skipping e1: base copy not found at {path}; run bench/e1/make_e1.py build"
 PRESETS = {"stub": f"{shlex.quote(sys.executable)} {shlex.quote(str(STUB_PATH))} --mode good"}
+
+
+def resolve_harness(harness: str, harness_config: Path | None) -> tuple[str, list[str]]:
+    """Return (command prefix, extra args appended after `run`) for a preset name or command."""
+    if harness == "labmate":
+        if not LABMATE_BIN.is_file():
+            raise ValueError(f"{LABMATE_BIN} not found: run cargo build --release in harness/")
+        config = Path(harness_config) if harness_config else DEFAULT_HARNESS_CONFIG
+        return shlex.quote(str(LABMATE_BIN)), ["--config", str(config)]
+    return PRESETS.get(harness, harness), []
 
 
 def load_goals() -> dict[str, dict]:
@@ -110,6 +124,7 @@ def _harness_commit() -> str | None:
 
 def _run_trial(
     harness_cmd: str,
+    extra_args: list[str],
     goal: str,
     goal_cfg: dict,
     trial: int,
@@ -123,7 +138,10 @@ def _run_trial(
     tdir = trial_dir(out, goal, trial)
     ws = tdir / "ws"
     store = tdir / "events.db"
-    reset(ws)
+    if goal == "e1":
+        e1.prepare(ws)
+    else:
+        reset(ws)
     prompt = render_prompt(goal_cfg["prompt"], ws)
     argv = shlex.split(harness_cmd) + [
         "run",
@@ -135,6 +153,7 @@ def _run_trial(
         "--store",
         str(store),
         "--json",
+        *extra_args,
     ]
 
     t0 = time.monotonic()
@@ -187,6 +206,7 @@ def run_trials(
     server_info: dict | None = None,
     cap_s: float | None = None,
     price_per_hour: float | None = None,
+    harness_config: Path | None = None,
 ) -> None:
     """Run trials of each goal.
 
@@ -200,8 +220,8 @@ def run_trials(
             raise ValueError(f"unknown goal: {goal!r}")
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"refusing to reuse non-empty run directory: {out}")
+    harness_cmd, extra_args = resolve_harness(harness, harness_config)
     out.mkdir(parents=True, exist_ok=True)
-    harness_cmd = PRESETS.get(harness, harness)
     run_id = out.name
     meta = {
         "run_id": run_id,
@@ -220,11 +240,15 @@ def run_trials(
 
     for goal in goals:
         goal_cfg = cfg[goal]
+        if goal == "e1" and not e1.base_dir().is_dir():
+            print(E1_MISSING_MSG.format(path=e1.base_dir()), file=sys.stderr)
+            continue
         goal_cap = cap_s if cap_s is not None else goal_cfg["cap_s"]
         goal_trials = trials if trials is not None else goal_cfg["trials"]
         for trial in range(1, goal_trials + 1):
             row = _run_trial(
                 harness_cmd,
+                extra_args,
                 goal,
                 goal_cfg,
                 trial,
