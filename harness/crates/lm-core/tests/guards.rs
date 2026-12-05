@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use lm_core::guards::{answer_urls, file_mentions, is_research_goal};
+use lm_core::guards::{answer_urls, command_verifies, file_mentions, is_research_goal};
 use regex::Regex;
 
 use lm_core::config::GuardConfig;
@@ -120,7 +120,7 @@ fn refusal_message_and_block_at_max_refusals() {
     assert_eq!(guard, "verification");
     assert_eq!(
         message,
-        "Not finished: you edited a.py, src/b.rs, but no test run or run of the edited code has passed since the last edit. Run the tests (run_tests) or run the edited code, then finish. If it cannot be verified, finish again and say so; it will be refused 1 more time, then the run ends as blocked."
+        "Not finished: you edited a.py, src/b.rs, but no test run or run of the edited code has passed since the last edit. Run the tests (run_tests) or run the edited code, then finish. A command whose exit code a pipe, ';', '||' or '&' could hide does not count. If it cannot be verified, finish again and say so; it will be refused 1 more time, then the run ends as blocked."
     );
     let Verdict::Refuse { message, .. } = g.check_finish("x") else {
         panic!("expected refuse");
@@ -598,4 +598,92 @@ fn identical_repeated_writes_are_still_a_loop() {
         g.observe("write_file", &args, &out),
         Some(LoopSignal::Stop(_))
     ));
+}
+
+const VERIFYING: &[(&str, &str, &str)] = &[
+    (
+        "ab_buggy.py",
+        "cd /ws && python3 - <<'EOF'\nfrom ab_buggy import average\nprint(average([1,2,3]))\nEOF",
+        "heredoc body names the edited stem",
+    ),
+    ("a.py", "cd /ws && python -m pytest x.py", "pytest after cd"),
+    ("a.py", "python3 a.py", "plain interpreter run"),
+    ("a.py", "pytest -q && echo ok", "&& after the runner"),
+    ("a.py", "FOO=1 python3 a.py", "leading assignment"),
+    ("fix.sh", "bash fix.sh", "bash on a path"),
+    ("a.py", "python -m pytest t.py 2>&1", "redirection is fine"),
+    (
+        "a.py",
+        "python -m pytest t.py > out.txt 2>&1 && cat out.txt",
+        "redirects",
+    ),
+    ("a.py", "pytest -q &>/dev/null", "&> is a redirection"),
+];
+
+const NOT_VERIFYING: &[(&str, &str)] = &[
+    ("a.py", "python -m pytest t.py -v 2>&1 | tail -40"),
+    ("a.py", "pytest -q; echo done"),
+    ("a.py", "pytest || true"),
+    ("a.py", "pytest &"),
+    ("a.py", "pip install pytest"),
+    ("a.py", "python3 -c 'import pytest'"),
+    ("a.py", "grep -n unittest t.py"),
+    ("fix.sh", "grep -n sh fix.sh"),
+    ("a.py", "cat a.py"),
+    ("a.py", "echo pytest"),
+    ("a.py", "echo 'x && pytest'"),
+    ("a.py", "python3 a.py | tee log"),
+    ("a.py", "python3 a.py\necho done"),
+    ("a.py", "pytest -q & wait"),
+    ("a.py", "pytest && echo a | cat"),
+    ("a.py", "python3 - <<'EOF'\nimport a\nEOF\necho done"),
+    ("a.py", "cat <<'EOF'\npytest a.py\nEOF"),
+];
+
+#[test]
+fn verification_rule_through_the_guards() {
+    for (file, cmd, why) in VERIFYING {
+        let mut g = guards(GuardConfig::default());
+        write(&mut g, file);
+        shell(&mut g, cmd, json!(0));
+        assert_eq!(g.check_finish("x"), Verdict::Allow, "{why}: {cmd}");
+    }
+    for (file, cmd) in NOT_VERIFYING {
+        let mut g = guards(GuardConfig::default());
+        write(&mut g, file);
+        shell(&mut g, cmd, json!(0));
+        assert!(refused(&g.check_finish("x")), "{cmd}");
+    }
+}
+
+#[test]
+fn passing_run_tests_still_verifies() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "a.py");
+    tests_run(&mut g, true);
+    assert_eq!(g.check_finish("x"), Verdict::Allow);
+}
+
+#[test]
+fn command_verifies_rule_directly() {
+    for (file, cmd, why) in VERIFYING {
+        assert!(command_verifies(cmd, &[file.to_string()]), "{why}: {cmd}");
+    }
+    for (file, cmd) in NOT_VERIFYING {
+        assert!(!command_verifies(cmd, &[file.to_string()]), "{cmd}");
+    }
+    // The stem appears only inside the heredoc body, yet the name match sees it.
+    let edited = ["ab_buggy.py".to_string()];
+    assert!(command_verifies(
+        "cd /ws && python3 - <<'EOF'\nfrom ab_buggy import average\nEOF",
+        &edited
+    ));
+    // A pipe inside a heredoc body is not command structure.
+    assert!(command_verifies(
+        "python3 - <<EOF\nfrom ab_buggy import x | y; z &\nEOF",
+        &edited
+    ));
+    // No edited file named: an interpreter run proves nothing, a test runner still does.
+    assert!(!command_verifies("python3 other.py", &edited));
+    assert!(command_verifies("cargo test", &edited));
 }

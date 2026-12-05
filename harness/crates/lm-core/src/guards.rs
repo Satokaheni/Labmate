@@ -174,8 +174,6 @@ pub struct Guards {
     /// the same failing `run_tests` after a new edit is progress, not a loop.
     epoch: u64,
     signatures: HashMap<(String, String, u64, u64), u32>,
-    test_runner: Regex,
-    interpreter: Regex,
 }
 
 impl Guards {
@@ -206,14 +204,6 @@ impl Guards {
             seen_urls: HashSet::new(),
             epoch: 0,
             signatures: HashMap::new(),
-            test_runner: Regex::new(
-                r"(?i)\b(pytest|unittest|cargo\s+test|go\s+test|npm\s+test|dotnet\s+test)\b",
-            )
-            .expect("static regex"),
-            interpreter: Regex::new(
-                r"(?i)\b(python3?|node|ruby|cargo\s+run|go\s+run)\b|(^|[\s;&|(])(bash|sh)\s",
-            )
-            .expect("static regex"),
         }
     }
 
@@ -319,33 +309,12 @@ impl Guards {
                 let Some(cmd) = args.get("command").and_then(Value::as_str) else {
                     return;
                 };
-                if self.test_runner.is_match(cmd)
-                    || (self.interpreter.is_match(cmd) && self.names_edited_file(cmd))
-                {
+                if command_verifies(cmd, &self.edited) {
                     self.verified = true;
                 }
             }
             _ => {}
         }
-    }
-
-    /// True when `cmd` mentions an edited file's name or its stem as a whole word.
-    fn names_edited_file(&self, cmd: &str) -> bool {
-        self.edited.iter().any(|p| {
-            let path = Path::new(p);
-            let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
-                return false;
-            };
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(file);
-            [file, stem].iter().any(|w| {
-                Regex::new(&format!(
-                    r"(?i)(^|[^A-Za-z0-9_]){}($|[^A-Za-z0-9_])",
-                    regex::escape(w)
-                ))
-                .map(|re| re.is_match(cmd))
-                .unwrap_or(false)
-            })
-        })
     }
 
     /// Checks a final answer (from `finish` or a text-only reply). Counts a refusal when it refuses.
@@ -374,7 +343,8 @@ impl Guards {
                 message: format!(
                     "Not finished: you edited {files}, but no test run or run of the edited code \
                      has passed since the last edit. Run the tests (run_tests) or run the edited \
-                     code, then finish. If it cannot be verified, finish again and say so; {then}."
+                     code, then finish. A command whose exit code a pipe, ';', '||' or '&' \
+                     could hide does not count. If it cannot be verified, finish again and say so; {then}."
                 ),
             };
         }
@@ -419,6 +389,185 @@ impl Guards {
         }
         Verdict::Allow
     }
+}
+
+/// Whether a successful (exit 0) shell command counts as verifying the edited files.
+///
+/// The rule:
+/// 1. Structure is judged on the command lines only; heredoc bodies are dropped.
+/// 2. The command lines are split into segments on `&&`. A segment starts a test runner or an
+///    interpreter when its first word, after leading `VAR=value` assignments, is one of:
+///    - test runner (verifies by itself): `pytest`, `py.test`, `python[3] -m pytest|unittest`,
+///      `cargo test`, `go test`, `npm test`, `dotnet test`;
+///    - interpreter (verifies only if the whole command text, heredoc bodies included, names an
+///      edited file by whole-word file name or stem): any other `python[3]`, `node`, `ruby`,
+///      `cargo run`, `go run`, `bash`/`sh` followed by a path.
+/// 3. That segment and every segment after it must hide nothing: no `|` (or `||`), no `;` or
+///    newline, no background `&`. `&&` and redirections (`2>&1`, `>&2`, `&>`) are fine.
+///
+/// The exit code of a masked command belongs to something else, so it proves nothing.
+pub fn command_verifies(cmd: &str, edited: &[String]) -> bool {
+    let lines = strip_heredoc_bodies(cmd);
+    let segments = split_segments(&lines);
+    for (i, seg) in segments.iter().enumerate() {
+        let words: Vec<&str> = seg
+            .text
+            .split_whitespace()
+            .skip_while(|w| is_assignment(w))
+            .collect();
+        let kind = classify_segment(&words);
+        let verifies = match kind {
+            Some(SegmentKind::TestRunner) => true,
+            Some(SegmentKind::Interpreter) => names_edited_file(cmd, edited),
+            None => false,
+        };
+        if verifies && segments[i..].iter().all(|s| !s.masks) {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
+enum SegmentKind {
+    TestRunner,
+    Interpreter,
+}
+
+struct Segment {
+    text: String,
+    /// Holds a pipe, `;`, newline or background `&` outside quotes.
+    masks: bool,
+}
+
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn is_python(word: &str) -> bool {
+    let Some(rest) = word.strip_prefix("python") else {
+        return false;
+    };
+    rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn classify_segment(words: &[&str]) -> Option<SegmentKind> {
+    let first = *words.first()?;
+    let second = words.get(1).copied();
+    match first {
+        "pytest" | "py.test" => Some(SegmentKind::TestRunner),
+        "cargo" | "go" | "npm" | "dotnet" if second == Some("test") => {
+            Some(SegmentKind::TestRunner)
+        }
+        "cargo" | "go" if second == Some("run") => Some(SegmentKind::Interpreter),
+        "node" | "ruby" => Some(SegmentKind::Interpreter),
+        "bash" | "sh" if second.is_some_and(|w| !w.starts_with('-')) => {
+            Some(SegmentKind::Interpreter)
+        }
+        w if is_python(w) => {
+            if second == Some("-m") && matches!(words.get(2), Some(&"pytest" | &"unittest")) {
+                Some(SegmentKind::TestRunner)
+            } else {
+                Some(SegmentKind::Interpreter)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The command lines of `cmd`: heredoc bodies and their terminator lines removed.
+fn strip_heredoc_bodies(cmd: &str) -> String {
+    let re = Regex::new(r#"<<-?\s*(?:'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)"|([A-Za-z0-9_]+))"#)
+        .expect("static regex");
+    let mut out: Vec<&str> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    for line in cmd.lines() {
+        if !pending.is_empty() {
+            if line.trim() == pending[0] {
+                pending.remove(0);
+            }
+            continue;
+        }
+        pending.extend(re.captures_iter(line).filter_map(|c| {
+            (1..=3)
+                .find_map(|i| c.get(i))
+                .map(|m| m.as_str().to_string())
+        }));
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+/// Splits command text on `&&` outside quotes, noting which segments contain masking operators.
+fn split_segments(text: &str) -> Vec<Segment> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut segs = vec![Segment {
+        text: String::new(),
+        masks: false,
+    }];
+    let mut quote: Option<char> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let seg = segs.last_mut().expect("one segment");
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' && i + 1 < chars.len() {
+                i += 1;
+            }
+            seg.text.push(c);
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+            seg.text.push(c);
+        } else if c == '\\' && i + 1 < chars.len() {
+            seg.text.push(c);
+            seg.text.push(chars[i + 1]);
+            i += 1;
+        } else if c == '&' && chars.get(i + 1) == Some(&'&') {
+            segs.push(Segment {
+                text: String::new(),
+                masks: false,
+            });
+            i += 1;
+        } else if c == '&' {
+            let redirect = chars.get(i + 1) == Some(&'>')
+                || i.checked_sub(1)
+                    .is_some_and(|p| matches!(chars[p], '>' | '<'));
+            seg.masks |= !redirect;
+            seg.text.push(c);
+        } else {
+            if matches!(c, '|' | ';' | '\n') {
+                seg.masks |= c != '\n' || !seg.text.trim().is_empty();
+            }
+            seg.text.push(c);
+        }
+        i += 1;
+    }
+    segs
+}
+
+/// True when `cmd` mentions an edited file's name or its stem as a whole word.
+fn names_edited_file(cmd: &str, edited: &[String]) -> bool {
+    edited.iter().any(|p| {
+        let path = Path::new(p);
+        let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
+            return false;
+        };
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(file);
+        [file, stem].iter().any(|w| {
+            Regex::new(&format!(
+                r"(?i)(^|[^A-Za-z0-9_]){}($|[^A-Za-z0-9_])",
+                regex::escape(w)
+            ))
+            .map(|re| re.is_match(cmd))
+            .unwrap_or(false)
+        })
+    })
 }
 
 fn is_code(path: &str) -> bool {
