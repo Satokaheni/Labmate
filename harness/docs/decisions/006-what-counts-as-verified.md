@@ -13,6 +13,8 @@ After a code edit, what counts as verified before `finish` is allowed?
 
 S1 evidence: in all 15 Qwen code trials (g1, g4, g5) the model ran a `shell` command after its last edit that named the edited file and exited 0. g1 and g5 used ad-hoc `python3` snippets. g4 ran pytest or unittest through `shell`. No trial claimed a check it had not run.
 
+Under the rule as built, 13 of the 15 S1 code trials qualify. g4-t2 and g4-t3 piped pytest into `tail`, so the exit code they saw was `tail`'s.
+
 ## Pick
 
 "Test tool or real run (Recommended)", by Zach, 2026-12-05.
@@ -23,6 +25,7 @@ Its counter-argument: exit 0 on an ad-hoc snippet proves the code ran, not that 
 
 Built (tasks 2 and 4, plus controller rulings):
 - the file name or stem must match as a whole word, not a substring;
+- only the last statement of the command is judged (the exit code of a `;` or newline list is its last statement's), and a pipe, `||` or background `&` after the runner means its exit code proves nothing;
 - `bash` and `sh` count only as a command word;
 - a workspace epoch is used by the loop guard;
 - `max_refusals` is 2, then an honest `blocked` ending.
