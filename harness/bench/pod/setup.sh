@@ -82,7 +82,10 @@ echo "LLAMA_DONE" >> "$W/logs/setup.log"
 ) > "$W/logs/searxng-setup.log" 2>&1 &
 
 # Pinned GGUFs from models.lock
-pip install -q "huggingface-hub==1.16.1" hf_transfer
+# The pod image's system Python is PEP 668 externally managed; the variable (not the flag, which
+# an older pip rejects) lets this one install through. No venv: python3-venv arrives via the
+# SearXNG subshell's background apt-get.
+PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q "huggingface-hub==1.16.1" hf_transfer
 export HF_HUB_ENABLE_HF_TRANSFER=1
 python3 - "$LOCK" "$W/gguf" <<'PY'
 import pathlib

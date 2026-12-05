@@ -983,3 +983,79 @@ def test_missing_n_ctx_slot_is_an_error_not_zero(serve_env):
     assert result.returncode != 0
     assert "n_ctx_slot" in result.stderr
     assert not (w / "server-info.json").exists()
+
+
+# --- r37: pip refuses on a PEP 668 image ------------------------------------------
+
+SETUP_FAKES = {
+    "curl": r"""#!/usr/bin/env bash
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then : > "$2"; fi
+  shift
+done
+""",
+    "tar": r"""#!/usr/bin/env bash
+mkdir -p llama-b12942 cudart-llama-b12942-bin-ubuntu-cuda-12.8-x64
+""",
+    "apt-get": "#!/usr/bin/env bash\nexit 0\n",
+    "openssl": "#!/usr/bin/env bash\necho deadbeef\n",
+    "git": r"""#!/usr/bin/env bash
+for a in "$@"; do last=$a; done
+mkdir -p "$last"
+""",
+    "pip": r"""#!/usr/bin/env bash
+echo "pip $* PIP_BREAK_SYSTEM_PACKAGES=${PIP_BREAK_SYSTEM_PACKAGES-unset}" >> "$FAKE_PIP_LOG"
+if [ "${PIP_BREAK_SYSTEM_PACKAGES:-}" != 1 ]; then
+  case " $* " in
+    *" --break-system-packages "*) exit 0 ;;
+  esac
+  echo "error: externally-managed-environment" >&2
+  exit 1
+fi
+""",
+    "python3": r"""#!/usr/bin/env bash
+echo "python3 $*" >> "$FAKE_PY_LOG"
+if [ "$1" = "-" ]; then cat > /dev/null; fi
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  mkdir -p "$3/bin"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$3/bin/pip"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$3/bin/python"
+  chmod +x "$3/bin/pip" "$3/bin/python"
+fi
+exit 0
+""",
+}
+
+
+def test_setup_pip_install_survives_an_externally_managed_python(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, body in SETUP_FAKES.items():
+        exe = bindir / name
+        exe.write_text(body)
+        exe.chmod(0o755)
+    w = tmp_path / "w"
+    lock = tmp_path / "models.lock"
+    lock.write_text("org/repo@" + "a" * 40 + " m.gguf\n")
+    env = {
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        "W": str(w),
+        "BACKSTOP_MINUTES": None,
+        "FAKE_PIP_LOG": str(tmp_path / "pip.log"),
+        "FAKE_PY_LOG": str(tmp_path / "py.log"),
+    }
+    try:
+        result = run([POD / "setup.sh", lock], env=env, timeout=60)
+    finally:
+        # The SearXNG subshell is a background job: let it finish before tmp_path goes away.
+        sx_log = w / "logs" / "searxng-setup.log"
+        end = time.time() + 15
+        while time.time() < end and not (
+            sx_log.exists() and "SEARXNG_STARTED" in sx_log.read_text()
+        ):
+            time.sleep(0.05)
+    assert result.returncode == 0, result.stderr
+    assert "GGUF_DONE" in (w / "logs" / "setup.log").read_text()
+    pip_lines = (tmp_path / "pip.log").read_text().splitlines()
+    hf = [line for line in pip_lines if "huggingface-hub==1.16.1" in line]
+    assert hf and all(line.endswith("PIP_BREAK_SYSTEM_PACKAGES=1") for line in hf), pip_lines
