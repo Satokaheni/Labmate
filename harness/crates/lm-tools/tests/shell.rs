@@ -124,3 +124,52 @@ async fn output_past_capture_limit_keeps_real_tail_and_marker() {
     assert!(r.content.contains("bytes omitted"), "no omitted marker");
     assert!(r.content.len() < 5_000);
 }
+
+#[cfg(unix)]
+async fn wait_dead(pid: &str) -> bool {
+    let t0 = Instant::now();
+    while alive(pid) && t0.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    !alive(pid)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn normal_exit_kills_background_children() {
+    let ws = tempfile::tempdir().unwrap();
+    let c = ctx(ws.path());
+    let r = run(
+        json!({"command": "sleep 300 > /dev/null 2>&1 & echo $! > bg.pid; echo done"}),
+        &c,
+    )
+    .await;
+    assert!(!r.is_error, "{}", r.content);
+    assert!(r.content.starts_with("exit_code: 0"), "{}", r.content);
+    let pid = std::fs::read_to_string(ws.path().join("bg.pid")).unwrap();
+    assert!(
+        wait_dead(pid.trim()).await,
+        "background child {} survived the command",
+        pid.trim()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_the_tool_future_kills_the_tree() {
+    let ws = tempfile::tempdir().unwrap();
+    let c = ctx(ws.path());
+    let fut = run(
+        json!({"command": "sleep 300 & echo $! > child.pid; sleep 300"}),
+        &c,
+    );
+    // The timeout drops the future mid-run, as the agent's tool grace does.
+    let r = tokio::time::timeout(Duration::from_millis(700), fut).await;
+    assert!(r.is_err(), "the command should still be running");
+    let pid = std::fs::read_to_string(ws.path().join("child.pid")).unwrap();
+    assert!(
+        wait_dead(pid.trim()).await,
+        "child {} survived a dropped future",
+        pid.trim()
+    );
+}

@@ -100,6 +100,37 @@ fn render(head: &str, out: &Buf, err: &Buf, ctx: &ToolCtx) -> String {
     )
 }
 
+/// Kills the whole process group of the shell if the tool future is dropped before it finishes
+/// (a tool grace that expires, a second Ctrl-C). Disarmed once the call has cleaned up itself.
+#[cfg(unix)]
+struct GroupGuard(Option<i32>);
+
+#[cfg(unix)]
+impl GroupGuard {
+    fn new(pid: Option<u32>) -> Self {
+        GroupGuard(pid.map(|p| p as i32))
+    }
+
+    /// SIGKILL the group now. A missing group (ESRCH) is fine: everything already exited.
+    fn kill_now(&self) {
+        if let Some(pgid) = self.0 {
+            // SAFETY: killpg takes plain integers and has no memory effects.
+            unsafe { libc::killpg(pgid, libc::SIGKILL) };
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        self.kill_now();
+    }
+}
+
 enum End {
     Exited(std::io::Result<std::process::ExitStatus>),
     TimedOut,
@@ -156,10 +187,13 @@ impl Tool for Shell {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = match cmd.group_spawn() {
+        // `kill_on_drop` closes the job object on Windows; on unix `GroupGuard` does the same.
+        let mut child = match cmd.group().kill_on_drop(true).spawn() {
             Ok(c) => c,
             Err(e) => return ToolOutput::err(format!("failed to start command: {e}")),
         };
+        #[cfg(unix)]
+        let mut guard = GroupGuard::new(child.id());
         let out = Buf::default();
         let err = Buf::default();
         let mut readers = Vec::new();
@@ -180,6 +214,13 @@ impl Tool for Shell {
             // Kill the whole group, then reap so no zombie is left behind.
             let _ = child.kill().await;
             let _ = child.wait().await;
+        }
+        // A normal exit can leave `cmd &` children behind; they must not outlive the call.
+        // The leader is reaped, so a missing group (ESRCH) just means nothing was left.
+        #[cfg(unix)]
+        {
+            guard.kill_now();
+            guard.disarm();
         }
         // The pipes close once the group is gone. A process that escaped the group could keep
         // them open, so bound the wait and keep whatever was captured.
