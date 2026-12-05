@@ -26,6 +26,9 @@ const PROTOCOL_RULE: &str = "You are the model inside another program's agent lo
 
 const STDERR_TAIL: usize = 500;
 
+/// Largest `--system-prompt` argument we allow (Windows caps the whole command line near 32 KiB).
+const MAX_SYSTEM_PROMPT_BYTES: usize = 32 * 1024;
+
 pub struct ClaudeCliClient {
     command: String,
     model: Option<String>,
@@ -175,7 +178,13 @@ impl ClaudeCliClient {
             None => v["result"]
                 .as_str()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .ok_or("reply has no structured_output")?,
+                .ok_or_else(|| {
+                    let keys: Vec<&str> = v
+                        .as_object()
+                        .map(|o| o.keys().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    format!("no structured_output; keys: [{}]", keys.join(", "))
+                })?,
         };
         let text = reply["text"].as_str().ok_or("reply.text is not a string")?;
         let calls = reply["tool_calls"]
@@ -217,8 +226,16 @@ impl ModelClient for ClaudeCliClient {
         cancel: &CancellationToken,
         on_delta: &mut (dyn FnMut(Delta) + Send),
     ) -> Result<ChatResponse, ModelError> {
-        let args = self.args(&system_prompt(req));
-        let transcript = transcript(&req.messages);
+        let prompt = system_prompt(req);
+        if prompt.len() > MAX_SYSTEM_PROMPT_BYTES {
+            return Err(ModelError::Config(format!(
+                "claude_cli system prompt is {} bytes, over the {} byte argv limit",
+                prompt.len(),
+                MAX_SYSTEM_PROMPT_BYTES
+            )));
+        }
+        let args = self.args(&prompt);
+        let transcript = transcript(req);
         let start = Instant::now();
         let mut last = String::new();
         for attempt in 1..=self.max_attempts {
@@ -278,14 +295,10 @@ fn system_prompt(req: &ChatRequest) -> String {
         s.push_str(text);
         s.push_str("\n\n");
     }
-    if !req.tools.is_empty() {
-        s.push_str("Tools:\n");
-        for t in &req.tools {
-            s.push_str(&tool_block(t));
-        }
-        s.push('\n');
-    }
     s.push_str(PROTOCOL_RULE);
+    if !req.tools.is_empty() {
+        s.push_str(" The available tools are listed in the `### tools` section at the top of the transcript.");
+    }
     s
 }
 
@@ -298,9 +311,16 @@ fn tool_block(t: &ToolSpec) -> String {
     )
 }
 
-fn transcript(messages: &[Message]) -> String {
+fn transcript(req: &ChatRequest) -> String {
     let mut parts = Vec::new();
-    for m in messages {
+    if !req.tools.is_empty() {
+        let mut t = String::from("### tools\n");
+        for tool in &req.tools {
+            t.push_str(&tool_block(tool));
+        }
+        parts.push(t.trim_end().to_string());
+    }
+    for m in &req.messages {
         match m {
             Message::System { .. } => {}
             Message::User { text } => parts.push(format!("### user\n{text}")),

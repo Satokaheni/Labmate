@@ -44,7 +44,15 @@ async fn argv_has_every_isolation_flag() {
     // The protocol prompt holds the system text, the tool, and the rule. Argv is
     // line-split, so look at the whole file.
     let raw = f.read("argv");
-    assert!(raw.contains("SYS PROMPT") && raw.contains("write_file"));
+    assert!(raw.contains("SYS PROMPT"));
+    assert!(
+        !raw.contains("write_file"),
+        "tool specs must not ride in argv"
+    );
+    let stdin = f.read("stdin");
+    let tools_at = stdin.find("### tools").expect("tools section in stdin");
+    assert!(stdin.contains("write_file") && stdin.contains("Write a file"));
+    assert!(tools_at < stdin.find("### user").unwrap());
     assert!(raw.contains("To answer, call `finish`."));
 }
 
@@ -186,6 +194,57 @@ async fn is_error_with_success_subtype_is_a_failed_attempt() {
     match e {
         ModelError::Exhausted { last, .. } => {
             assert!(last.contains("OAuth session expired"), "{last}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn oversized_system_prompt_fails_fast_without_spawning() {
+    let f = Fake::new("ok", Some(&fixture()));
+    let c = client_for(&cfg(&f.cmd)).unwrap();
+    let e = c
+        .chat(
+            &req(vec![
+                Message::System {
+                    text: "x".repeat(40 * 1024),
+                },
+                Message::User { text: "go".into() },
+            ]),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap_err();
+    match e {
+        ModelError::Config(m) => assert!(m.contains("bytes"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(f.read("count").lines().count(), 0);
+}
+
+#[tokio::test]
+async fn reply_without_structured_output_lists_top_level_keys() {
+    let reply = r#"{"type":"result","subtype":"success","is_error":false,"result":"plain words","usage":{}}"#;
+    let f = Fake::new("ok", Some(reply));
+    let mut c = cfg(&f.cmd);
+    c.max_attempts = 1;
+    let e = client_for(&c)
+        .unwrap()
+        .chat(
+            &req(vec![Message::User { text: "go".into() }]),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap_err();
+    match e {
+        ModelError::Exhausted { last, .. } => {
+            assert!(last.contains("no structured_output; keys: ["), "{last}");
+            assert!(
+                last.contains("is_error") && last.contains("result"),
+                "{last}"
+            );
         }
         other => panic!("{other:?}"),
     }
