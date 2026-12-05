@@ -50,10 +50,11 @@ An e1 trial is skipped (no result row) when `$LABMATE_BENCH_DIR/e1-base` hasn't 
 
 ## Results
 
-The first run is pending. No numbers yet.
+Each cell is passes out of 5 with the Wilson 95% interval. Run output (answers, traces, judge notes) stays local in `bench/runs/`, which is gitignored.
 
 | Stage | Model | g1 | g2 | g3 | g4 | g5 | e1 | notes |
 |---|---|---|---|---|---|---|---|---|
+| S1 | Qwen3.8-27B UD-Q4_K_M | 5/5 [0.57, 1.00] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s1-qwen-2026-12-05` at c58c845: llama.cpp b12942, 65,536-token slot, RTX A6000, 19 min. 0 of 168 tool calls failed. g2: every answer leaves some claims uncited (rubric item 2); no source was fabricated. |
 
 A difference is claimed only where the intervals separate.
 
