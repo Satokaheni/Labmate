@@ -1,5 +1,8 @@
 use std::path::Path;
 
+use lm_core::guards::{answer_urls, file_mentions, is_research_goal};
+use regex::Regex;
+
 use lm_core::config::GuardConfig;
 use lm_core::guards::{Guards, Verdict};
 use lm_tools::ToolOutput;
@@ -150,4 +153,267 @@ fn stem_must_be_a_whole_word() {
     write(&mut g, "ab.py");
     shell(&mut g, "python3 -c 'import cab'", json!(0));
     assert!(refused(&g.check_finish("x")));
+}
+
+fn goal(name: &str, ws: &Path) -> String {
+    let toml: toml::Value = toml::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bench/labbench/goals.toml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    toml["goals"][name]["prompt"]
+        .as_str()
+        .unwrap()
+        .replace("{ws}", &ws.display().to_string())
+}
+
+fn patterns() -> Vec<Regex> {
+    GuardConfig::default()
+        .research_patterns
+        .iter()
+        .map(|p| Regex::new(p).unwrap())
+        .collect()
+}
+
+fn search(g: &mut Guards, content: &str) {
+    g.observe(
+        "web_search",
+        &json!({"query": "q"}),
+        &ToolOutput::ok(content),
+    );
+}
+
+fn fetch(g: &mut Guards, url: &str) {
+    g.observe("web_fetch", &json!({"url": url}), &ToolOutput::ok("page"));
+}
+
+#[test]
+fn research_guards_ignore_g3_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let g3 = goal("g3", dir.path());
+    assert!(!is_research_goal(&g3, &patterns()));
+    let m = file_mentions(&g3);
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(m[0].ends_with("skeleton.tex"), "{m:?}");
+}
+
+#[test]
+fn g2_prompt_is_research() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(is_research_goal(&goal("g2", dir.path()), &patterns()));
+}
+
+#[test]
+fn code_goal_is_not_research() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!is_research_goal(&goal("g1", dir.path()), &patterns()));
+}
+
+#[test]
+fn missing_deliverable_is_refused_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = Guards::new(&GuardConfig::default(), &goal("g3", dir.path()), dir.path());
+    let Verdict::Refuse { guard, message } = g.check_finish("done") else {
+        panic!("expected refuse");
+    };
+    assert_eq!(guard, "deliverable");
+    assert!(message.starts_with("Not finished: the goal asks for "));
+    assert!(message.contains("skeleton.tex, which does not exist yet (or is empty). Write it, or explain in your answer why not, then finish."));
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn written_deliverable_allows_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = Guards::new(&GuardConfig::default(), &goal("g3", dir.path()), dir.path());
+    std::fs::write(dir.path().join("skeleton.tex"), "\\documentclass{article}").unwrap();
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn empty_deliverable_is_refused_and_existing_one_is_not_expected() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("old.md"), "x").unwrap();
+    let mut g = Guards::new(
+        &GuardConfig::default(),
+        "update old.md and new.md",
+        dir.path(),
+    );
+    std::fs::write(dir.path().join("new.md"), "").unwrap();
+    assert!(refused(&g.check_finish("x")));
+    let mut g = Guards::new(&GuardConfig::default(), "update old.md", dir.path());
+    std::fs::remove_file(dir.path().join("old.md")).unwrap();
+    assert_eq!(g.check_finish("x"), Verdict::Allow);
+}
+
+#[test]
+fn research_without_fetch_is_refused_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = Guards::new(&GuardConfig::default(), &goal("g2", dir.path()), dir.path());
+    let Verdict::Refuse { guard, message } = g.check_finish("answer") else {
+        panic!("expected refuse");
+    };
+    assert_eq!(guard, "research");
+    assert_eq!(
+        message,
+        "Not finished: this is a research question, but no source was fetched. Search for and read sources before answering, or say in your answer why none are needed."
+    );
+    // Citations still refuse (independently), once.
+    let Verdict::Refuse { guard, .. } = g.check_finish("answer") else {
+        panic!("expected citations refuse");
+    };
+    assert_eq!(guard, "citations");
+    assert_eq!(g.check_finish("answer"), Verdict::Allow);
+}
+
+#[test]
+fn empty_search_does_not_count_as_a_source() {
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    search(&mut g, "no results");
+    let Verdict::Refuse { guard, .. } = g.check_finish("a") else {
+        panic!("expected refuse");
+    };
+    assert_eq!(guard, "research");
+}
+
+#[test]
+fn citations_count_only_seen_urls() {
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    search(
+        &mut g,
+        "1. Paper — https://arxiv.org/abs/2306.05685\n   snippet",
+    );
+    fetch(&mut g, "https://www.nature.com/articles/s42256-025-01169-6");
+    assert_eq!(
+        g.check_finish("See arxiv.org/abs/2306.05685 and nature.com/articles/s42256-025-01169-6/"),
+        Verdict::Allow
+    );
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    fetch(&mut g, "https://arxiv.org/abs/2306.05685");
+    fetch(&mut g, "https://www.nature.com/articles/s42256-025-01169-6");
+    let Verdict::Refuse { guard, message } =
+        g.check_finish("See https://arxiv.org/abs/2306.05685 and https://example.com/made-up")
+    else {
+        panic!("expected refuse");
+    };
+    assert_eq!(guard, "citations");
+    assert!(message.contains("cites 1 of"), "{message}");
+    assert!(message.starts_with("Not finished: cite your sources."));
+}
+
+#[test]
+fn failed_fetch_is_not_a_seen_url() {
+    let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
+    fetch(&mut g, "https://a.org/one");
+    g.observe(
+        "web_fetch",
+        &json!({"url": "https://b.org/two"}),
+        &ToolOutput::err("HTTP 404"),
+    );
+    assert!(refused(
+        &g.check_finish("https://a.org/one https://b.org/two")
+    ));
+}
+
+#[test]
+fn citations_apply_when_a_non_research_run_used_the_web() {
+    let mut g = Guards::new(&GuardConfig::default(), "tidy up", Path::new("/tmp/ws"));
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+    fetch(&mut g, "https://a.org/one");
+    assert!(refused(&g.check_finish("done")));
+}
+
+#[test]
+fn switches_turn_each_guard_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = GuardConfig {
+        deliverable: false,
+        research: false,
+        citations: false,
+        ..GuardConfig::default()
+    };
+    let mut g = Guards::new(&cfg, "what is X? write out.md", dir.path());
+    assert_eq!(g.check_finish("x"), Verdict::Allow);
+}
+
+#[test]
+fn answer_urls_rules() {
+    assert_eq!(
+        answer_urls("see arxiv.org/abs/2306.05685, and https://x.org/a."),
+        vec!["arxiv.org/abs/2306.05685", "x.org/a"]
+    );
+    assert!(answer_urls("arXiv:2406.12624 and ab_buggy.py and user@host.com/x").is_empty());
+    assert_eq!(
+        answer_urls("HTTPS://WWW.Example.COM/Path/)"),
+        vec!["example.com/Path"]
+    );
+}
+
+#[test]
+fn each_guard_refuses_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = Guards::new(
+        &GuardConfig::default(),
+        "fix a.py and write notes.md",
+        dir.path(),
+    );
+    write(&mut g, "a.py");
+    // Verification refuses up to max_refusals (2) times, ahead of the deliverable.
+    for _ in 0..2 {
+        let Verdict::Refuse { guard, .. } = g.check_finish("x") else {
+            panic!("expected refuse");
+        };
+        assert_eq!(guard, "verification");
+    }
+    tests_run(&mut g, true);
+    let Verdict::Refuse { guard, .. } = g.check_finish("x") else {
+        panic!("expected refuse");
+    };
+    assert_eq!(guard, "deliverable");
+    assert_eq!(g.check_finish("x"), Verdict::Allow);
+}
+
+#[test]
+fn verification_block_still_comes_after_other_refusals_are_spent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = Guards::new(
+        &GuardConfig::default(),
+        "fix a.py and write notes.md",
+        dir.path(),
+    );
+    write(&mut g, "a.py");
+    assert!(refused(&g.check_finish("x")));
+    assert!(refused(&g.check_finish("x")));
+    assert!(matches!(g.check_finish("x"), Verdict::Block { .. }));
+}
+
+#[test]
+fn bare_substring_does_not_verify() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "a.py");
+    shell(&mut g, "python3 data.py", json!(0));
+    assert!(refused(&g.check_finish("x")));
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "ab.py");
+    shell(&mut g, "python3 cab.py", json!(0));
+    assert!(refused(&g.check_finish("x")));
+    for cmd in ["python3 a.py", "python3 ./a.py"] {
+        let mut g = guards(GuardConfig::default());
+        write(&mut g, "a.py");
+        shell(&mut g, cmd, json!(0));
+        assert_eq!(g.check_finish("x"), Verdict::Allow, "{cmd}");
+    }
+}
+
+#[test]
+fn sh_extension_is_not_an_interpreter() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "fix.sh");
+    shell(&mut g, "cat fix.sh", json!(0));
+    assert!(refused(&g.check_finish("x")));
+    shell(&mut g, "bash fix.sh", json!(0));
+    assert_eq!(g.check_finish("x"), Verdict::Allow);
 }

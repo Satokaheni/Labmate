@@ -1,6 +1,7 @@
 //! Run guards: checks on this run's own tool calls and answer text. They never call the model.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 use lm_tools::ToolOutput;
 use regex::Regex;
@@ -14,7 +15,118 @@ pub const CODE_EXTENSIONS: &[&str] = &[
     "sh",
 ];
 
+/// Extensions of files a goal may ask for: code plus common document and data formats.
+pub const DELIVERABLE_EXTENSIONS: &[&str] = &[
+    "py", "rs", "ts", "tsx", "js", "jsx", "go", "java", "cs", "c", "h", "cc", "cpp", "hpp", "rb",
+    "sh", "tex", "md", "txt", "json", "csv", "toml", "yaml", "yml", "html", "bib", "ipynb",
+];
+
 const VERIFICATION: &str = "verification";
+const DELIVERABLE: &str = "deliverable";
+const RESEARCH: &str = "research";
+const CITATIONS: &str = "citations";
+
+/// Tokens in the goal that look like a path ending in a deliverable extension.
+pub fn file_mentions(goal: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tok in goal.split_whitespace() {
+        let tok = tok
+            .trim_matches(|c: char| "\"'`()[]{}<>,;:!?".contains(c))
+            .trim_end_matches('.');
+        if tok.contains("://") {
+            continue;
+        }
+        let path = Path::new(tok);
+        let ext_ok = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| DELIVERABLE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+        let has_stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| !s.is_empty());
+        if ext_ok && has_stem && !out.iter().any(|t| t == tok) {
+            out.push(tok.to_string());
+        }
+    }
+    out
+}
+
+/// True when the goal names no file and either asks a question or matches a research pattern.
+pub fn is_research_goal(goal: &str, patterns: &[Regex]) -> bool {
+    file_mentions(goal).is_empty()
+        && (goal.contains('?') || patterns.iter().any(|p| p.is_match(goal)))
+}
+
+/// Normalized URLs in `text`: `https?://` URLs and bare `domain.tld/path` links.
+pub fn answer_urls(text: &str) -> Vec<String> {
+    let re = Regex::new(
+        r#"(?i)https?://[^\s<>"'`]+|(?:^|[^\w@/.])((?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>"'`]+)"#,
+    )
+    .expect("static regex");
+    let mut out: Vec<String> = Vec::new();
+    for c in re.captures_iter(text) {
+        let raw = c
+            .get(1)
+            .unwrap_or_else(|| c.get(0).expect("match"))
+            .as_str();
+        let n = normalize_url(raw);
+        if !n.is_empty() && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Lowercases the host; strips the scheme, a leading `www.` and trailing `/.,;:)]`.
+pub fn normalize_url(url: &str) -> String {
+    let mut u = url.trim();
+    let lower = u.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        u = &u[8..];
+    } else if lower.starts_with("http://") {
+        u = &u[7..];
+    }
+    let u = u.trim_end_matches(['/', '.', ',', ';', ':', ')', ']']);
+    let (host, rest) = match u.find('/') {
+        Some(i) => (&u[..i], &u[i..]),
+        None => (u, ""),
+    };
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    format!("{host}{rest}")
+}
+
+/// Lexically resolves `mention` against `ws`; `None` when it leaves the workspace.
+fn resolve_in_workspace(ws: &Path, mention: &str) -> Option<PathBuf> {
+    let p = Path::new(mention);
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        ws.join(p)
+    };
+    let mut norm = PathBuf::new();
+    for c in full.components() {
+        match c {
+            Component::ParentDir => {
+                norm.pop();
+            }
+            Component::CurDir => {}
+            other => norm.push(other.as_os_str()),
+        }
+    }
+    let mut ws_norm = PathBuf::new();
+    for c in ws.components() {
+        match c {
+            Component::ParentDir => {
+                ws_norm.pop();
+            }
+            Component::CurDir => {}
+            other => ws_norm.push(other.as_os_str()),
+        }
+    }
+    norm.starts_with(&ws_norm).then_some(norm)
+}
 
 /// What the guards say about a final answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,33 +154,61 @@ pub enum LoopSignal {
 /// Per-goal guard state. One value per goal.
 pub struct Guards {
     cfg: GuardConfig,
-    #[allow(dead_code)]
-    goal: String,
-    #[allow(dead_code)]
-    workspace: std::path::PathBuf,
     /// Code files edited this goal, in order of first edit.
     edited: Vec<String>,
     verified: bool,
+    /// Verification refusals so far (capped by `max_refusals`).
     refusals: u32,
+    deliverable_refused: bool,
+    research_refused: bool,
+    citations_refused: bool,
+    /// Files the goal asks for that did not exist at the start, as (mention, resolved path).
+    expected: Vec<(String, PathBuf)>,
+    research_goal: bool,
+    /// A `web_search` or `web_fetch` was called.
+    used_web: bool,
+    /// A `web_fetch` succeeded or a `web_search` returned results.
+    got_source: bool,
+    seen_urls: HashSet<String>,
     test_runner: Regex,
     interpreter: Regex,
 }
 
 impl Guards {
     pub fn new(cfg: &GuardConfig, goal: &str, workspace: &Path) -> Guards {
+        let patterns: Vec<Regex> = cfg
+            .research_patterns
+            .iter()
+            .filter_map(|p| Regex::new(p).ok())
+            .collect();
+        let expected = file_mentions(goal)
+            .into_iter()
+            .filter_map(|m| {
+                let p = resolve_in_workspace(workspace, &m)?;
+                (!p.exists()).then_some((m, p))
+            })
+            .collect();
         Guards {
             cfg: cfg.clone(),
-            goal: goal.to_string(),
-            workspace: workspace.to_path_buf(),
             edited: Vec::new(),
             verified: false,
             refusals: 0,
+            deliverable_refused: false,
+            research_refused: false,
+            citations_refused: false,
+            expected,
+            research_goal: is_research_goal(goal, &patterns),
+            used_web: false,
+            got_source: false,
+            seen_urls: HashSet::new(),
             test_runner: Regex::new(
                 r"(?i)\b(pytest|unittest|cargo\s+test|go\s+test|npm\s+test|dotnet\s+test)\b",
             )
             .expect("static regex"),
-            interpreter: Regex::new(r"(?i)\b(python3?|node|ruby|cargo\s+run|go\s+run|bash|sh)\b")
-                .expect("static regex"),
+            interpreter: Regex::new(
+                r"(?i)\b(python3?|node|ruby|cargo\s+run|go\s+run)\b|(^|[\s;&|(])(bash|sh)\s",
+            )
+            .expect("static regex"),
         }
     }
 
@@ -80,7 +220,30 @@ impl Guards {
         if self.cfg.verification {
             self.observe_verification(name, args, out);
         }
+        self.observe_web(name, args, out);
         None
+    }
+
+    fn observe_web(&mut self, name: &str, args: &Value, out: &ToolOutput) {
+        match name {
+            "web_search" => {
+                self.used_web = true;
+                if !out.is_error && out.content.trim() != "no results" {
+                    self.got_source = true;
+                    self.seen_urls.extend(answer_urls(&out.content));
+                }
+            }
+            "web_fetch" => {
+                self.used_web = true;
+                if !out.is_error {
+                    self.got_source = true;
+                    if let Some(u) = args.get("url").and_then(Value::as_str) {
+                        self.seen_urls.insert(normalize_url(u));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn observe_verification(&mut self, name: &str, args: &Value, out: &ToolOutput) {
@@ -121,30 +284,27 @@ impl Guards {
         }
     }
 
-    /// True when `cmd` mentions an edited file's name, or its stem as a whole word.
+    /// True when `cmd` mentions an edited file's name or its stem as a whole word.
     fn names_edited_file(&self, cmd: &str) -> bool {
         self.edited.iter().any(|p| {
             let path = Path::new(p);
             let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
                 return false;
             };
-            if cmd.contains(file) {
-                return true;
-            }
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                return false;
-            };
-            Regex::new(&format!(
-                r"(?i)(^|[^A-Za-z0-9_]){}($|[^A-Za-z0-9_])",
-                regex::escape(stem)
-            ))
-            .map(|re| re.is_match(cmd))
-            .unwrap_or(false)
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(file);
+            [file, stem].iter().any(|w| {
+                Regex::new(&format!(
+                    r"(?i)(^|[^A-Za-z0-9_]){}($|[^A-Za-z0-9_])",
+                    regex::escape(w)
+                ))
+                .map(|re| re.is_match(cmd))
+                .unwrap_or(false)
+            })
         })
     }
 
     /// Checks a final answer (from `finish` or a text-only reply). Counts a refusal when it refuses.
-    pub fn check_finish(&mut self, _answer: &str) -> Verdict {
+    pub fn check_finish(&mut self, answer: &str) -> Verdict {
         if !self.cfg.enabled {
             return Verdict::Allow;
         }
@@ -166,6 +326,49 @@ impl Guards {
                      run will then end as blocked."
                 ),
             };
+        }
+        if self.cfg.deliverable && !self.deliverable_refused {
+            let missing: Vec<&str> = self
+                .expected
+                .iter()
+                .filter(|(_, p)| std::fs::metadata(p).map(|m| m.len() == 0).unwrap_or(true))
+                .map(|(m, _)| m.as_str())
+                .collect();
+            if let Some(path) = missing.first() {
+                self.deliverable_refused = true;
+                return Verdict::Refuse {
+                    guard: DELIVERABLE,
+                    message: format!(
+                        "Not finished: the goal asks for {path}, which does not exist yet (or is empty). Write it, or explain in your answer why not, then finish."
+                    ),
+                };
+            }
+        }
+        if self.cfg.research && !self.research_refused && self.research_goal && !self.got_source {
+            self.research_refused = true;
+            return Verdict::Refuse {
+                guard: RESEARCH,
+                message: "Not finished: this is a research question, but no source was fetched. Search for and read sources before answering, or say in your answer why none are needed.".into(),
+            };
+        }
+        if self.cfg.citations && !self.citations_refused && (self.research_goal || self.used_web) {
+            let n = answer_urls(answer)
+                .iter()
+                .filter(|u| {
+                    self.seen_urls
+                        .iter()
+                        .any(|s| s == *u || s.starts_with(u.as_str()) || u.starts_with(s.as_str()))
+                })
+                .count();
+            if n < 2 {
+                self.citations_refused = true;
+                return Verdict::Refuse {
+                    guard: CITATIONS,
+                    message: format!(
+                        "Not finished: cite your sources. Put the URL of the page that supports each finding next to it, and leave out claims you cannot tie to a source you read. Your answer cites {n} of the pages this run fetched or found."
+                    ),
+                };
+            }
         }
         Verdict::Allow
     }

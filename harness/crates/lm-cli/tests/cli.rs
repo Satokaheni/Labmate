@@ -506,3 +506,29 @@ fn missing_prompt_rule_file_is_exit_2() {
     );
     assert!(env.requests().is_empty());
 }
+
+#[test]
+fn run_json_reports_guard_refusals() {
+    let env = Env::new(
+        10,
+        vec![
+            tool("c1", "finish", json!({"answer":"done early"})),
+            tool(
+                "c2",
+                "write_file",
+                json!({"path":"notes.md","content":"hi"}),
+            ),
+            tool("c3", "finish", json!({"answer":"ok"})),
+        ],
+    );
+    let out = env.run_cmd("write the notes to notes.md").output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = stdout_json(&out);
+    assert_eq!(v["status"], "done");
+    assert_eq!(v["guard_refusals"], 1);
+}
