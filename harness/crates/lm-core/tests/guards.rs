@@ -911,7 +911,7 @@ fn marker_hit_is_logged() {
 }
 
 #[test]
-fn marker_hit_is_not_a_counted_refusal_and_clears_on_new_edit() {
+fn new_edit_clears_the_marker_hit_refusal_text() {
     let mut g = guards(GuardConfig::default());
     write(&mut g, "calc.py");
     shell_out(&mut g, "python3 calc.py", "Test failed\n");
@@ -946,4 +946,19 @@ fn empty_marker_list_restores_the_s2_rule() {
     );
     assert_eq!(g.check_finish("done"), Verdict::Allow);
     assert!(g.drain_events().is_empty());
+}
+
+#[test]
+fn failing_run_tests_clears_the_marker_hit_refusal_text() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "calc.py");
+    shell_out(&mut g, "python3 calc.py", "Test failed\n");
+    tests_run(&mut g, false);
+    let Verdict::Refuse { message, .. } = g.check_finish("done") else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        message.starts_with("Not finished: you edited calc.py"),
+        "{message}"
+    );
 }

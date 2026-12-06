@@ -824,3 +824,42 @@ async fn loop_detection_off_runs_to_the_budget() {
     let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
     assert!(r.answer.contains("iteration budget"), "{}", r.answer);
 }
+
+#[tokio::test]
+async fn marker_hit_is_logged_and_is_not_a_counted_refusal() {
+    let env = Env::new();
+    let write_fail = r#"{"path":"a.py","content":"print('Test failed')\n"}"#;
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("write_file", write_fail)]),
+        calls(&[("shell", RUN_A)]),
+        finish("first"),
+        calls(&[("write_file", WRITE_A)]),
+        calls(&[("shell", RUN_A)]),
+        finish("second"),
+    ]));
+    let agent = guarded_agent(&env, model.clone());
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done);
+    assert_eq!(r.answer, "second");
+    // Only the refused `finish` counts; the marker hit itself does not.
+    assert_eq!(r.stats.guard_refusals, 1);
+    let guard_events: Vec<_> = env
+        .timeline(&r)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Guard)
+        .collect();
+    let markers: Vec<_> = guard_events
+        .iter()
+        .filter(|e| e.payload["action"] == "marker")
+        .collect();
+    assert_eq!(markers.len(), 1, "{guard_events:?}");
+    assert_eq!(markers[0].payload["guard"], "verification");
+    assert_eq!(markers[0].payload["message"], "Test failed");
+    let refused = tool_results(&model.requests()[3]);
+    assert!(
+        refused.iter().any(|(c, e)| c
+            .starts_with("Your last check of a.py exited 0 but printed: \"Test failed\"")
+            && *e),
+        "{refused:?}"
+    );
+}

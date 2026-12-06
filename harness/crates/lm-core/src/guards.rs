@@ -320,9 +320,10 @@ impl Guards {
                 }
             }
             "run_tests" => {
+                // Any test run is the latest check, whatever it said.
+                self.last_marker_hit = None;
                 if !self.edited.is_empty() && out.meta["passed"] == Value::Bool(true) {
                     self.verified = true;
-                    self.last_marker_hit = None;
                 }
             }
             "shell" => {
