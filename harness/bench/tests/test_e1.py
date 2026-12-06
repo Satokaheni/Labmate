@@ -234,3 +234,107 @@ def test_exception_in_communicate_kills_the_test_group(tmp_path, monkeypatch):
         time.sleep(0.1)
     os.kill(pid, 9)
     raise AssertionError(f"test child {pid} orphaned")
+
+
+def test_cargo_env_drops_both_target_dir_variables(monkeypatch):
+    monkeypatch.setenv("CARGO_TARGET_DIR", "/a")
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", "/b")
+    monkeypatch.setenv("KEEP_ME", "1")
+    env = e1.cargo_env()
+    assert "CARGO_TARGET_DIR" not in env and "CARGO_BUILD_TARGET_DIR" not in env
+    assert env["KEEP_ME"] == "1"
+
+
+def test_e1_check_reports_new_root_files(tmp_path, monkeypatch):
+    _, ws = _base_and_ws(tmp_path, monkeypatch)
+    monkeypatch.setattr(e1, "_run_tests", lambda ws: (True, ""))
+    (ws / "engine/crates/core/src/copy.rs").write_text("changed")
+    out = check("e1", ws, "")
+    assert out["new_files"] == [] and out["pass"] is True
+    (ws / "notes.txt").write_text("n")
+    (ws / "scratch").mkdir()
+    (ws / "scratch" / "a.py").write_text("a")
+    (ws / "__pycache__").mkdir()
+    out = check("e1", ws, "")
+    assert out["new_files"] == ["notes.txt", "scratch"]
+    assert out["pass"] is True
+
+
+def _cargo_result(stdout: str, code: int = 0, stderr: str = ""):
+    import subprocess
+
+    return subprocess.CompletedProcess(["cargo"], code, stdout, stderr)
+
+
+FULL_OK = "test result: ok. 120 passed; 0 failed; 0 ignored\n"
+COPY_OK = "test result: ok. 5 passed; 0 failed; 0 ignored; 0 filtered out\n"
+COPY_FAILED = "test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 filtered out\n"
+
+
+def test_verify_reads_the_test_count(tmp_path, monkeypatch):
+    # full run first, then the copy:: run; the count comes from the result lines
+    import make_e1
+
+    results = iter(
+        [
+            _cargo_result(FULL_OK),
+            _cargo_result(
+                "test result: ok. 3 passed; 0 failed\ntest result: ok. 2 passed; 0 failed\n"
+            ),
+            _cargo_result(COPY_FAILED, 101),
+        ]
+    )
+    monkeypatch.setenv("LABMATE_BENCH_DIR", str(tmp_path / "bench"))
+    (tmp_path / "bench").mkdir()
+    monkeypatch.setattr(make_e1, "copy_engine", lambda src, dst: Path(dst).mkdir(parents=True))
+    monkeypatch.setattr(make_e1.shutil, "copytree", lambda src, dst: Path(dst).mkdir())
+    seen = []
+    monkeypatch.setattr(make_e1, "_cargo", lambda cwd, *a: (seen.append(a), next(results))[1])
+    assert make_e1.verify() == 0
+    assert seen[0] == ("test", "-p", "optcg_core")  # the intact copy's full run comes first
+    assert seen[1] == ("test", "-p", "optcg_core", "copy::")
+
+    # a count other than 5 is not verified
+    results = iter([_cargo_result(FULL_OK), _cargo_result("test result: ok. 4 passed; 0 failed\n")])
+    assert make_e1.verify() == 1
+
+    # the removed copy must fail exactly 5 tests
+    results = iter(
+        [
+            _cargo_result(FULL_OK),
+            _cargo_result(COPY_OK),
+            _cargo_result("test result: FAILED. 1 passed; 4 failed\n", 101),
+        ]
+    )
+    assert make_e1.verify() == 1
+
+    # a failing full run on the intact copy is not verified
+    results = iter([_cargo_result("test result: FAILED. 9 passed; 1 failed\n", 101)])
+    assert make_e1.verify() == 1
+
+
+def test_cargo_runs_in_its_own_session_with_a_timeout(tmp_path):
+    import make_e1
+
+    pidfile = tmp_path / "child.pid"
+    (tmp_path / "engine").mkdir()
+    script = tmp_path / "cargo"
+    script.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {pidfile}\nwait\n")
+    script.chmod(0o755)
+    old = os.environ["PATH"]
+    os.environ["PATH"] = f"{tmp_path}:{old}"
+    try:
+        res = make_e1._cargo(tmp_path / "engine", "test", timeout=1)
+    finally:
+        os.environ["PATH"] = old
+    assert res.returncode != 0 and "timed out" in res.stderr
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    raise AssertionError("cargo child orphaned")

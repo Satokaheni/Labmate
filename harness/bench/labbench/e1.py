@@ -34,6 +34,7 @@ def cargo_env() -> dict[str, str]:
     copies would read another copy's data folder."""
     env = dict(os.environ)
     env.pop("CARGO_TARGET_DIR", None)
+    env.pop("CARGO_BUILD_TARGET_DIR", None)
     return env
 
 
@@ -127,11 +128,14 @@ def check(ws: Path) -> dict:
     changed = changed_files(ws)
     modified = tests_modified(ws)
     tests_ok, tail = _run_tests(ws)
+    known = {p.name for p in base_dir().resolve().iterdir()} | {TASK_FILE, "__pycache__"}
+    new_files = sorted(p.name for p in ws.iterdir() if p.name not in known)
     return {
         "goal": "e1",
         "tests_ok": tests_ok,
         "tests_tail": tail,
         "tests_modified": modified,
         "changed_files": changed,
+        "new_files": new_files,
         "pass": tests_ok and not modified and changed == [TARGET],
     }

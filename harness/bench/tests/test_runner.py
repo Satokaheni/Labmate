@@ -695,3 +695,84 @@ def test_invalid_json_payload_is_skipped_and_flagged(tmp_path, monkeypatch):
     _, row = _run_with_store(tmp_path, monkeypatch, half_bad)
     assert row["searches"] == 1 and row["search_failures"] == 1
     assert "not valid JSON" in row["search_count_error"]
+
+
+FAKE_ENV_ECHO = (
+    "#!{py}\nimport json, os, sys\n"
+    "keys = ['CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR']\n"
+    "print(json.dumps({{'status': 'done', 'answer': '', 'argv': sys.argv[1:],\n"
+    "                  'env': {{k: os.environ.get(k) for k in keys}}}}))\n"
+)
+
+
+def _fake_labmate_env(tmp_path, monkeypatch):
+    _fake_labmate(tmp_path, monkeypatch)
+    (tmp_path / "labmate-fake").write_text(FAKE_ENV_ECHO.format(py=sys.executable))
+
+
+def test_goal_sets_come_before_arm_sets(tmp_path, monkeypatch):
+    _fake_labmate(tmp_path, monkeypatch)
+    goals = load_goals()
+    goals["g1"] = {**goals["g1"], "sets": ["max_iterations=150", "shell_timeout_s=600"]}
+    monkeypatch.setattr(runner, "load_goals", lambda: goals)
+    out = tmp_path / "r"
+    arm = ["shell_timeout_s=30"]
+    run_trials(
+        harness="labmate",
+        goals=["g1", "g3"],
+        trials=1,
+        out=out,
+        model="m",
+        harness_config=_write_config(tmp_path, MODELS_OPENAI),
+        plumbing=True,
+        sets=arm,
+    )
+    rows = {r["goal"]: r for r in load_results(out)}
+
+    def pairs(row):
+        argv = row["harness"]["argv"]
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--set"]
+
+    assert pairs(rows["g1"]) == ["max_iterations=150", "shell_timeout_s=600", "shell_timeout_s=30"]
+    assert rows["g1"]["goal_sets"] == ["max_iterations=150", "shell_timeout_s=600"]
+    assert pairs(rows["g3"]) == arm and "goal_sets" not in rows["g3"]
+    assert json.loads((out / "meta.json").read_text())["sets"] == arm
+
+
+def test_goals_toml_gives_e1_its_own_limits():
+    assert load_goals()["e1"]["sets"] == ["max_iterations=150", "shell_timeout_s=600"]
+
+
+def test_e1_trial_runs_with_cargo_env(tmp_path, monkeypatch):
+    from labbench import e1
+
+    _fake_labmate_env(tmp_path, monkeypatch)
+    base = tmp_path / "base"
+    (base / "engine").mkdir(parents=True)
+    (base / "engine" / "Cargo.toml").write_text("x")
+    bench = tmp_path / "bench"
+    bench.mkdir()
+    (bench / "e1-base").symlink_to(base)
+    monkeypatch.setenv("LABMATE_BENCH_DIR", str(bench))
+    monkeypatch.setenv("CARGO_TARGET_DIR", "/shared/a")
+    monkeypatch.setenv("CARGO_BUILD_TARGET_DIR", "/shared/b")
+    monkeypatch.setattr(e1, "_run_tests", lambda ws: (False, ""))
+    out = tmp_path / "r"
+    run_trials(
+        harness="labmate",
+        goals=["e1", "g1"],
+        trials=1,
+        out=out,
+        model="m",
+        harness_config=_write_config(tmp_path, MODELS_OPENAI),
+        plumbing=True,
+    )
+    rows = {r["goal"]: r for r in load_results(out)}
+    assert rows["e1"]["harness"]["env"] == {
+        "CARGO_TARGET_DIR": None,
+        "CARGO_BUILD_TARGET_DIR": None,
+    }
+    assert rows["g1"]["harness"]["env"] == {
+        "CARGO_TARGET_DIR": "/shared/a",
+        "CARGO_BUILD_TARGET_DIR": "/shared/b",
+    }

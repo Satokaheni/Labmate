@@ -24,6 +24,7 @@ from labbench.e1 import TARGET, base_dir, bench_dir, cargo_env  # noqa: E402
 SOURCE = Path.home() / "Work" / "optcg-ai"
 DATA_FILES = ["cards_dump.jsonl", "card_text.jsonl"]
 EXCLUDED = {"target", "card-art", "recordings", "playtests", "reports"}
+CARGO_TIMEOUT_S = 1500
 FN = "seat_copy"
 TODO = 'todo!("e1: implement seat_copy")'
 TESTS = [
@@ -119,10 +120,33 @@ def remove_body(src: str, fn: str) -> str:
     return f"{src[: open_at + 1]}\n{indent}    {TODO}\n{indent}{src[i:]}"
 
 
-def _cargo(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["cargo", *args], cwd=cwd, env=cargo_env(), capture_output=True, text=True
+def _cargo(cwd: Path, *args: str, timeout: float = CARGO_TIMEOUT_S) -> subprocess.CompletedProcess:
+    """Run cargo in its own session; on timeout kill the whole group and report it on stderr."""
+    from labbench.runner import _kill_and_release, _kill_group
+
+    proc = subprocess.Popen(
+        ["cargo", *args],
+        cwd=cwd,
+        env=cargo_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        start_new_session=True,
     )
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            out, err = proc.communicate()
+            return subprocess.CompletedProcess(
+                proc.args, -1, out, f"timed out after {timeout}s\n{err}"
+            )
+    except BaseException:
+        _kill_and_release(proc)
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
 def build() -> None:
@@ -136,24 +160,38 @@ def build() -> None:
     print(f"built {base} ({size / 1e6:.1f} MB)")
 
 
+def _counts(stdout: str, outcome: str, field: str) -> int:
+    """Sum the `<field>` count over every `test result: <outcome>.` line."""
+    pattern = rf"test result: {outcome}\..*?(\d+) {field}"
+    return sum(int(n) for n in re.findall(pattern, stdout))
+
+
 def verify() -> int:
     with tempfile.TemporaryDirectory(dir=bench_dir()) as tmp:
         scratch = Path(tmp) / "orig"
         copy_engine(SOURCE, scratch)
         start = time.time()
+        full = _cargo(scratch / "engine", "test", "-p", "optcg_core")
+        print(f"full test run before removal: exit {full.returncode} in {time.time() - start:.0f}s")
+        if full.returncode != 0:
+            print(full.stdout[-2000:], full.stderr[-2000:])
+            print("E1 NOT VERIFIED: the intact copy's full test run should pass")
+            return 1
+        start = time.time()
         before = _cargo(scratch / "engine", "test", "-p", "optcg_core", "copy::")
-        print(f"before removal: exit {before.returncode} in {time.time() - start:.0f}s")
-        if before.returncode != 0 or "5 passed" not in before.stdout:
+        passed = _counts(before.stdout, "ok", "passed")
+        print(f"copy tests before removal: exit {before.returncode}, {passed} passed")
+        if before.returncode != 0 or passed != len(TESTS):
             print(before.stdout[-2000:], before.stderr[-2000:])
-            print("E1 NOT VERIFIED: tests should all pass before removal")
+            print("E1 NOT VERIFIED: all 5 copy tests should pass before removal")
             return 1
     with tempfile.TemporaryDirectory(dir=bench_dir()) as tmp:
         scratch = Path(tmp) / "removed"
         shutil.copytree(base_dir(), scratch)
         after = _cargo(scratch / "engine", "test", "-p", "optcg_core", "copy::")
-        failed = [t for t in TESTS if re.search(rf"{t} \.\.\. FAILED", after.stdout)]
-        print(f"after removal: exit {after.returncode}, failed {len(failed)}/{len(TESTS)}")
-        if "error[" in after.stderr or after.returncode == 0 or len(failed) != len(TESTS):
+        failed = _counts(after.stdout, "FAILED", "failed")
+        print(f"after removal: exit {after.returncode}, {failed} failed")
+        if "error[" in after.stderr or after.returncode == 0 or failed != len(TESTS):
             print(after.stdout[-2000:], after.stderr[-2000:])
             print("E1 NOT VERIFIED: expected a clean compile and all 5 copy tests failing")
             return 1

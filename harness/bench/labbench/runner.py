@@ -235,6 +235,7 @@ def _run_trial(
     plumbing: bool,
     run_id: str,
     searxng: str | None = None,
+    goal_sets: list[str] | None = None,
 ) -> dict:
     tdir = trial_dir(out, goal, trial)
     ws = tdir / "ws"
@@ -276,12 +277,18 @@ def _run_trial(
         "--deadline-s",
         str(max(MIN_DEADLINE_S, int(cap_s) - DEADLINE_MARGIN_S)),
         "--json",
+        *[arg for item in goal_sets or [] for arg in ("--set", item)],
         *extra_args,
     ]
 
     t0 = time.monotonic()
     proc = subprocess.Popen(
-        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        env=e1.cargo_env() if goal == "e1" else None,
     )
     timed_out = False
     try:
@@ -322,6 +329,8 @@ def _run_trial(
         "judge": "pending" if goal_cfg.get("judge") else None,
         "plumbing": plumbing,
     }
+    if goal_sets:
+        row["goal_sets"] = list(goal_sets)
     if needs_search:
         row["canary"] = health
         row.update(_search_counts(store))
@@ -499,6 +508,7 @@ def run_one(run: Run, goal: str, trial: int, cap_s: float, streak: int = 0) -> t
         plumbing=run.plumbing,
         run_id=run.run_id,
         searxng=run.searxng_url,
+        goal_sets=run.cfg[goal].get("sets", []) if run.meta["harness"] == "labmate" else [],
     )
     with (run.out / "results.jsonl").open("a") as fh:
         fh.write(json.dumps(row) + "\n")

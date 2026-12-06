@@ -43,3 +43,6 @@ cap_s = 2700
 trials = 3
 needs = ["cargo"]
 judge = false
+# Limits for e1 alone: the 2,680 s deadline, not the 40-call budget or a 120 s cold `cargo test`,
+# ends a run. Passed as --set before the arm's own sets.
+sets = ["max_iterations=150", "shell_timeout_s=600"]
