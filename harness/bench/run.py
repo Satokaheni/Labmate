@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from labbench import judge
+from labbench import blind, judge
 from labbench.matrix import run_matrix
 from labbench.runner import run_trials
 from labbench.stats import effects_text, summary_text
@@ -97,6 +97,18 @@ def main(argv: list[str] | None = None) -> int:
     jdg.add_argument("--items", help="four 1/0 values for rubric items 1-4, e.g. 1,1,0,1")
     jdg.add_argument("--claims", help="supported/total claim counts, e.g. 9/12")
 
+    bld = sub.add_parser("blind", help="write a blind set of answers and evidence for judges")
+    bld.add_argument(
+        "out", type=Path, help="new or empty folder; its id map goes to <out>-map.json"
+    )
+    bld.add_argument("runs", nargs="+", type=Path)
+    bld.add_argument("--goal", default="g2")
+
+    unb = sub.add_parser("unblind", help="record a judge's blind verdicts into the runs")
+    unb.add_argument("verdicts", type=Path)
+    unb.add_argument("map", type=Path)
+    unb.add_argument("--judge", required=True, help="judge name, put in each recorded reason")
+
     eff = sub.add_parser("effects", help="main effects of the 2x2 citation experiment")
     eff.add_argument(
         "runs", nargs=4, type=Path, metavar="RUN", help="on-on, on-off, off-on, off-off"
@@ -155,6 +167,10 @@ def main(argv: list[str] | None = None) -> int:
                     items=_parse_items(args.items),
                     claims=_parse_claims(args.claims),
                 )
+        elif args.cmd == "blind":
+            print(" ".join(blind.blind(args.out, args.runs, args.goal)))
+        elif args.cmd == "unblind":
+            print(f"recorded {blind.unblind(args.verdicts, args.map, args.judge)} verdicts")
         elif args.cmd == "effects":
             print(effects_text(args.runs, args.goal), end="")
     except KeyboardInterrupt:
