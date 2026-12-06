@@ -6,6 +6,7 @@ context_window = 65536
 max_tokens = 8192
 turn_budget = 0
 min_budget = 0
+summary_budget = 0
 samplers = { temperature = 1.0, top_p = 0.95, top_k = 20 }
 
 [gemma4-26b-a4b]
@@ -16,6 +17,7 @@ context_window = 65536
 max_tokens = 8192
 turn_budget = 0
 min_budget = 0
+summary_budget = 0
 samplers = { temperature = 1.0, top_p = 0.95, top_k = 64 }
 
 [claude-code-haiku]
@@ -24,6 +26,7 @@ cli_command = "claude"
 cli_model = "haiku"
 effort = "low"
 context_window = 65536
+summary_budget = 0
 
 [claude-code-opus]
 provider = "claude_cli"
@@ -31,3 +34,4 @@ cli_command = "claude"
 cli_model = "opus"
 effort = "low"
 context_window = 65536
+summary_budget = 0

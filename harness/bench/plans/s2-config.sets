@@ -1,0 +1,8 @@
+# The S2 configuration, as `--set` lines: S3's context budget, read-before-edit, scope check,
+# failure markers and symbol tools all off. The S2 bug fixes (no-op edits, web_search errors)
+# stay in: they are not switchable.
+context.enabled=false
+guards.read_before_edit=false
+guards.scope=false
+guards.failure_markers=[]
+tools=["read_file","write_file","edit_file","list_dir","glob","grep","shell","run_tests","web_search","web_fetch"]

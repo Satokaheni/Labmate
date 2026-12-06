@@ -73,6 +73,188 @@ fn shipped_summary_prompt_has_the_fixed_sections() {
     assert!(!h.prompt_rules.contains(&h.context.summary_prompt));
 }
 
+fn shipped_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config")
+}
+
+#[test]
+fn shipped_config_has_every_s3_switch_on() {
+    let dir = shipped_dir();
+    let h = load_harness(&dir).unwrap();
+    assert!(h.context.enabled);
+    assert_eq!(
+        (
+            h.context.compact_at,
+            h.context.compact_to,
+            h.context.keep_recent
+        ),
+        (0.70, 0.45, 3)
+    );
+    assert!(h.guards.enabled && h.guards.read_before_edit && h.guards.scope);
+    assert_eq!(
+        h.guards.failure_markers,
+        lm_core::config::GuardConfig::default().failure_markers
+    );
+    assert!(h.tools.iter().any(|t| t == "find_symbol"));
+    assert!(h.tools.iter().any(|t| t == "read_symbol"));
+    assert_eq!((h.search_interval_ms, h.search_retry_ms), (1000, 5000));
+    assert_eq!(h.searxng_url, "http://127.0.0.1:8888");
+
+    // Written out, not left to the serde defaults, so the file shows what S3 measures.
+    let raw: toml::Table =
+        toml::from_str(&std::fs::read_to_string(dir.join("harness.toml")).unwrap()).unwrap();
+    for key in [
+        "search_interval_ms",
+        "search_retry_ms",
+        "tool_output_max_chars",
+    ] {
+        assert!(raw.contains_key(key), "{key}");
+    }
+    let guards = raw["guards"].as_table().unwrap();
+    for key in ["read_before_edit", "scope", "failure_markers"] {
+        assert!(guards.contains_key(key), "guards.{key}");
+    }
+    let context = raw["context"].as_table().unwrap();
+    for key in [
+        "enabled",
+        "compact_at",
+        "compact_to",
+        "keep_recent",
+        "summary_max_tokens",
+        "summary_prompt",
+    ] {
+        assert!(context.contains_key(key), "context.{key}");
+    }
+}
+
+#[test]
+fn fallback_prompt_rules_ship_switched_off() {
+    let dir = shipped_dir();
+    let h = load_harness(&dir).unwrap();
+    for (file, text) in [
+        (
+            "prompts/fail_loudly.md",
+            "When you check code with your own script, let failures fail: use bare assert statements and do not catch the exceptions they raise, so a failing check exits non-zero.",
+        ),
+        (
+            "prompts/scope.md",
+            "Change only what the goal asks for. If you notice other problems, mention them in your answer instead of fixing them.",
+        ),
+    ] {
+        let got = std::fs::read_to_string(dir.join(file)).unwrap();
+        assert_eq!(got.trim_end(), text, "{file}");
+        assert!(!h.prompt_rules.contains(&PathBuf::from(file)), "{file}");
+    }
+    // Switching one on is a `--set` away.
+    let on = load_harness_with(
+        &dir,
+        &sets(&["prompt_rules=['prompts/cite_sources.md', 'prompts/scope.md']"]),
+    )
+    .unwrap();
+    assert!(on.prompt_rules.contains(&PathBuf::from("prompts/scope.md")));
+}
+
+#[test]
+fn shipped_models_set_summary_budget() {
+    let path = shipped_dir().join("models.toml");
+    let models = lm_model::config::load_models(&path).unwrap();
+    let raw: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for (name, table) in &raw {
+        assert!(
+            table.as_table().unwrap().contains_key("summary_budget"),
+            "[{name}] summary_budget"
+        );
+        assert_eq!(models[name].summary_budget, 0, "[{name}]");
+    }
+}
+
+fn bench_plans() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/plans")
+}
+
+/// A sets file's lines, as `bench/labbench/matrix.py` reads them (blank and `#` lines skipped).
+fn sets_file_lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn s2_config_sets_restore_the_s2_config() {
+    let h = load_harness_with(
+        &shipped_dir(),
+        &sets_file_lines(&bench_plans().join("s2-config.sets")),
+    )
+    .unwrap();
+    assert!(!h.context.enabled);
+    assert!(!h.guards.read_before_edit && !h.guards.scope);
+    assert!(h.guards.failure_markers.is_empty());
+    assert_eq!(
+        h.tools,
+        [
+            "read_file",
+            "write_file",
+            "edit_file",
+            "list_dir",
+            "glob",
+            "grep",
+            "shell",
+            "run_tests",
+            "web_search",
+            "web_fetch"
+        ]
+    );
+    // S2's own guards and prompt rule stay as shipped.
+    let g = &h.guards;
+    assert!(
+        g.enabled
+            && g.verification
+            && g.deliverable
+            && g.research
+            && g.citations
+            && g.loop_detection
+    );
+    assert_eq!(h.prompt_rules, [PathBuf::from("prompts/cite_sources.md")]);
+}
+
+#[test]
+fn every_plan_arm_loads_with_the_shipped_config() {
+    let models = lm_model::config::load_models(&shipped_dir().join("models.toml")).unwrap();
+    let mut seen = 0;
+    for entry in std::fs::read_dir(bench_plans()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let plan: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let model = plan["model"].as_str().unwrap();
+        assert!(models.contains_key(model), "{}: {model}", path.display());
+        for arm in plan["arm"].as_array().unwrap() {
+            let mut sets = match arm.get("sets_file") {
+                Some(f) => sets_file_lines(&bench_plans().join(f.as_str().unwrap())),
+                None => Vec::new(),
+            };
+            for s in arm
+                .get("sets")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                sets.push(s.as_str().unwrap().to_string());
+            }
+            if let Err(e) = load_harness_with(&shipped_dir(), &sets) {
+                panic!("{} arm {}: {e}", path.display(), arm["name"]);
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen >= 13, "{seen} arms");
+}
+
 #[test]
 fn missing_file_names_harness_toml() {
     let e = load_harness(Path::new("/nonexistent"))

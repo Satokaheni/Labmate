@@ -1,0 +1,27 @@
+# S3 pod run, Gemma half (decision 014), after the model swap. From harness/:
+#   python bench/run.py matrix bench/plans/s3-gemma.toml --runs-dir bench/runs --date <date> ...
+# g2 is the last goal, so the optional g2 2x2 runs last. s3-gemma-on is the base; leave the
+# 2x2 out with --skip-arm s3-gemma-g2-rule-only --skip-arm s3-gemma-g2-guard-only
+# --skip-arm s3-gemma-g2-neither.
+model = "gemma4-26b-a4b"
+seed = 0
+
+[[arm]]
+name = "s3-gemma-on"
+goals = ["g1", "g3", "g4", "g5", "g2"]
+
+# Optional: the other three cells of Gemma's g2 2x2 (s3-gemma-on is the fourth).
+[[arm]]
+name = "s3-gemma-g2-rule-only"
+goals = ["g2"]
+sets = ["guards.citations=false"]
+
+[[arm]]
+name = "s3-gemma-g2-guard-only"
+goals = ["g2"]
+sets = ["prompt_rules=[]"]
+
+[[arm]]
+name = "s3-gemma-g2-neither"
+goals = ["g2"]
+sets = ["prompt_rules=[]", "guards.citations=false"]

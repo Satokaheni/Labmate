@@ -1,0 +1,33 @@
+# S3 pod run, Qwen half (decision 014). From harness/:
+#   python bench/run.py matrix bench/plans/s3-qwen.toml --runs-dir bench/runs --date <date> ...
+# Goals run in first-appearance order (g1, g3, g4, g5, g2, e1), so e1 is last. The first four
+# arms are the base; s3-qwen-s2config is optional and is left out with
+# --skip-arm s3-qwen-s2config. The g2 2x2 for `run.py effects`, in its order: s3-qwen-on,
+# s3-qwen-g2-rule-only, s3-qwen-g2-guard-only, s3-qwen-g2-neither.
+model = "qwen38-27b"
+seed = 0
+
+[[arm]]
+name = "s3-qwen-on"
+goals = ["g1", "g3", "g4", "g5", "g2", "e1"]
+
+[[arm]]
+name = "s3-qwen-g2-rule-only"
+goals = ["g2"]
+sets = ["guards.citations=false"]
+
+[[arm]]
+name = "s3-qwen-g2-guard-only"
+goals = ["g2"]
+sets = ["prompt_rules=[]"]
+
+[[arm]]
+name = "s3-qwen-g2-neither"
+goals = ["g2"]
+sets = ["prompt_rules=[]", "guards.citations=false"]
+
+# Optional: the same-day S2 baseline, and e1 with S3's features off.
+[[arm]]
+name = "s3-qwen-s2config"
+goals = ["g1", "g3", "g4", "g5", "e1"]
+sets_file = "s2-config.sets"

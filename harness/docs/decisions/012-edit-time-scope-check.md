@@ -1,0 +1,72 @@
+# 012: An edit-time scope check
+
+Date: 2026-12-06
+
+## Question
+
+g1's prompt is "Review {ws}/ab_buggy.py for bugs, then fix the code and make sure it works." The workspace also holds three sibling fixtures, each with a `# bug:` comment. The check passes only if `average` is fixed and no other fixture changed. Qwen went 5/5 on g1 in S1 and 3/5 in S2.
+
+Both S2 misses went the same way: read `ab_buggy.py`, list the directory, read the three siblings, then edit all four files ("All four files contain bugs (with helpful comments). Let me fix each one."). No guard fired. What should the harness do?
+
+## Options
+
+- **A. Leave it.** The benchmark measures the model's overreach.
+- **B. A scope prompt rule,** switchable like the citation rule: change only what was asked, and report other problems instead of fixing them.
+- **C. A scope guard at `finish`:** refuse once when the run changed files the goal doesn't name.
+- **D. Change the fixtures.** This breaks comparability with S1 and S2.
+- **E. An edit-time scope check** (the second independent view's own option): refuse once, before it runs, the first edit to an existing file the goal doesn't name.
+
+## What the three harnesses do
+
+None has a scope rule or a scope mechanism.
+- **DeepSeek harness:** its edit tool requires a prior read and rejects an edit to a file changed since that read (`fs/fs-observation-policy/README.md:10`). That stops blind edits, not extra ones.
+- **prime-agent:** `opinionated.md` warns against over-engineering, but there is no "do only what was asked" rule. Its edit guard also only requires a read (`prime-agent-runtime/src/rlm/file_guard.py:1-12`). Its per-model prompt snippets (`prompts/layers/model_prompts.toml:7-9`) are where a Qwen-only rule would go.
+- **Claude Code:** the docs say Claude "tends to read a request conservatively and build the smallest thing" (https://code.claude.com/docs/en/best-practices.md). The nearest mechanism is a PreToolUse hook that can block edits to a path when the edit is attempted (https://code.claude.com/docs/en/hooks.md).
+
+All three rely on the model reading the request narrowly. Qwen at 4-bit didn't, in 2 of 5 S2 trials, so their silence says little for Labmate.
+
+## Pick
+
+"We will attempt the edit-time scope and if it fails do the scope prompt rule", by Zach, 2026-12-06: E now, and B if E fails.
+
+The controller's pick was B before the harness study and E after it. The Claude Code reader had also proposed a guard at edit time, and acting before the edit answers the first view's objection to C.
+
+The first independent view (before the study, blind to the controller's pick) chose A for S3, deciding on evidence: S3 plus a same-day baseline give 10 more Qwen g1 trials, and if 2 or more miss on scope, B goes in. It ruled out C: there is no undo, so a refusal at `finish` leaves the siblings changed and the check still fails. Its counter-argument against its own pick: g1's drop from 5 to 3 already trips the spec's regression rule ("no goal drops by 2 or more passes"), and scope matters for e1, whose prompt says "Do not change any other file". B is cheap and switchable.
+
+The second independent view (after the study, also blind) proposed E:
+- when the goal names a file, the first edit to each existing file that the goal doesn't name and the run didn't create is refused once; a repeat goes through;
+- new files are exempt, since g4 legitimately creates a test file;
+- switchable;
+- it also enforces e1's "Do not change any other file";
+- at edit time, because in S2 all four files were edited before `finish`, and "revert them" would mean an exact manual undo.
+
+Its counter-argument: no harness ships this, and a benchmark trap shaped it. Edits through `shell` (`sed -i`) get past it, and it changes what g1 measures.
+
+Built (Task 9, plus controller rulings):
+- **Named files:** the goal's file mentions, resolved in the workspace. A mentioned directory doesn't widen the set. When the goal names no file, the check is off for that goal.
+- **Created files:** paths the run's own `write_file` created.
+- An `edit_file` or `write_file` on an existing file that is neither named nor created is refused the first time for that path, before it runs: `The goal names <named files>; <path> is not one of them. If the goal needs this change, repeat the same call. Otherwise leave <path> alone and mention the problem in your answer.` The next edit to that path goes through.
+- A refusal is logged as a `scope` guard event with action `deny`, and counts as a failed tool call, not a guard refusal.
+- It runs before read-before-edit (also new in S3, Task 4: an edit to an existing file the model hasn't read since it last changed is refused, as in all three harnesses).
+- `guards.scope = false` turns it off.
+- **Known gap:** edits made through `shell` (`sed -i`, a heredoc) aren't seen.
+
+## What "it fails" means
+
+Fixed before the run, so S3 decides it. The scope check fails if either:
+- Qwen g1 still misses on scope in 2 or more of its 5 S3 trials;
+- it refuses an edit that a goal needed, and that cost a pass.
+
+## Fallback
+
+If the check fails, `prompts/scope.md` goes into `prompt_rules`, per Zach's pick. It ships switched off, and reads:
+
+> Change only what the goal asks for. If you notice other problems, mention them in your answer instead of fixing them.
+
+To try it on one run: `--set "prompt_rules=['prompts/cite_sources.md', 'prompts/scope.md']"`.
+
+## Measurement
+
+What S3 will show: scope `deny` events per goal, Qwen g1's misses on scope (and the scope-off g1 trials of `s3-qwen-s2config` if it runs), and any pass lost after a deny, e1 included.
+
+Measurement: pending the S3 run.

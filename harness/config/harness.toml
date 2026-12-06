@@ -1,6 +1,7 @@
 max_iterations = 40
 deadline_s = 600
 tool_result_chars = 16000
+tool_output_max_chars = 1000000
 shell_timeout_s = 120
 searxng_url = "http://127.0.0.1:8888"
 search_interval_ms = 1000
@@ -8,6 +9,8 @@ search_retry_ms = 5000
 tools = ["read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "find_symbol", "read_symbol", "shell", "run_tests", "web_search", "web_fetch"]
 system_prompt = "prompts/system.md"
 default_model = "qwen38-27b"
+# Fallback rules, shipped off: prompts/fail_loudly.md (decision 011) and prompts/scope.md
+# (decision 012). Add one here, or per run with --set, if S3 shows its check failing.
 prompt_rules = ["prompts/cite_sources.md"]
 
 [guards]
@@ -21,6 +24,15 @@ read_before_edit = true
 scope = true
 max_refusals = 2
 loop_repeat = 3
+# A shell run that exits 0 but prints one of these does not verify. [] restores S2's exit-0 rule.
+failure_markers = [
+  'Traceback \(most recent call last\)',
+  '(?i)\b\d* ?tests? failed\b',
+  '(?m)^FAILED\b',
+  '(?i)\b\d+ failed\b',
+  'test result: FAILED',
+  'panicked at',
+]
 
 [context]
 enabled = true

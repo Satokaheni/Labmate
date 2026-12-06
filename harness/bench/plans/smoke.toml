@@ -1,0 +1,26 @@
+# Plumbing smoke run on Claude (headless `claude -p` on the plan; no pod). From harness/:
+#   python bench/run.py matrix bench/plans/smoke.toml --runs-dir <scratch dir> --date <date>
+# smoke-trim's thresholds make stage 1 (trim) run; smoke-summary's are so low that stage 1
+# cannot get under them, and keep_recent=1 leaves stage 2 (summary) older turns to replace.
+model = "claude-code-haiku"
+seed = 0
+trials = 1
+
+[[arm]]
+name = "smoke-on"
+goals = ["g1", "g2", "g3", "g4", "g5"]
+
+[[arm]]
+name = "smoke-s2config"
+goals = ["g1"]
+sets_file = "s2-config.sets"
+
+[[arm]]
+name = "smoke-trim"
+goals = ["g2"]
+sets = ["context.compact_at=0.30", "context.compact_to=0.15"]
+
+[[arm]]
+name = "smoke-summary"
+goals = ["g2"]
+sets = ["context.compact_at=0.02", "context.compact_to=0.01", "context.keep_recent=1"]

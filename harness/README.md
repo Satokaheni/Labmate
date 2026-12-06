@@ -19,9 +19,9 @@ Flags of `labmate run`: `--workspace`, `--model`, `--config`, `--store`, `--set 
 
 Config lives in `harness/config/` (override with `--config` or `$LABMATE_CONFIG`):
 
-- `harness.toml`: iteration and time limits, tool list, default model, path of the system prompt.
-- `models.toml`: one table per model (endpoint, context window, token limits, samplers, thinking budget). Model-specific settings live here, not in code.
-- `prompts/`: the system prompt, and the optional rule files listed in `prompt_rules` (default: `prompts/cite_sources.md`).
+- `harness.toml`: iteration and time limits, tool list, default model, path of the system prompt, the `[guards]` and the `[context]` budget.
+- `models.toml`: one table per model (endpoint, context window, token limits, samplers, thinking budgets, including `summary_budget` for the context summary call). Model-specific settings live here, not in code.
+- `prompts/`: the system prompt, the context summary template (`summary.md`), and the optional rule files listed in `prompt_rules` (default: `prompts/cite_sources.md`). `fail_loudly.md` and `scope.md` ship switched off (decisions [011](docs/decisions/011-failure-text-blocks-verification.md) and [012](docs/decisions/012-edit-time-scope-check.md)).
 
 ### Overriding config per run (`--set`)
 
@@ -39,7 +39,9 @@ Guards are checks on the run's own tool calls, the files in the workspace and th
 
 | Guard | Switch | What it does |
 |---|---|---|
-| verification | `guards.verification` | After a code edit, `finish` is refused until a passing `run_tests`, or a `shell` command that runs a test runner, or an interpreter on a command naming an edited file, exiting 0, has happened since the last edit. A `shell` run counts only when its exit code is the runner's: the runner or interpreter is the first word of an `&&`-segment of the command's last statement, with no `|`, `||` or background `&` after it. A line ending in `&&`, `||` or `|` continues onto the next line, and `#` comments are ignored. After `max_refusals` refusals, the next unverified `finish` ends the run as `blocked`; the model's answer is kept in the result but marked "not verified". |
+| verification | `guards.verification` | After a code edit, `finish` is refused until a passing `run_tests`, or a `shell` command that runs a test runner, or an interpreter on a command naming an edited file, exiting 0, has happened since the last edit. A `shell` run counts only when its exit code is the runner's: the runner or interpreter is the first word of an `&&`-segment of the command's last statement, with no `|`, `||` or background `&` after it. A line ending in `&&`, `||` or `|` continues onto the next line, and `#` comments are ignored. A `shell` run that exits 0 still doesn't count when its output matches one of `guards.failure_markers` (a Python traceback, "tests failed", "N failed", `test result: FAILED`, `panicked at`; a count of `0` is ignored), and the refusal quotes the matched line; `guards.failure_markers = []` restores S2's rule. A no-op edit is not an edit. After `max_refusals` refusals, the next unverified `finish` ends the run as `blocked`; the model's answer is kept in the result but marked "not verified". |
+| read before edit | `guards.read_before_edit` | Before it runs, an `edit_file` or `write_file` on an existing file is refused unless the model has read it (`read_file` or `read_symbol`) or written it itself since it last changed. A read later masked by context trimming no longer counts. The refused call doesn't run and counts as a failed tool call, not a refusal. |
+| scope | `guards.scope` | Before it runs, the first edit to an existing file that the goal doesn't name and the run didn't create is refused once; repeating it goes through. Off for a goal that names no file. Edits made through `shell` aren't seen. Counted like read-before-edit. |
 | deliverable | `guards.deliverable` | If the goal names a file to produce and it is missing or empty, `finish` is refused once. |
 | research | `guards.research` | On a research goal, `finish` is refused once if no source was fetched. `guards.research_patterns` lists the regexes that mark a goal as research. |
 | citations | `guards.citations` | On any run that fetched or saw a URL with a path (research or not), `finish` is refused once if it cites fewer than 2 URLs the run fetched or saw. Bare `domain.tld/path` links count; arXiv ids do not. |
@@ -56,7 +58,7 @@ A tool that runs the project's tests (pytest, or `cargo test` for Rust) and retu
 `bench/` runs the same goals against any harness and any model.
 
 - g1: fix a bug in `ab_buggy.py`.
-- g2: research question (needs SearXNG, so pod only; judged by hand).
+- g2: research question (needs SearXNG, which runs on the Mac; judged blind).
 - g3: write a LaTeX paper skeleton.
 - g4: write tests for a factorial function and fix the bug.
 - g5: fix a bug in `ab_multi.py`.
@@ -115,9 +117,121 @@ python bench/run.py run --harness labmate --model gemma4-26b-a4b --goals g1,g2,g
   --out bench/runs/s2-gemma-on-<date> --server-info bench/.pod/server-info.json --price-per-hour <price>
 ```
 
+## S3
+
+### What S3 adds
+
+The harness features below, except the two bug fixes, are set in `harness.toml`, and `--set` changes them for one run. `bench/plans/s2-config.sets` holds the `--set` lines that switch S3's context budget, guards, markers and symbol tools off, for an S2 baseline arm.
+
+- **A context budget** (`[context]`, decision [010](docs/decisions/010-context-trim-then-summary.md)). The prompt room is `context_window - max_tokens`.
+  - Above `compact_at` (0.70) of it, old tool results become stubs until the estimate is down to `compact_to` (0.45). The last `keep_recent` (3) stay whole, and a `[context note]` lists the files changed, the last test run and the sources seen.
+  - If that isn't enough, one model call writes a summary from `prompts/summary.md`, using `summary_budget` and `summary_max_tokens`.
+  - A server overflow error compacts once and retries the turn.
+  - Each pass is a `compaction` event, and `labmate run --json` reports `compactions` and `summaries`. `context.enabled = false` sends history unchanged, as in S2.
+- **The full tool output in the event log** (`full_content`, up to `tool_output_max_chars`). History keeps the 16,000-char cap.
+- **`find_symbol` and `read_symbol`:** a tree-sitter index of Rust, Python, C# and TypeScript definitions, built on first use and refreshed by file time. Drop both from `tools` to remove them.
+- **Two pre-call guards,** read-before-edit and the scope check (decision [012](docs/decisions/012-edit-time-scope-check.md)), and **failure markers** for shell verification (decision [011](docs/decisions/011-failure-text-blocks-verification.md)). See the guards table above.
+- **Two bug fixes, always on:** a no-op edit is not an edit, and `web_search` reports a backend failure (no results with engines down, an HTTP 429 or 5xx, a connection error) as an error after one retry `search_retry_ms` later. It also spaces requests `search_interval_ms` apart.
+- **Only the model runs on the pod** (decision [013](docs/decisions/013-only-the-model-on-the-pod.md)). SearXNG, the harness, the bench, e1's cargo builds and judging run on the Mac.
+- **In the bench:**
+  - a canary search before every search trial: a trial that fails it is `search_down`, never runs, and is left out of every count;
+  - `searches` and `search_failures` per trial;
+  - `run.py matrix`, which runs several arms interleaved trial by trial;
+  - graded g2 verdicts, blind judging and `run.py effects`;
+  - e1's own limits (`sets` in `goals.toml`).
+
+### SearXNG on the Mac
+
+Everything lives under `$LABMATE_BENCH_DIR/searxng`. `$LABMATE_BENCH_DIR` is a folder outside the repo, which also holds e1's engine copy. Run from `harness/`:
+
+```bash
+export LABMATE_BENCH_DIR=<folder outside the repo>
+bash bench/search/searxng.sh install   # once: the commit in searxng.lock, a venv, settings.yml (downloads)
+bash bench/search/searxng.sh start     # 127.0.0.1:8888, the harness.toml searxng_url
+bash bench/search/searxng.sh status    # "ok" when a canary query returns results
+bash bench/search/searxng.sh stop
+```
+
+### The pod
+
+```bash
+# On the Mac, from harness/: rent the pod; the hard stop is armed for <hours> and checked.
+bash bench/pod/create_pod.sh <hours>   # prints POD <id> PRICE <$/h> PROJECTED <$>
+
+# Copy bench/pod/ to /root/work/pod/ on the pod (its SSH address is in the RunPod console). On the pod:
+#   BACKSTOP_MINUTES=<hours*60+15> bash /root/work/pod/setup.sh   # llama.cpp b12942 and the GGUFs; ends "setup done"
+#   bash /root/work/pod/serve.sh Qwen3.8-27B-UD-Q4_K_M.gguf       # writes /root/work/server-info.json
+# Copy /root/work/server-info.json back to bench/.pod/server-info.json. Then, on the Mac:
+bash bench/pod/tunnel.sh <ip> <ssh port>   # localhost:18000 -> the pod's llama-server
+
+# When the runs are done, delete the pod now instead of waiting for the hard stop:
+bash bench/pod/hard_stop.sh --now <pod id> 0
+```
+
+### S3 pod run
+
+Two plan files, one per model, each run with `run.py matrix`. Their optional arms (decision [014](docs/decisions/014-s3-measurement-arms.md)) are chosen at the go and left out with `--skip-arm <name>`: `s3-qwen-s2config` in the Qwen plan, and `s3-gemma-g2-rule-only`, `s3-gemma-g2-guard-only` and `s3-gemma-g2-neither` in the Gemma plan. `caffeinate -i` keeps the Mac awake while the harness, SearXNG and e1's cargo builds run on it. Run from `harness/`, with `LABMATE_BENCH_DIR` set and `searxng.sh status` saying `ok`.
+
+```bash
+# Qwen: g1, g3, g4, g5, the g2 2x2, then e1 last
+caffeinate -i bash -c 'python bench/run.py matrix bench/plans/s3-qwen.toml --runs-dir bench/runs --date <date> \
+  --server-info bench/.pod/server-info.json --price-per-hour <price>'
+
+# Switch the pod to Gemma. On the pod:
+#   bash /root/work/pod/serve.sh gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
+# Then copy /root/work/server-info.json back to bench/.pod/server-info.json again.
+
+# Gemma: g1, g3, g4, g5, then g2 last (with its optional 2x2)
+caffeinate -i bash -c 'python bench/run.py matrix bench/plans/s3-gemma.toml --runs-dir bench/runs --date <date> \
+  --server-info bench/.pod/server-info.json --price-per-hour <price>'
+
+python bench/run.py summarize bench/runs/s3-*-<date>
+```
+
+Each arm gets its own run directory, `bench/runs/<arm>-<date>`. A matrix stops every arm on a trial that exits 2, or after 3 `model_error` trials in a row across arms (context overflows excluded).
+
+### Judging g2 blind
+
+Start at the worktree root, not in `harness/`: the judge brief points at the rubrics by repo-relative path (`harness/bench/rubrics/...`).
+
+```bash
+# One blind set per model: answers and evidence under random ids, the map beside the set.
+python harness/bench/run.py blind harness/bench/runs/s3-blind-<date>/qwen \
+  harness/bench/runs/s3-qwen-on-<date> harness/bench/runs/s3-qwen-g2-rule-only-<date> \
+  harness/bench/runs/s3-qwen-g2-guard-only-<date> harness/bench/runs/s3-qwen-g2-neither-<date>
+```
+
+Each judge (a model from another family than the one judged, started at the worktree root) gets `harness/bench/rubrics/g2-judge-brief.md`, the blind folder `harness/bench/runs/s3-blind-<date>`, the set `qwen` and its ids. It writes `<judge>-verdicts.json` and `<judge>-notes.md` in the blind folder, and never opens `qwen-map.json`. Record its verdicts with:
+
+```bash
+python harness/bench/run.py unblind harness/bench/runs/s3-blind-<date>/<judge>-verdicts.json \
+  harness/bench/runs/s3-blind-<date>/qwen-map.json --judge <judge>
+```
+
+With several judges (as in S2: two judges split the set, each cross-checks some of the other's, and a third settles disagreements), record the deciding verdicts last: a later verdict for the same trial replaces the earlier one.
+
+### Main effects of the g2 2x2
+
+From `harness/`, the four runs in the order rule on and guard on, rule on and guard off, rule off and guard on, rule off and guard off:
+
+```bash
+python bench/run.py effects bench/runs/s3-qwen-on-<date> bench/runs/s3-qwen-g2-rule-only-<date> \
+  bench/runs/s3-qwen-g2-guard-only-<date> bench/runs/s3-qwen-g2-neither-<date>
+```
+
+It prints the rule and guard main effects and their interaction, for pass rate and for the share of supported claims, each with a bootstrap 95% interval, and leaves out `search_down` trials.
+
+### Plumbing smoke run on Claude
+
+No pod and no API key: `claude-code-haiku` runs headless `claude -p` on the Claude plan, with the CLAUDE* and ANTHROPIC_* environment removed. `smoke-trim` and `smoke-summary` use thresholds low enough to force stage 1 and stage 2 of the context budget. `claude_cli` ignores the summary call's token and thinking limits, so the summary text only shows that the path runs.
+
+```bash
+caffeinate -i bash -c 'python bench/run.py matrix bench/plans/smoke.toml --runs-dir <scratch dir> --date <date>'
+```
+
 ## Results
 
-Each cell is passes out of 5 with the Wilson 95% interval. Run output (answers, traces, judge notes) stays local in `bench/runs/`, which is gitignored.
+Each cell is passes out of 5 (3 for e1) with the Wilson 95% interval. Run output (answers, traces, judge notes) stays local in `bench/runs/`, which is gitignored.
 
 | Stage | Model | g1 | g2 | g3 | g4 | g5 | e1 | notes |
 |---|---|---|---|---|---|---|---|---|
@@ -125,13 +239,18 @@ Each cell is passes out of 5 with the Wilson 95% interval. Run output (answers, 
 | S2, guards on | Qwen3.8-27B UD-Q4_K_M | 3/5 [0.23, 0.88] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-qwen-on-2026-12-05` at 9e4afd3: llama.cpp b12942, 65,536-token slot, RTX A6000, 29 min. The g1 misses are scope creep (it also fixed the sibling files); no guard was involved. 0 verification refusals, 1 citations refusal. g2 by majority of three blind judges; 2 of 5 failed narrowly. |
 | S2, guards off | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-off-2026-12-05` (`guards.enabled=false`, no prompt rule), 14 min. g2 is invalid: the pod's search backend returned nothing (decision 008). |
 | S2, guards on | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-on-2026-12-05`, 25 min. 1 verification refusal (g1-t1; it ran its check again and passed). g2 is invalid, as above. |
+| S3, all on | Qwen3.8-27B UD-Q4_K_M | pending | pending | pending | pending | pending | pending | arm `s3-qwen-on`. |
+| S3, S2 config | Qwen3.8-27B UD-Q4_K_M | pending | not in arm | pending | pending | pending | pending | arm `s3-qwen-s2config` (`bench/plans/s2-config.sets`); optional, runs only if picked at the go. |
+| S3, all on | Gemma 4 26B-A4B UD-Q4_K_XL | pending | pending | pending | pending | pending | not run | arm `s3-gemma-on`. |
 
 S2's g2 2x2 on Qwen: prompt rule + guard 0/5 (the S2 Qwen row), prompt rule only 0/5, guard only and neither invalid (search was down). See decisions [007](docs/decisions/007-citations-prompt-rule-and-guard.md) and [008](docs/decisions/008-s2-measurement-arms.md).
+
+S3's g2 2x2 on Qwen (`s3-qwen-on`'s g2 plus the rule-only, guard-only and neither arms): pending, read as main effects with `run.py effects`, with each answer's supported-claim share beside pass/fail. Gemma's 2x2 is optional (decision [014](docs/decisions/014-s3-measurement-arms.md)).
 
 A difference is claimed only where the intervals separate.
 
 ## Links
 
 - Design: [docs/superpowers/specs/2026-12-04-rust-harness-design.md](../docs/superpowers/specs/2026-12-04-rust-harness-design.md)
-- Plan (S0 and S1): [docs/superpowers/plans/2026-12-04-rust-harness-s0-s1.md](../docs/superpowers/plans/2026-12-04-rust-harness-s0-s1.md)
-- Decisions: `docs/decisions/` ([001](docs/decisions/001-rewrite-from-scratch.md), [002](docs/decisions/002-rust-over-typescript.md), [003](docs/decisions/003-native-json-tools.md), [004](docs/decisions/004-thinking-budget-on-every-request.md), [005](docs/decisions/005-claude-for-plumbing-tests.md), [006](docs/decisions/006-what-counts-as-verified.md), [007](docs/decisions/007-citations-prompt-rule-and-guard.md), [008](docs/decisions/008-s2-measurement-arms.md), [009](docs/decisions/009-pod-side-backstop.md))
+- Plans: [S0 and S1](../docs/superpowers/plans/2026-12-04-rust-harness-s0-s1.md), [S2](../docs/superpowers/plans/2026-12-05-rust-harness-s2.md), [S3](../docs/superpowers/plans/2026-12-06-rust-harness-s3.md)
+- Decisions: `docs/decisions/` ([001](docs/decisions/001-rewrite-from-scratch.md), [002](docs/decisions/002-rust-over-typescript.md), [003](docs/decisions/003-native-json-tools.md), [004](docs/decisions/004-thinking-budget-on-every-request.md), [005](docs/decisions/005-claude-for-plumbing-tests.md), [006](docs/decisions/006-what-counts-as-verified.md), [007](docs/decisions/007-citations-prompt-rule-and-guard.md), [008](docs/decisions/008-s2-measurement-arms.md), [009](docs/decisions/009-pod-side-backstop.md), [010](docs/decisions/010-context-trim-then-summary.md), [011](docs/decisions/011-failure-text-blocks-verification.md), [012](docs/decisions/012-edit-time-scope-check.md), [013](docs/decisions/013-only-the-model-on-the-pod.md), [014](docs/decisions/014-s3-measurement-arms.md))
