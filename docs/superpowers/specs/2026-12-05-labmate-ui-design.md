@@ -1,6 +1,6 @@
 # Labmate's desktop app: design
 
-Status: draft, awaiting Zach's approval (2026-12-06).
+Status: approved by Zach (2026-12-06).
 Branch `labmate-ui`, worktree `.claude/worktrees/labmate-ui`, cut from `labmate-rs` at 9e4afd3.
 
 "(my call)" marks a choice I made that Zach hasn't confirmed. Everything else he decided or said.
