@@ -313,7 +313,7 @@ def test_verify_reads_the_test_count(tmp_path, monkeypatch):
     assert make_e1.verify() == 1
 
 
-def test_cargo_runs_in_its_own_session_with_a_timeout(tmp_path):
+def test_cargo_runs_in_its_own_session_with_a_timeout(tmp_path, monkeypatch):
     import make_e1
 
     pidfile = tmp_path / "child.pid"
@@ -321,12 +321,8 @@ def test_cargo_runs_in_its_own_session_with_a_timeout(tmp_path):
     script = tmp_path / "cargo"
     script.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {pidfile}\nwait\n")
     script.chmod(0o755)
-    old = os.environ["PATH"]
-    os.environ["PATH"] = f"{tmp_path}:{old}"
-    try:
-        res = make_e1._cargo(tmp_path / "engine", "test", timeout=1)
-    finally:
-        os.environ["PATH"] = old
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    res = make_e1._cargo(tmp_path / "engine", "test", timeout=1)
     assert res.returncode != 0 and "timed out" in res.stderr
     pid = int(pidfile.read_text())
     deadline = time.monotonic() + 8
