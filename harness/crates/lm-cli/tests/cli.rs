@@ -54,6 +54,9 @@ impl Respond for Seq {
     }
 }
 
+/// The stage 2 instruction every test config ships.
+const SUMMARY_MD: &str = "Summarize the work so far.\n";
+
 struct Env {
     rt: Runtime,
     server: MockServer,
@@ -95,6 +98,7 @@ impl Env {
             "You work in {workspace}.",
         )
         .unwrap();
+        std::fs::write(dir.path().join("config/prompts/summary.md"), SUMMARY_MD).unwrap();
         Env { rt, server, dir }
     }
 
@@ -218,6 +222,94 @@ fn run_json_reports_compactions() {
         "{body}"
     );
     assert!(body.contains("[context note]"), "{body}");
+}
+
+#[test]
+fn run_json_reports_summaries() {
+    let write = |n: u32| json!({"path": format!("f{n}.txt"), "content": "a"});
+    let env = Env::new(
+        10,
+        vec![
+            tool_usage("c1", "write_file", write(1), 1500),
+            tool_usage("c2", "write_file", write(2), 1600),
+            text("## Goal\nmake files"),
+            tool("c4", "finish", json!({"answer":"ok"})),
+        ],
+    );
+    std::fs::write(
+        env.config().join("models.toml"),
+        format!(
+            "[mock]\nprovider = \"openai\"\nbase_url = \"{}/v1\"\ncontext_window = 8192\nmax_tokens = 1000\nsummary_budget = 64\nmax_attempts = 1\nrequest_timeout_s = 60\n",
+            env.server.uri()
+        ),
+    )
+    .unwrap();
+    // A tiny trigger, and results too short to trim: the third request is the summary.
+    let out = env
+        .run_cmd("make files")
+        .args(["--set", "context.compact_at=0.02"])
+        .args(["--set", "context.compact_to=0.01"])
+        .args(["--set", "context.keep_recent=1"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = stdout_json(&out);
+    assert_eq!(v["status"], "done");
+    assert_eq!(v["summaries"], 1);
+    assert_eq!(v["model_calls"], 4);
+    let reqs = env.requests();
+    assert_eq!(
+        (
+            reqs[0]["max_tokens"].clone(),
+            reqs[0]["thinking_budget_tokens"].clone()
+        ),
+        (json!(1000), json!(0))
+    );
+    // The summary call: summary.md last, the context's token cap, the model's summary budget.
+    let sum = &reqs[2];
+    assert_eq!(sum["max_tokens"], 2048);
+    assert_eq!(sum["thinking_budget_tokens"], 64);
+    let msgs = sum["messages"].as_array().unwrap();
+    assert_eq!(msgs.last().unwrap()["content"], SUMMARY_MD.trim_end());
+    // The next loop request carries the summary after the goal.
+    let goal = reqs[3]["messages"][1]["content"].as_str().unwrap();
+    assert_eq!(
+        goal,
+        "make files\n\n[summary of earlier work, written by the model]\n## Goal\nmake files"
+    );
+    assert_eq!(reqs[3]["max_tokens"], 1000);
+    assert!(trace(&env).contains("compaction  summary: about"));
+}
+
+#[test]
+fn missing_summary_prompt_is_exit_2_unless_context_is_off() {
+    let env = Env::new(2, vec![text("ok")]);
+    std::fs::remove_file(env.config().join("prompts/summary.md")).unwrap();
+    let out = env.run_cmd("g").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("cannot read") && err.contains("summary.md"),
+        "{err}"
+    );
+    assert!(env.requests().is_empty());
+    // Context off: the file is never needed.
+    let out = env
+        .run_cmd("g")
+        .args(["--set", "context.enabled=false"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

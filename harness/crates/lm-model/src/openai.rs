@@ -19,6 +19,8 @@ pub struct OpenAiClient {
     http: reqwest::Client,
     url: String,
     api_key: Option<String>,
+    /// The body field that carries the thinking budget.
+    thinking_field: String,
     base_body: serde_json::Map<String, Value>,
     max_attempts: u32,
     timeout: Duration,
@@ -64,6 +66,7 @@ impl OpenAiClient {
             http,
             url: format!("{}/chat/completions", cfg.base_url.trim_end_matches('/')),
             api_key,
+            thinking_field: cfg.thinking_field.clone(),
             base_body: body,
             max_attempts: cfg.max_attempts.max(1),
             timeout: Duration::from_secs(cfg.request_timeout_s),
@@ -72,6 +75,12 @@ impl OpenAiClient {
 
     fn body(&self, req: &ChatRequest) -> Value {
         let mut b = self.base_body.clone();
+        if let Some(m) = req.max_tokens {
+            b.insert("max_tokens".into(), json!(m));
+        }
+        if let Some(t) = req.thinking_budget {
+            b.insert(self.thinking_field.clone(), json!(t));
+        }
         b.insert(
             "messages".into(),
             Value::Array(req.messages.iter().map(message_json).collect()),

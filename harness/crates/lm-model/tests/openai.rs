@@ -25,6 +25,7 @@ fn cfg(base: &str) -> ModelConfig {
         chat_template_kwargs: None,
         max_attempts: 3,
         request_timeout_s: 30,
+        summary_budget: 0,
     }
 }
 
@@ -32,6 +33,8 @@ fn req() -> ChatRequest {
     ChatRequest {
         messages: vec![Message::User { text: "hi".into() }],
         tools: vec![],
+        max_tokens: None,
+        thinking_budget: None,
     }
 }
 
@@ -91,6 +94,81 @@ async fn request_carries_thinking_budget_and_max_tokens() {
     assert_eq!(body["stream"], true);
     assert_eq!(body["stream_options"]["include_usage"], true);
     assert_eq!(body["messages"][0]["role"], "user");
+}
+
+#[tokio::test]
+async fn request_overrides_replace_model_defaults() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(sse_resp(sse(
+            &[r#"{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}"#],
+            true,
+        )))
+        .mount(&server)
+        .await;
+    // A model whose thinking control goes under another name: the override uses that name too.
+    let mut c = cfg(&server.uri());
+    c.thinking_field = "reasoning_budget".into();
+    let client = client_for(&c).unwrap();
+    let mut request = req();
+    request.max_tokens = Some(2048);
+    request.thinking_budget = Some(512);
+    let mut cb = |_d: Delta| {};
+    client
+        .chat(&request, &CancellationToken::new(), &mut cb)
+        .await
+        .unwrap();
+    let reqs = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    assert_eq!(body["max_tokens"], 2048);
+    assert_eq!(body["reasoning_budget"], 512);
+    assert!(body.get("thinking_budget_tokens").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn llama_cpp_overflow_text_is_recognized() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(
+            r#"{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error","n_prompt_tokens":70000,"n_ctx":65536}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let (r, _) = run(&server, &cfg(&server.uri())).await;
+    let e = r.unwrap_err();
+    assert!(
+        matches!(e, ModelError::Terminal { status: 400, .. }),
+        "{e:?}"
+    );
+    assert!(e.is_context_overflow(), "{e}");
+    // Other servers' wording, in any case, and in any kind of error.
+    for text in [
+        "input is longer than the model's Context Length",
+        "CONTEXT SIZE exceeded",
+        "prompt does not fit the maximum context of this model",
+    ] {
+        let e = ModelError::Terminal {
+            status: 400,
+            body: text.into(),
+        };
+        assert!(e.is_context_overflow(), "{text}");
+    }
+    let mid_stream = ModelError::Stream {
+        message: "the request exceeds the available context size".into(),
+    };
+    assert!(mid_stream.is_context_overflow());
+    let retried = ModelError::Exhausted {
+        attempts: 3,
+        last: "HTTP 500: the request exceeds the available context size, try increasing it".into(),
+    };
+    assert!(retried.is_context_overflow());
+    // Not overflows.
+    let other = ModelError::Terminal {
+        status: 400,
+        body: "invalid tool schema".into(),
+    };
+    assert!(!other.is_context_overflow());
+    assert!(!ModelError::Cancelled.is_context_overflow());
 }
 
 #[tokio::test]
@@ -350,6 +428,8 @@ async fn auth_and_message_shapes_are_sent() {
             description: "d".into(),
             parameters: serde_json::json!({"type":"object"}),
         }],
+        max_tokens: None,
+        thinking_budget: None,
     };
     let mut cb = |_d: Delta| {};
     client

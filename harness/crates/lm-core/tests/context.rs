@@ -6,9 +6,10 @@ use common::*;
 use lm_core::agent::{Agent, RunResult, Status};
 use lm_core::config::HarnessConfig;
 use lm_core::context::{
-    Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUPERSEDED, place_note, request_chars, trim,
+    Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUMMARY_LABEL, SUPERSEDED, place_note,
+    request_chars, trim,
 };
-use lm_model::{Message, ToolCall, ToolSpec};
+use lm_model::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use lm_store::{EventKind, EventRow, Store};
 use lm_tools::{Registry, Tool, ToolCtx, ToolOutput};
 use serde_json::{Value, json};
@@ -415,7 +416,7 @@ fn place_note_appends_to_a_trailing_user_message_else_adds_one() {
 
 // ---- agent -------------------------------------------------------------------------------
 
-/// Returns 2000 chars.
+/// Returns 2000 chars, or `chars` when the arguments give it.
 struct BigTool;
 
 #[async_trait::async_trait]
@@ -427,8 +428,9 @@ impl Tool for BigTool {
             parameters: json!({"type": "object", "properties": {}}),
         }
     }
-    async fn call(&self, _args: Value, _ctx: &ToolCtx) -> ToolOutput {
-        ToolOutput::ok("x".repeat(2000))
+    async fn call(&self, args: Value, _ctx: &ToolCtx) -> ToolOutput {
+        let n = args.get("chars").and_then(Value::as_u64).unwrap_or(2000);
+        ToolOutput::ok("x".repeat(n as usize))
     }
 }
 
@@ -496,16 +498,17 @@ impl Env {
 /// `n` big_tool calls with distinct arguments and ids, then finish. Token usage is the true
 /// request size at 2 chars per token.
 fn big_run(n: usize) -> FakeModel {
-    let mut script: Vec<_> = (0..n)
-        .map(|i| {
-            with_call_id(
-                calls(&[("big_tool", &format!("{{\"n\":{i}}}"))]),
-                &format!("t{i}"),
-            )
-        })
-        .collect();
+    let mut script: Vec<_> = (0..n).map(big).collect();
     script.push(finish("done"));
     FakeModel::new(script).with_chars_per_token(2)
+}
+
+/// One big_tool call (2,000 chars back) with id `t<i>`.
+fn big(i: usize) -> ChatResponse {
+    with_call_id(
+        calls(&[("big_tool", &format!("{{\"n\":{i}}}"))]),
+        &format!("t{i}"),
+    )
 }
 
 fn compactions(tl: &[EventRow]) -> Vec<&EventRow> {
@@ -805,4 +808,488 @@ async fn masked_first_read_does_not_forget_a_visible_reread() {
     );
     let (e2, is_error) = get("e2");
     assert!(!is_error, "{e2}");
+}
+
+// ---- stage 2: the summary backstop ---------------------------------------------------------
+
+const SUMMARY_PROMPT: &str = "Summarize the work so far in the fixed sections.";
+const SUMMARY_TEXT: &str = "## Goal\ngoal\n## Done so far\ncalled big_tool many times";
+
+/// One turn in which the model writes 1,000 chars of text and calls big_tool for 2 chars.
+/// Nothing in it can be trimmed: the result is shorter than its stub would be.
+fn chatty(i: usize) -> ChatResponse {
+    let args = format!("{{\"n\":{i},\"chars\":2}}");
+    with_text(
+        with_call_id(calls(&[("big_tool", &args)]), &format!("t{i}")),
+        &"y".repeat(1000),
+    )
+}
+
+/// `n` chatty turns, then finish. Summary requests get `SUMMARY_TEXT`.
+fn chatty_run(n: usize) -> FakeModel {
+    let mut script: Vec<_> = (0..n).map(chatty).collect();
+    script.push(finish("done"));
+    FakeModel::new(script)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT))
+}
+
+/// Positions in `reqs` of the summary requests: the only ones that set `max_tokens`.
+fn summary_at(reqs: &[ChatRequest]) -> Vec<usize> {
+    (0..reqs.len())
+        .filter(|&i| reqs[i].max_tokens.is_some())
+        .collect()
+}
+
+fn stage<'a>(tl: &'a [EventRow], name: &str) -> Vec<&'a EventRow> {
+    compactions(tl)
+        .into_iter()
+        .filter(|e| e.payload["stage"] == name)
+        .collect()
+}
+
+fn summarizing(env: &Env, model: FakeModel, c: HarnessConfig) -> Agent {
+    env.agent(model, c)
+        .with_context_limits(12_000, 2_000, 0)
+        .with_summary_prompt(SUMMARY_PROMPT.into())
+}
+
+/// The goal message's text once a summary has replaced the earlier turns.
+fn summarized_goal() -> String {
+    format!("goal\n\n{SUMMARY_LABEL}\n{SUMMARY_TEXT}")
+}
+
+#[tokio::test]
+async fn summary_runs_only_when_trimming_is_not_enough() {
+    // Trimming alone gets under the trigger: no summary call.
+    let env = Env::new();
+    let model = big_run(12).with_summary(text(SUMMARY_TEXT));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.compactions >= 1);
+    assert_eq!(r.stats.summaries, 0);
+    assert!(summary_at(&model.requests()).is_empty());
+    assert!(stage(&env.timeline(&r), "summary").is_empty());
+
+    // Nothing can be trimmed, and the twelve kept turns alone stay above the 7,000 trigger: a
+    // summary runs, and the next one waits for the growth a trim pass would wait for.
+    let env = Env::new();
+    let model = chatty_run(24);
+    let mut c = cfg();
+    c.context.keep_recent = 12;
+    let r = summarizing(&env, model.clone(), c)
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert_eq!(r.stats.compactions, 0, "nothing was trimmed");
+    let tl = env.timeline(&r);
+    let sums = stage(&tl, "summary");
+    assert!(sums.len() >= 2, "{} summaries", sums.len());
+    assert_eq!(r.stats.summaries as usize, sums.len());
+    for s in &sums {
+        let before = s.payload["estimate_before"].as_u64().unwrap();
+        let after = s.payload["estimate_after"].as_u64().unwrap();
+        assert!(before > 7000 && after < before, "{}", s.payload);
+        assert_eq!(s.payload["limit"], 10_000);
+    }
+    for pair in sums.windows(2) {
+        let end = pair[0].payload["estimate_after"].as_u64().unwrap();
+        let next = pair[1].payload["estimate_before"].as_u64().unwrap();
+        assert!(next >= end + 2500 || next > 10_000, "{end} -> {next}");
+        let loop_requests = tl
+            .iter()
+            .filter(|e| {
+                e.kind == EventKind::ModelRequest
+                    && e.payload.get("purpose").is_none()
+                    && e.seq > pair[0].seq
+                    && e.seq < pair[1].seq
+            })
+            .count();
+        assert!(
+            loop_requests >= 2,
+            "{loop_requests} turns between summaries"
+        );
+    }
+    // A summary is a model call like any other.
+    assert_eq!(r.stats.model_calls as usize, model.requests().len());
+}
+
+#[tokio::test]
+async fn summary_request_reuses_the_history_prefix() {
+    let env = Env::new();
+    let model = chatty_run(24);
+    let mut c = cfg();
+    c.context.keep_recent = 12;
+    c.context.summary_max_tokens = 1500;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 77)
+        .with_summary_prompt(SUMMARY_PROMPT.into());
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let reqs = model.requests();
+    let at = summary_at(&reqs);
+    assert!(at.len() >= 2, "{} summaries", at.len());
+    for &i in &at {
+        let (prev, sum) = (&reqs[i - 1], &reqs[i]);
+        // The loop request before it keeps the model's own settings.
+        assert_eq!((prev.max_tokens, prev.thinking_budget), (None, None));
+        assert_eq!(
+            (sum.max_tokens, sum.thinking_budget),
+            (Some(1500), Some(77))
+        );
+        let n = prev.messages.len();
+        assert!(sum.messages.len() > n);
+        assert_eq!(
+            sum.messages[..n],
+            prev.messages[..],
+            "the summary request starts with the last request"
+        );
+        assert_eq!(sum.tools, prev.tools);
+        match sum.messages.last() {
+            Some(Message::User { text }) => assert!(text.ends_with(SUMMARY_PROMPT), "{text}"),
+            other => panic!("expected the instruction last, got {other:?}"),
+        }
+    }
+    // Logged as model calls, marked as summaries.
+    let tl = env.timeline(&r);
+    let marked = |kind: EventKind| {
+        tl.iter()
+            .filter(|e| e.kind == kind && e.payload["purpose"] == "summary")
+            .collect::<Vec<_>>()
+    };
+    let requests = marked(EventKind::ModelRequest);
+    assert_eq!(requests.len(), at.len());
+    assert_eq!(requests[0].payload["max_tokens"], 1500);
+    assert_eq!(requests[0].payload["thinking_budget"], 77);
+    assert_eq!(marked(EventKind::ModelResponse).len(), at.len());
+}
+
+/// Every tool call is answered right after its assistant message, in order; no two user
+/// messages sit next to each other; the system prompt and the goal stay first.
+fn assert_valid(messages: &[Message]) {
+    assert!(matches!(&messages[0], Message::System { .. }));
+    assert!(matches!(&messages[1], Message::User { text } if text.starts_with("goal")));
+    let mut pending: std::collections::VecDeque<&str> = Default::default();
+    for (i, m) in messages.iter().enumerate() {
+        match m {
+            Message::Assistant { tool_calls, .. } => {
+                assert!(pending.is_empty(), "unanswered calls before message {i}");
+                pending = tool_calls.iter().map(|t| t.id.as_str()).collect();
+            }
+            Message::ToolResult { call_id, .. } => {
+                assert_eq!(pending.pop_front(), Some(call_id.as_str()), "message {i}");
+            }
+            Message::User { .. } => {
+                assert!(pending.is_empty(), "user message {i} splits a turn");
+                assert!(
+                    !matches!(messages[i - 1], Message::User { .. }),
+                    "two user messages in a row at {i}"
+                );
+            }
+            Message::System { .. } => assert_eq!(i, 0),
+        }
+    }
+    assert!(pending.is_empty());
+}
+
+fn assistants(messages: &[Message]) -> Vec<&Message> {
+    messages
+        .iter()
+        .filter(|m| matches!(m, Message::Assistant { .. }))
+        .collect()
+}
+
+#[tokio::test]
+async fn history_after_summary_keeps_goal_and_recent_turns_valid() {
+    let env = Env::new();
+    // Each turn: 1,000 chars of text (never trimmed), a 2,000-char result (trimmed) and a
+    // 2-char one (too short to trim). An empty reply early on leaves a nudge in history.
+    let turn = |i: usize| {
+        let mut r = calls(&[
+            ("big_tool", &format!("{{\"n\":{i}}}")),
+            ("big_tool", &format!("{{\"n\":{i},\"chars\":2}}")),
+        ]);
+        r.tool_calls[0].id = format!("t{i}a");
+        r.tool_calls[1].id = format!("t{i}b");
+        with_text(r, &"y".repeat(1000))
+    };
+    let mut script = vec![turn(0), text("")];
+    script.extend((1..16).map(turn));
+    script.push(finish("done"));
+    let model = FakeModel::new(script)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT));
+    let mut c = cfg();
+    c.context.keep_recent = 3;
+    let r = summarizing(&env, model.clone(), c)
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.summaries >= 2, "{} summaries", r.stats.summaries);
+    let reqs = model.requests();
+    for req in &reqs {
+        assert_valid(&req.messages);
+    }
+    let mut merged = 0;
+    for i in summary_at(&reqs) {
+        let (sum, next) = (&reqs[i], &reqs[i + 1]);
+        // The history the summary was asked for: the request without its instruction.
+        let mut history = sum.messages.clone();
+        let Some(Message::User { text }) = history.last_mut() else {
+            panic!("no instruction")
+        };
+        if text == SUMMARY_PROMPT {
+            history.pop();
+        } else {
+            merged += 1;
+            assert!(text.contains(NOTE_PREFIX), "{text}");
+            *text = text
+                .strip_suffix(&format!("\n\n{SUMMARY_PROMPT}"))
+                .unwrap()
+                .into();
+        }
+        // The goal is first and verbatim, with only the latest summary after it.
+        assert_eq!(next.messages[0], history[0]);
+        assert_eq!(
+            next.messages[1],
+            Message::User {
+                text: summarized_goal()
+            }
+        );
+        // Then the last three turns, untouched, and a fresh note.
+        assert!(matches!(next.messages[2], Message::Assistant { .. }));
+        let kept = assistants(&history);
+        assert_eq!(assistants(&next.messages), kept[kept.len() - 3..]);
+        match next.messages.last() {
+            Some(Message::User { text }) => assert!(text.contains(NOTE_PREFIX), "{text}"),
+            other => panic!("expected a note last, got {other:?}"),
+        }
+    }
+    // At least once, the trim in the same pass left its note last, and the instruction joined it.
+    assert!(merged >= 1);
+}
+
+#[tokio::test]
+async fn summary_forgets_the_reads_it_removes() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "hi\n").unwrap();
+    let mut script = vec![with_call_id(
+        calls(&[("read_file", "{\"path\":\"a.txt\"}")]),
+        "rd",
+    )];
+    script.extend((0..14).map(chatty));
+    script.push(with_call_id(
+        calls(&[(
+            "edit_file",
+            "{\"path\":\"a.txt\",\"old_string\":\"hi\",\"new_string\":\"HI\"}",
+        )]),
+        "ed",
+    ));
+    script.push(finish("done"));
+    let model = FakeModel::new(script)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.summaries >= 1);
+    // The read was too short to trim, so only the summary took it out of view.
+    assert_eq!(r.stats.compactions, 0);
+    let last = model.requests().pop().unwrap();
+    let edit = last
+        .messages
+        .iter()
+        .find_map(|m| match m {
+            Message::ToolResult {
+                call_id,
+                content,
+                is_error,
+            } if call_id == "ed" => Some((content.clone(), *is_error)),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        edit.1 && edit.0.contains("Read a.txt before editing it"),
+        "{edit:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.ws().join("a.txt")).unwrap(),
+        "hi\n"
+    );
+}
+
+#[tokio::test]
+async fn empty_summary_ends_blocked() {
+    let env = Env::new();
+    // The reply has a tool call but no text: the call is ignored, and there is no summary.
+    let model = chatty_run(24).with_summary(calls(&[("big_tool", "{}")]));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Blocked);
+    assert!(
+        r.answer
+            .contains("context window full: the summary call returned no text"),
+        "{}",
+        r.answer
+    );
+    assert_eq!(r.stats.summaries, 0);
+    let reqs = model.requests();
+    assert_eq!(
+        summary_at(&reqs),
+        vec![reqs.len() - 1],
+        "it stops at the summary"
+    );
+    let tl = env.timeline(&r);
+    assert!(stage(&tl, "summary").is_empty());
+    assert!(tl.iter().any(|e| e.kind == EventKind::Budget
+        && e.payload["reason"] == "context window full: the summary call returned no text"));
+}
+
+// ---- overflow retry ------------------------------------------------------------------------
+
+/// Assistant messages in a request: the turns it has seen.
+fn turns(req: &ChatRequest) -> usize {
+    assistants(&req.messages).len()
+}
+
+#[tokio::test]
+async fn overflow_error_compacts_and_retries_once() {
+    // Four big results are about 5,700 tokens: under the 7,000 trigger, but the server's real
+    // window is smaller. Each overflow trims to the 4,500 target and retries that turn.
+    let env = Env::new();
+    let steps = vec![
+        Step::Reply(big(0)),
+        Step::Reply(big(1)),
+        Step::Reply(big(2)),
+        Step::Reply(big(3)),
+        overflow(),
+        Step::Reply(big(4)),
+        overflow(),
+        Step::Reply(finish("done")),
+    ];
+    let model = FakeModel::steps(steps)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let tl = env.timeline(&r);
+    let ovf = stage(&tl, "overflow");
+    assert_eq!(ovf.len(), 2, "one per turn");
+    for e in &ovf {
+        let p = &e.payload;
+        assert!(p["masked_results"].as_u64().unwrap() >= 1, "{p}");
+        let after = p["estimate_after"].as_u64().unwrap();
+        assert!(
+            after < p["estimate_before"].as_u64().unwrap() && after <= 4500 + 300,
+            "{p}"
+        );
+        assert_eq!(p["summarized"], false);
+        assert!(
+            p["error"]
+                .as_str()
+                .unwrap()
+                .contains("exceeds the available context size"),
+            "{p}"
+        );
+    }
+    assert_eq!(r.stats.summaries, 0);
+    let reqs = model.requests();
+    assert_eq!(reqs.len(), 8);
+    assert_eq!(r.stats.model_calls, 8, "the rejected calls count too");
+    // The retry is the same turn, with more results stubbed.
+    let stubs = |req: &ChatRequest| {
+        req.messages
+            .iter()
+            .filter(|m| matches!(m, Message::ToolResult { content, .. } if content.starts_with(STUB_PREFIX)))
+            .count()
+    };
+    for (rejected, retry) in [(4, 5), (6, 7)] {
+        assert_eq!(turns(&reqs[rejected]), turns(&reqs[retry]));
+        assert!(stubs(&reqs[retry]) > stubs(&reqs[rejected]));
+    }
+
+    // When trimming cannot get under the trigger, the recovery summarizes before the retry.
+    // A first run finds where the first summary falls; the second rejects the turn after it,
+    // while the twelve kept turns hold the prompt above the trigger.
+    let mut c = cfg();
+    c.context.keep_recent = 12;
+    let probe = Env::new();
+    let model = chatty_run(24);
+    summarizing(&probe, model.clone(), c.clone())
+        .run("goal", probe.ws(), CancellationToken::new())
+        .await;
+    let first = summary_at(&model.requests())[0];
+    let mut steps: Vec<Step> = (0..24).map(|i| Step::Reply(chatty(i))).collect();
+    steps.push(Step::Reply(finish("done")));
+    steps.insert(first + 1, overflow());
+    let model = FakeModel::steps(steps)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT));
+    let env = Env::new();
+    let r = summarizing(&env, model.clone(), c)
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let tl = env.timeline(&r);
+    let ovf = stage(&tl, "overflow");
+    assert_eq!(ovf.len(), 1);
+    assert_eq!(ovf[0].payload["summarized"], true, "{}", ovf[0].payload);
+    assert!(ovf[0].payload["estimate_before"].as_u64().unwrap() > 7000);
+    // Its summary is logged just before it, and the retry carries it.
+    let sums = stage(&tl, "summary");
+    let own = sums.iter().rev().find(|s| s.seq < ovf[0].seq).unwrap();
+    assert!(
+        tl.iter()
+            .filter(|e| e.seq > own.seq && e.seq < ovf[0].seq)
+            .all(|e| e.kind != EventKind::ModelRequest)
+    );
+    let reqs = model.requests();
+    let rejected = (0..reqs.len())
+        .filter(|&i| reqs[i].max_tokens.is_none())
+        .nth(first + 1)
+        .unwrap();
+    let retry = &reqs[rejected + 2];
+    assert!(reqs[rejected + 1].max_tokens.is_some(), "summary between");
+    assert_eq!(
+        retry.messages[1],
+        Message::User {
+            text: summarized_goal()
+        }
+    );
+}
+
+#[tokio::test]
+async fn second_overflow_ends_blocked() {
+    let env = Env::new();
+    let steps = vec![
+        Step::Reply(big(0)),
+        Step::Reply(big(1)),
+        overflow(),
+        overflow(),
+        Step::Reply(finish("never")),
+    ];
+    let model = FakeModel::steps(steps)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    let reason = "context window full: the server rejected the request after compaction";
+    assert_eq!(r.status, Status::Blocked);
+    assert!(r.answer.contains(reason), "{}", r.answer);
+    assert_eq!(model.requests().len(), 4, "one retry, then stop");
+    assert_eq!(r.stats.model_calls, 4);
+    let tl = env.timeline(&r);
+    assert_eq!(stage(&tl, "overflow").len(), 1);
+    assert!(
+        tl.iter()
+            .any(|e| e.kind == EventKind::Budget && e.payload["reason"] == reason)
+    );
 }

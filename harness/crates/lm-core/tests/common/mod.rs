@@ -8,10 +8,34 @@ use lm_model::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// What the fake does for one loop request.
+pub enum Step {
+    Reply(ChatResponse),
+    /// Fails with `ModelError::Terminal { status, body }`.
+    Fail {
+        status: u16,
+        body: String,
+    },
+}
+
+/// llama.cpp's reply to a prompt that does not fit its context.
+pub const LLAMA_OVERFLOW: &str = r#"{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it","type":"exceed_context_size_error"}}"#;
+
+/// The server rejects the request because it overflowed the context.
+pub fn overflow() -> Step {
+    Step::Fail {
+        status: 400,
+        body: LLAMA_OVERFLOW.into(),
+    }
+}
+
 #[derive(Default)]
 struct State {
-    script: VecDeque<ChatResponse>,
+    script: VecDeque<Step>,
     fallback: Option<ChatResponse>,
+    /// Answers every summary request (one that sets `max_tokens`) when set; otherwise those
+    /// take their turn in `script` like any other request.
+    summary: Option<ChatResponse>,
     delay: Option<Duration>,
     /// When set, every response reports `prompt = request chars / divisor`.
     chars_per_token: Option<usize>,
@@ -25,9 +49,17 @@ pub struct FakeModel(Arc<Mutex<State>>);
 
 impl FakeModel {
     pub fn new(script: Vec<ChatResponse>) -> Self {
+        FakeModel::steps(script.into_iter().map(Step::Reply).collect())
+    }
+    pub fn steps(script: Vec<Step>) -> Self {
         let f = FakeModel::default();
         f.0.lock().unwrap().script = script.into();
         f
+    }
+    /// Answers every summary request with `reply`.
+    pub fn with_summary(self, reply: ChatResponse) -> Self {
+        self.0.lock().unwrap().summary = Some(reply);
+        self
     }
     pub fn repeating(resp: ChatResponse) -> Self {
         let f = FakeModel::default();
@@ -60,8 +92,18 @@ impl ModelClient for FakeModel {
         let (delay, next) = {
             let mut s = self.0.lock().unwrap();
             s.requests.push(req.clone());
-            let mut next = s.script.pop_front().or_else(|| s.fallback.clone());
-            if let (Some(n), Some(r)) = (s.chars_per_token, next.as_mut()) {
+            let summary = s.summary.clone().filter(|_| req.max_tokens.is_some());
+            let mut next = match summary {
+                Some(r) => Some(Ok(r)),
+                None => match s.script.pop_front() {
+                    Some(Step::Reply(r)) => Some(Ok(r)),
+                    Some(Step::Fail { status, body }) => {
+                        Some(Err(ModelError::Terminal { status, body }))
+                    }
+                    None => s.fallback.clone().map(Ok),
+                },
+            };
+            if let (Some(n), Some(Ok(r))) = (s.chars_per_token, next.as_mut()) {
                 let chars = lm_core::context::request_chars(&req.messages, &req.tools);
                 r.usage.prompt = (chars / n) as u64;
             }
@@ -73,7 +115,7 @@ impl ModelClient for FakeModel {
                 _ = cancel.cancelled() => return Err(ModelError::Cancelled),
             }
         }
-        next.ok_or_else(|| ModelError::Config("fake script exhausted".into()))
+        next.unwrap_or_else(|| Err(ModelError::Config("fake script exhausted".into())))
     }
 }
 
@@ -129,6 +171,11 @@ pub fn with_reasoning(mut r: ChatResponse, reasoning: &str) -> ChatResponse {
 /// Gives the first tool call of `r` the id `id` (`calls` numbers them c0, c1, ...).
 pub fn with_call_id(mut r: ChatResponse, id: &str) -> ChatResponse {
     r.tool_calls[0].id = id.into();
+    r
+}
+
+pub fn with_text(mut r: ChatResponse, text: &str) -> ChatResponse {
+    r.text = text.into();
     r
 }
 

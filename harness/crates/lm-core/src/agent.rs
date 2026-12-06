@@ -5,14 +5,19 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use lm_model::{ChatRequest, Finish, Message, ModelClient, ModelError, ToolCall, ToolSpec, Usage};
+use lm_model::{
+    ChatRequest, ChatResponse, Finish, Message, ModelClient, ModelError, ToolCall, ToolSpec, Usage,
+};
 use lm_store::{EventKind, SessionId, Store};
 use lm_tools::{Registry, ToolCtx, ToolOutput, cap};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::HarnessConfig;
-use crate::context::{Estimator, Facts, Limits, count_masked, place_note, request_chars, trim};
+use crate::config::{ContextConfig, HarnessConfig};
+use crate::context::{
+    Estimator, Facts, Limits, TrimReport, count_masked, kept_turns_start, place_note,
+    replace_with_summary, request_chars, summary_request, trim,
+};
 use crate::finish;
 use crate::guards::{Guards, LoopSignal, Verdict};
 
@@ -71,16 +76,43 @@ pub struct Agent {
     model_name: String,
     model_fingerprint: String,
     limits: Option<Limits>,
+    summary_prompt: Option<String>,
 }
 
-/// What the context budget keeps across the turns of one run.
-struct CtxRun {
+/// The context budget of one run: its settings, and what it keeps across the turns.
+struct CtxRun<'a> {
+    /// The model's limits; `None` when context management is off for this run.
+    limits: Option<Limits>,
+    cfg: &'a ContextConfig,
+    /// The stage 2 instruction; `None` turns stage 2 off.
+    summary_prompt: Option<&'a str>,
+    /// Index of this run's goal message.
+    goal_start: usize,
+    specs: &'a [ToolSpec],
     est: Estimator,
     facts: Facts,
     /// Call id -> workspace path, for each successful `read_file` and `read_symbol`.
     read_paths: HashMap<String, String>,
     /// The estimate when the last pass ended.
     last_pass_end: Option<u64>,
+}
+
+/// The prompt room and the compaction thresholds, in estimated tokens.
+#[derive(Clone, Copy)]
+struct Room {
+    limit: u64,
+    trigger: u64,
+    target: u64,
+}
+
+/// How a run calls the model: within its deadline, honouring its cancel token, logged and counted.
+struct Caller<'a> {
+    model: &'a dyn ModelClient,
+    /// The run's token, which the deadline also cancels.
+    cancel: &'a CancellationToken,
+    started: Instant,
+    deadline: Duration,
+    log: &'a Log<'a>,
 }
 
 /// Event logging that never fails the run: the first store error warns on stderr, later ones are silent.
@@ -99,14 +131,19 @@ impl Log<'_> {
 }
 
 /// Stable 64-bit FNV-1a hash (hex), stored with each session, of everything that shapes a run:
-/// the harness config, the model name and its full settings (no secrets), and the prompt text.
+/// the harness config, the model name and its full settings (no secrets), and the prompt texts.
 fn config_hash(
     cfg: &HarnessConfig,
     model_name: &str,
     model_fingerprint: &str,
     system_prompt: &str,
+    summary_prompt: Option<&str>,
 ) -> String {
-    let text = format!("{cfg:?}|{model_name}|{model_fingerprint}|{system_prompt}");
+    let mut text = format!("{cfg:?}|{model_name}|{model_fingerprint}|{system_prompt}");
+    if let Some(s) = summary_prompt {
+        text.push('|');
+        text.push_str(s);
+    }
     let mut h: u64 = 0xcbf29ce484222325;
     for b in text.bytes() {
         h ^= u64::from(b);
@@ -148,7 +185,15 @@ impl Agent {
             model_name,
             model_fingerprint: String::new(),
             limits: None,
+            summary_prompt: None,
         }
+    }
+
+    /// The stage 2 instruction (`summary.md`). Without it stage 2 is off, and a prompt that
+    /// trimming cannot bring under the room ends the run.
+    pub fn with_summary_prompt(mut self, text: String) -> Agent {
+        self.summary_prompt = Some(text);
+        self
     }
 
     /// Turns on context management for a model with this window. `max_tokens` is the reply room
@@ -182,6 +227,7 @@ impl Agent {
             &self.model_name,
             &self.model_fingerprint,
             &self.system_prompt,
+            self.summary_prompt.as_deref(),
         )
     }
 
@@ -254,12 +300,6 @@ impl Agent {
             elapsed_s: 0.0,
         };
         let mut guards = Guards::new(&self.cfg.guards, goal, ws);
-        let mut cx = CtxRun {
-            est: Estimator::new(),
-            facts: Facts::new(),
-            read_paths: HashMap::new(),
-            last_pass_end: None,
-        };
         let outcome = self
             .drive(
                 history,
@@ -270,7 +310,6 @@ impl Agent {
                 &log,
                 &mut stats,
                 &mut guards,
-                &mut cx,
             )
             .await;
         let (status, answer) = match outcome {
@@ -339,7 +378,6 @@ impl Agent {
         log: &Log<'_>,
         stats: &mut RunStats,
         guards: &mut Guards,
-        cx: &mut CtxRun,
     ) -> Result<String, Stop> {
         let deadline = Duration::from_secs(self.cfg.deadline_s);
         // Cancelled by the parent, or by us when the deadline expires mid-call.
@@ -355,6 +393,24 @@ impl Agent {
         };
         let mut specs: Vec<ToolSpec> = self.registry.specs();
         specs.push(finish::spec());
+        let caller = Caller {
+            model: self.model.as_ref(),
+            cancel: &child,
+            started,
+            deadline,
+            log,
+        };
+        let mut cx = CtxRun {
+            limits: self.context_limits(),
+            cfg: &self.cfg.context,
+            summary_prompt: self.summary_prompt.as_deref(),
+            goal_start,
+            specs: &specs,
+            est: Estimator::new(),
+            facts: Facts::new(),
+            read_paths: HashMap::new(),
+            last_pass_end: None,
+        };
         let mut nudged = false;
 
         loop {
@@ -367,56 +423,44 @@ impl Agent {
                     self.cfg.max_iterations
                 )));
             }
-            let Some(remaining) = deadline
-                .checked_sub(started.elapsed())
-                .filter(|d| !d.is_zero())
-            else {
+            if started.elapsed() >= deadline {
                 return Err(Stop::Blocked("deadline".into()));
-            };
-
-            self.manage_context(history, goal_start, &specs, log, stats, guards, cx)?;
-
-            let req = ChatRequest {
-                messages: history.clone(),
-                tools: specs.clone(),
-            };
-            log.event(
-                EventKind::ModelRequest,
-                json!({ "messages": req.messages, "tools": req.tools }),
-            );
-            stats.model_calls += 1;
-            let mut on_delta = |_| {};
-            let call =
-                tokio::time::timeout(remaining, self.model.chat(&req, &child, &mut on_delta));
-            let resp = match call.await {
-                Err(_) => {
-                    child.cancel();
-                    return Err(Stop::Blocked("deadline".into()));
-                }
-                Ok(Err(ModelError::Cancelled)) => return Err(Stop::Cancelled),
-                Ok(Err(e)) => return Err(Stop::ModelError(e.to_string())),
-                Ok(Ok(r)) => r,
-            };
-            if self.context_limits().is_some() {
-                let req_chars = request_chars(&req.messages, &req.tools);
-                cx.est.calibrate(req_chars, resp.usage.prompt);
             }
-            stats.usage.prompt += resp.usage.prompt;
-            stats.usage.completion += resp.usage.completion;
-            stats.usage.cached += resp.usage.cached;
-            stats.usage.reasoning += resp.usage.reasoning;
-            log.event(
-                EventKind::ModelResponse,
-                json!({
-                    "text": resp.text,
-                    "reasoning": resp.reasoning,
-                    "tool_calls": resp.tool_calls,
-                    "finish": resp.finish,
-                    "usage": resp.usage,
-                    "attempts": resp.attempts,
-                    "elapsed_ms": resp.elapsed_ms,
-                }),
-            );
+
+            cx.manage(history, &caller, stats, guards).await?;
+
+            // A request the server rejects as too long gets one compaction and one retry.
+            let mut retried = false;
+            let resp = loop {
+                let req = ChatRequest {
+                    messages: history.clone(),
+                    tools: specs.clone(),
+                    max_tokens: None,
+                    thinking_budget: None,
+                };
+                match caller.call(&req, stats, None).await? {
+                    Ok(resp) => {
+                        if cx.enabled() {
+                            let req_chars = request_chars(&req.messages, &req.tools);
+                            cx.est.calibrate(req_chars, resp.usage.prompt);
+                        }
+                        break resp;
+                    }
+                    Err(e) if e.is_context_overflow() && cx.enabled() => {
+                        if retried {
+                            return Err(Stop::Blocked(
+                                "context window full: the server rejected the request after \
+                                 compaction"
+                                    .into(),
+                            ));
+                        }
+                        retried = true;
+                        cx.recover_overflow(history, &caller, stats, guards, &e)
+                            .await?;
+                    }
+                    Err(e) => return Err(Stop::ModelError(e.to_string())),
+                }
+            };
             if resp.finish == Finish::Refusal {
                 let detail = if resp.text.is_empty() {
                     String::new()
@@ -481,7 +525,7 @@ impl Agent {
                         stats,
                         history,
                         guards,
-                        cx,
+                        &mut cx,
                         &mut nudges,
                     )
                     .await;
@@ -515,73 +559,6 @@ impl Agent {
             .filter(|l| self.cfg.context.enabled && l.prompt_room() > 0)
     }
 
-    /// Stage 1 of the context budget: when the prompt is estimated above `compact_at` of the room,
-    /// replaces old tool results with stubs (no model call) and adds a note of what was done.
-    #[allow(clippy::too_many_arguments)]
-    fn manage_context(
-        &self,
-        history: &mut Vec<Message>,
-        goal_start: usize,
-        specs: &[ToolSpec],
-        log: &Log<'_>,
-        stats: &mut RunStats,
-        guards: &mut Guards,
-        cx: &mut CtxRun,
-    ) -> Result<(), Stop> {
-        let Some(limits) = self.context_limits() else {
-            return Ok(());
-        };
-        let c = &self.cfg.context;
-        let limit = limits.prompt_room();
-        let trigger = (c.compact_at * limit as f64) as u64;
-        let target = (c.compact_to * limit as f64) as u64;
-        let before = cx.est.estimate(request_chars(history, specs));
-        // A new pass waits until the prompt has grown by what the last one freed, unless the
-        // prompt no longer fits.
-        let grown = cx
-            .last_pass_end
-            .is_none_or(|end| before >= end + (trigger - target));
-        if before > trigger && (grown || before > limit) {
-            let estimate = |m: &[Message]| cx.est.estimate(request_chars(m, specs));
-            let report = trim(
-                history,
-                goal_start,
-                c.keep_recent,
-                target,
-                &estimate,
-                &cx.read_paths,
-            );
-            if report.masked_results + report.masked_args > 0 {
-                for p in &report.unread_paths {
-                    guards.forget_read(p);
-                }
-                let note = cx.facts.note(count_masked(history));
-                place_note(history, &note);
-                stats.compactions += 1;
-                let after = cx.est.estimate(request_chars(history, specs));
-                log.event(
-                    EventKind::Compaction,
-                    json!({
-                        "stage": "trim",
-                        "estimate_before": before,
-                        "estimate_after": after,
-                        "limit": limit,
-                        "masked_results": report.masked_results,
-                        "masked_args": report.masked_args,
-                    }),
-                );
-                cx.last_pass_end = Some(after);
-            }
-        }
-        let now = cx.est.estimate(request_chars(history, specs));
-        if now > limit {
-            return Err(Stop::Blocked(format!(
-                "context window full: about {now} tokens of {limit} after compaction"
-            )));
-        }
-        Ok(())
-    }
-
     /// Runs one tool call and records its result. Returns `Some(answer)` when it was a valid `finish`.
     #[allow(clippy::too_many_arguments)]
     async fn run_call(
@@ -595,7 +572,7 @@ impl Agent {
         stats: &mut RunStats,
         history: &mut Vec<Message>,
         guards: &mut Guards,
-        cx: &mut CtxRun,
+        cx: &mut CtxRun<'_>,
         nudges: &mut Vec<String>,
     ) -> Result<Option<String>, Stop> {
         log.event(
@@ -743,6 +720,275 @@ impl Agent {
             return Err(stop);
         }
         Ok(answer)
+    }
+}
+
+impl Caller<'_> {
+    /// One model call within the deadline, logged and counted in `stats`. `Err` ends the run
+    /// (deadline or cancel); a model error comes back for the caller to judge. `purpose` marks a
+    /// call that is not one of the loop's own turns.
+    async fn call(
+        &self,
+        req: &ChatRequest,
+        stats: &mut RunStats,
+        purpose: Option<&str>,
+    ) -> Result<Result<ChatResponse, ModelError>, Stop> {
+        let Some(remaining) = self
+            .deadline
+            .checked_sub(self.started.elapsed())
+            .filter(|d| !d.is_zero())
+        else {
+            return Err(Stop::Blocked("deadline".into()));
+        };
+        let mut payload = json!({ "messages": req.messages, "tools": req.tools });
+        if let Some(p) = purpose {
+            payload["purpose"] = json!(p);
+        }
+        if let Some(m) = req.max_tokens {
+            payload["max_tokens"] = json!(m);
+        }
+        if let Some(t) = req.thinking_budget {
+            payload["thinking_budget"] = json!(t);
+        }
+        self.log.event(EventKind::ModelRequest, payload);
+        stats.model_calls += 1;
+        let mut on_delta = |_| {};
+        let call =
+            tokio::time::timeout(remaining, self.model.chat(req, self.cancel, &mut on_delta));
+        let resp = match call.await {
+            Err(_) => {
+                self.cancel.cancel();
+                return Err(Stop::Blocked("deadline".into()));
+            }
+            Ok(Err(ModelError::Cancelled)) => return Err(Stop::Cancelled),
+            Ok(Err(e)) => return Ok(Err(e)),
+            Ok(Ok(r)) => r,
+        };
+        stats.usage.prompt += resp.usage.prompt;
+        stats.usage.completion += resp.usage.completion;
+        stats.usage.cached += resp.usage.cached;
+        stats.usage.reasoning += resp.usage.reasoning;
+        let mut payload = json!({
+            "text": resp.text,
+            "reasoning": resp.reasoning,
+            "tool_calls": resp.tool_calls,
+            "finish": resp.finish,
+            "usage": resp.usage,
+            "attempts": resp.attempts,
+            "elapsed_ms": resp.elapsed_ms,
+        });
+        if let Some(p) = purpose {
+            payload["purpose"] = json!(p);
+        }
+        self.log.event(EventKind::ModelResponse, payload);
+        Ok(Ok(resp))
+    }
+}
+
+impl CtxRun<'_> {
+    fn enabled(&self) -> bool {
+        self.limits.is_some()
+    }
+
+    fn room(&self) -> Option<Room> {
+        let limit = self.limits?.prompt_room();
+        Some(Room {
+            limit,
+            trigger: (self.cfg.compact_at * limit as f64) as u64,
+            target: (self.cfg.compact_to * limit as f64) as u64,
+        })
+    }
+
+    fn estimate(&self, history: &[Message]) -> u64 {
+        self.est.estimate(request_chars(history, self.specs))
+    }
+
+    /// Before each model call. When the prompt is estimated above the trigger, stage 1 trims old
+    /// tool results (no model call); if the prompt is still above the trigger, stage 2 has the
+    /// model summarize the older turns. A new pass waits until the prompt has grown by what the
+    /// last one freed, unless the prompt no longer fits.
+    async fn manage(
+        &mut self,
+        history: &mut Vec<Message>,
+        caller: &Caller<'_>,
+        stats: &mut RunStats,
+        guards: &mut Guards,
+    ) -> Result<(), Stop> {
+        let Some(room) = self.room() else {
+            return Ok(());
+        };
+        let before = self.estimate(history);
+        let grown = self
+            .last_pass_end
+            .is_none_or(|end| before >= end + (room.trigger - room.target));
+        if before > room.trigger && (grown || before > room.limit) {
+            let report = self.trim_pass(history, room.target, guards, stats);
+            if report.masked_results + report.masked_args > 0 {
+                caller.log.event(
+                    EventKind::Compaction,
+                    json!({
+                        "stage": "trim",
+                        "estimate_before": before,
+                        "estimate_after": report.estimate_after,
+                        "limit": room.limit,
+                        "masked_results": report.masked_results,
+                        "masked_args": report.masked_args,
+                    }),
+                );
+            }
+            if self.estimate(history) > room.trigger {
+                self.summarize(history, caller, stats, guards).await?;
+            }
+        }
+        self.check_fits(history, room)
+    }
+
+    /// After the server rejected a request as too long: stage 1 to the target, whatever the
+    /// trigger and the growth gate say, then stage 2 if the prompt is still above the trigger.
+    async fn recover_overflow(
+        &mut self,
+        history: &mut Vec<Message>,
+        caller: &Caller<'_>,
+        stats: &mut RunStats,
+        guards: &mut Guards,
+        error: &ModelError,
+    ) -> Result<(), Stop> {
+        let Some(room) = self.room() else {
+            return Ok(());
+        };
+        let before = self.estimate(history);
+        let report = self.trim_pass(history, room.target, guards, stats);
+        let summarized = if self.estimate(history) > room.trigger {
+            self.summarize(history, caller, stats, guards).await?
+        } else {
+            false
+        };
+        caller.log.event(
+            EventKind::Compaction,
+            json!({
+                "stage": "overflow",
+                "error": error.to_string(),
+                "estimate_before": before,
+                "estimate_after": self.estimate(history),
+                "limit": room.limit,
+                "masked_results": report.masked_results,
+                "masked_args": report.masked_args,
+                "summarized": summarized,
+            }),
+        );
+        self.check_fits(history, room)
+    }
+
+    /// Stage 1: masks old tool results down to `target`, then forgets the reads that left the
+    /// view and places a note. A pass that masks nothing changes nothing. `estimate_after`
+    /// includes the note.
+    fn trim_pass(
+        &mut self,
+        history: &mut Vec<Message>,
+        target: u64,
+        guards: &mut Guards,
+        stats: &mut RunStats,
+    ) -> TrimReport {
+        let estimate = |m: &[Message]| self.est.estimate(request_chars(m, self.specs));
+        let mut report = trim(
+            history,
+            self.goal_start,
+            self.cfg.keep_recent,
+            target,
+            &estimate,
+            &self.read_paths,
+        );
+        if report.masked_results + report.masked_args > 0 {
+            for p in &report.unread_paths {
+                guards.forget_read(p);
+            }
+            place_note(history, &self.facts.note(count_masked(history)));
+            stats.compactions += 1;
+            report.estimate_after = self.estimate(history);
+            self.last_pass_end = Some(report.estimate_after);
+        }
+        report
+    }
+
+    /// Stage 2: the model summarizes the work so far, and its summary replaces every turn
+    /// before the last `keep_recent`. Returns false, without a model call, when stage 2 is off
+    /// or no older turn is left to replace.
+    async fn summarize(
+        &mut self,
+        history: &mut Vec<Message>,
+        caller: &Caller<'_>,
+        stats: &mut RunStats,
+        guards: &mut Guards,
+    ) -> Result<bool, Stop> {
+        let (Some(instruction), Some(limits)) = (self.summary_prompt, self.limits) else {
+            return Ok(false);
+        };
+        let Some(keep_from) = kept_turns_start(history, self.goal_start, self.cfg.keep_recent)
+        else {
+            return Ok(false);
+        };
+        let before = self.estimate(history);
+        let req = ChatRequest {
+            messages: summary_request(history, instruction),
+            tools: self.specs.to_vec(),
+            max_tokens: Some(self.cfg.summary_max_tokens),
+            thinking_budget: Some(limits.summary_budget),
+        };
+        let resp = match caller.call(&req, stats, Some("summary")).await? {
+            Ok(r) => r,
+            Err(e) if e.is_context_overflow() => {
+                return Err(Stop::Blocked(
+                    "context window full: the server rejected the summary request".into(),
+                ));
+            }
+            Err(e) => return Err(Stop::ModelError(e.to_string())),
+        };
+        // Only the text counts; any tool calls in the reply are ignored.
+        let summary = resp.text.trim();
+        if summary.is_empty() {
+            return Err(Stop::Blocked(
+                "context window full: the summary call returned no text".into(),
+            ));
+        }
+        let unread = replace_with_summary(
+            history,
+            self.goal_start,
+            keep_from,
+            summary,
+            &self.read_paths,
+        );
+        for p in &unread {
+            guards.forget_read(p);
+        }
+        place_note(history, &self.facts.note(count_masked(history)));
+        stats.summaries += 1;
+        let after = self.estimate(history);
+        // A summary sets the baseline too, or one would run on every turn above the trigger.
+        self.last_pass_end = Some(after);
+        caller.log.event(
+            EventKind::Compaction,
+            json!({
+                "stage": "summary",
+                "estimate_before": before,
+                "estimate_after": after,
+                "limit": limits.prompt_room(),
+                "replaced_messages": keep_from - self.goal_start - 1,
+                "summary_chars": summary.chars().count(),
+            }),
+        );
+        Ok(true)
+    }
+
+    /// Ends the run when the prompt is still estimated above the room.
+    fn check_fits(&self, history: &[Message], room: Room) -> Result<(), Stop> {
+        let now = self.estimate(history);
+        if now > room.limit {
+            return Err(Stop::Blocked(format!(
+                "context window full: about {now} tokens of {} after compaction",
+                room.limit
+            )));
+        }
+        Ok(())
     }
 }
 

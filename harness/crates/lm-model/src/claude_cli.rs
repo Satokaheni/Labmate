@@ -32,6 +32,8 @@ const STDERR_TAIL: usize = 500;
 /// Largest `--system-prompt` argument we allow (Windows caps the whole command line near 32 KiB).
 const MAX_SYSTEM_PROMPT_BYTES: usize = 32 * 1024;
 
+/// A request's `max_tokens` and `thinking_budget` are ignored: `claude -p` takes neither, and
+/// its only thinking control is the configured `effort`.
 pub struct ClaudeCliClient {
     command: String,
     model: Option<String>,

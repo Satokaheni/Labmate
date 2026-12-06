@@ -69,6 +69,7 @@ pub fn cfg(cmd: &str) -> ModelConfig {
         chat_template_kwargs: None,
         max_attempts: 3,
         request_timeout_s: 30,
+        summary_budget: 0,
     }
 }
 
@@ -80,6 +81,8 @@ pub fn req(messages: Vec<Message>) -> ChatRequest {
             description: "Write a file".into(),
             parameters: serde_json::json!({"type":"object"}),
         }],
+        max_tokens: None,
+        thinking_budget: None,
     }
 }
 

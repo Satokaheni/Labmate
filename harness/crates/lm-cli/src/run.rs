@@ -88,6 +88,15 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
         system_prompt.push_str("\n\n");
         system_prompt.push_str(text.trim_end());
     }
+    // Read now, so a missing file stops the run before it starts rather than at its first summary.
+    let summary_prompt = if cfg.context.enabled {
+        let path = config_dir.join(&cfg.context.summary_prompt);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| CliError(format!("cannot read {}: {e}", path.display())))?;
+        Some(text.trim_end().to_string())
+    } else {
+        None
+    };
     let registry = Registry::checked(&cfg.tools).map_err(CliError)?;
 
     let store_path = paths::store_path(c.store.clone());
@@ -98,16 +107,17 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
     let store = Store::open(&store_path)
         .map_err(|e| CliError(format!("cannot open store {}: {e}", store_path.display())))?;
 
-    Ok(Setup {
-        agent: Agent::new(client, registry, store, cfg, system_prompt, name)
-            .with_model_fingerprint(model_cfg.fingerprint())
-            .with_context_limits(
-                model_cfg.context_window,
-                model_cfg.max_tokens,
-                model_cfg.effective_budget(),
-            ),
-        workspace,
-    })
+    let mut agent = Agent::new(client, registry, store, cfg, system_prompt, name)
+        .with_model_fingerprint(model_cfg.fingerprint())
+        .with_context_limits(
+            model_cfg.context_window,
+            model_cfg.max_tokens,
+            model_cfg.effective_summary_budget(),
+        );
+    if let Some(text) = summary_prompt {
+        agent = agent.with_summary_prompt(text);
+    }
+    Ok(Setup { agent, workspace })
 }
 
 pub fn exit_code(s: Status) -> i32 {

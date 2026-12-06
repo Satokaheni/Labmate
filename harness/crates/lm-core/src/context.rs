@@ -1,7 +1,8 @@
 //! Keeping the prompt under the model's context window: a size estimate, a trim of old tool
-//! results that needs no model call, and the facts the harness note carries forward.
+//! results that needs no model call, the history edit behind the model-written summary, and the
+//! facts the harness note carries forward.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lm_model::{Message, ToolSpec};
 use lm_tools::ToolOutput;
@@ -15,6 +16,8 @@ pub const STUB_PREFIX: &str = "[dropped to save context:";
 pub const NOTE_PREFIX: &str = "[context note]";
 /// What an earlier note's text becomes once a later note replaces it.
 pub const SUPERSEDED: &str = "[superseded by a later context note]";
+/// Starts the summary that stage 2 appends to the goal message.
+pub const SUMMARY_LABEL: &str = "[summary of earlier work, written by the model]";
 /// Placeholder results (see the agent) start with this and are never masked.
 const NOT_RUN: &str = "not run:";
 /// Tokens per char before the first response says otherwise: conservative for JSON and code.
@@ -220,15 +223,7 @@ pub fn trim(
     }
 
     // A path read again later, and still in view, stays read.
-    let live: std::collections::HashSet<&String> = history
-        .iter()
-        .filter_map(|m| match m {
-            Message::ToolResult {
-                call_id, content, ..
-            } if !is_stub(content) => read_paths.get(call_id),
-            _ => None,
-        })
-        .collect();
+    let live = visible_reads(history, read_paths);
     report.unread_paths.retain(|p| !live.contains(p));
 
     // Arguments of calls made before the first kept result's turn.
@@ -281,9 +276,85 @@ pub fn count_masked(history: &[Message]) -> usize {
         .count()
 }
 
+/// Paths (from the `read_paths` map) whose read result is still in view, not a stub.
+fn visible_reads<'a>(
+    history: &[Message],
+    read_paths: &'a HashMap<String, String>,
+) -> HashSet<&'a String> {
+    history
+        .iter()
+        .filter_map(|m| match m {
+            Message::ToolResult {
+                call_id, content, ..
+            } if !is_stub(content) => read_paths.get(call_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the turns that stage 2 keeps begin: the `keep_recent`-th last assistant message after
+/// the goal (the end of history when `keep_recent` is 0). `None` when no message lies between
+/// the goal and that point, so a summary would replace nothing.
+pub fn kept_turns_start(
+    history: &[Message],
+    goal_start: usize,
+    keep_recent: usize,
+) -> Option<usize> {
+    let start = if keep_recent == 0 {
+        history.len()
+    } else {
+        let assistants: Vec<usize> = (goal_start + 1..history.len())
+            .filter(|&i| matches!(history[i], Message::Assistant { .. }))
+            .collect();
+        assistants[assistants.len().checked_sub(keep_recent)?]
+    };
+    (start > goal_start + 1).then_some(start)
+}
+
+/// The messages of the stage 2 request: `history` unchanged, then `instruction` as the last user
+/// message, so the server can reuse the prompt it cached for the last request.
+pub fn summary_request(history: &[Message], instruction: &str) -> Vec<Message> {
+    let mut messages = history.to_vec();
+    push_user(&mut messages, instruction);
+    messages
+}
+
+/// Stage 2's edit: removes every message after the goal and before `keep_from`, and appends
+/// `summary` to the goal message after `SUMMARY_LABEL`, in place of an earlier summary. The goal
+/// text stays first and verbatim. Returns the paths of removed reads that no read still in view
+/// shows.
+pub fn replace_with_summary(
+    history: &mut Vec<Message>,
+    goal_start: usize,
+    keep_from: usize,
+    summary: &str,
+    read_paths: &HashMap<String, String>,
+) -> Vec<String> {
+    let removed: Vec<Message> = history.drain(goal_start + 1..keep_from).collect();
+    if let Some(Message::User { text }) = history.get_mut(goal_start) {
+        let label = format!("\n\n{SUMMARY_LABEL}\n");
+        if let Some(i) = text.find(&label) {
+            text.truncate(i);
+        }
+        text.push_str(&label);
+        text.push_str(summary);
+    }
+    let live = visible_reads(history, read_paths);
+    let mut unread: Vec<String> = Vec::new();
+    for m in &removed {
+        if let Message::ToolResult { call_id, .. } = m
+            && let Some(p) = read_paths.get(call_id)
+            && !live.contains(p)
+            && !unread.contains(p)
+        {
+            unread.push(p.clone());
+        }
+    }
+    unread
+}
+
 /// Puts `note` in front of the model: it replaces the text of an earlier note, then goes at the
-/// end of the last message if that is a user message, or in a new user message after it. (Two
-/// user messages in a row break some chat templates.)
+/// end of the last message if that is a user message, or in a new user message after it.
 pub fn place_note(history: &mut Vec<Message>, note: &str) {
     for m in history.iter_mut() {
         if let Message::User { text } = m {
@@ -298,12 +369,18 @@ pub fn place_note(history: &mut Vec<Message>, note: &str) {
             }
         }
     }
+    push_user(history, note);
+}
+
+/// Adds `text` to the end of the last message if that is a user message, else as a new user
+/// message after it. (Two user messages in a row break some chat templates.)
+fn push_user(history: &mut Vec<Message>, text: &str) {
     match history.last_mut() {
-        Some(Message::User { text }) => {
-            text.push_str("\n\n");
-            text.push_str(note);
+        Some(Message::User { text: last }) => {
+            last.push_str("\n\n");
+            last.push_str(text);
         }
-        _ => history.push(Message::User { text: note.into() }),
+        _ => history.push(Message::User { text: text.into() }),
     }
 }
 

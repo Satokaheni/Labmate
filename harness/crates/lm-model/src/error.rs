@@ -13,3 +13,20 @@ pub enum ModelError {
     #[error("model config error: {0}")]
     Config(String),
 }
+
+/// Server wordings for a prompt that did not fit the context window (lowercase).
+const OVERFLOW_PHRASES: [&str; 4] = [
+    // llama.cpp: "the request exceeds the available context size, try increasing it".
+    "exceeds the available context size",
+    "context length",
+    "context size",
+    "maximum context",
+];
+
+impl ModelError {
+    /// True when the error text says the prompt did not fit the server's context window.
+    pub fn is_context_overflow(&self) -> bool {
+        let text = self.to_string().to_lowercase();
+        OVERFLOW_PHRASES.iter().any(|p| text.contains(p))
+    }
+}

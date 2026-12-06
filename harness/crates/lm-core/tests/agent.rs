@@ -238,6 +238,18 @@ fn config_hash_covers_model_settings_and_prompt_text() {
     assert_eq!(base, make("prompt A", "max_tokens=8192"));
     assert_ne!(base, make("prompt B", "max_tokens=8192"));
     assert_ne!(base, make("prompt A", "max_tokens=4096"));
+    // The stage 2 instruction shapes a run too.
+    let with_summary = |text: &str| {
+        env.agent_prompt(FakeModel::new(vec![]), "prompt A")
+            .with_model_fingerprint("max_tokens=8192".into())
+            .with_summary_prompt(text.into())
+            .config_hash()
+    };
+    assert_ne!(base, with_summary("Summarize."));
+    assert_ne!(
+        with_summary("Summarize."),
+        with_summary("Summarize briefly.")
+    );
 }
 
 #[tokio::test]
@@ -350,6 +362,37 @@ async fn model_error_ends_model_error() {
     let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
     assert_eq!(r.status, Status::ModelError);
     assert!(r.answer.contains("fake script exhausted"), "{}", r.answer);
+}
+
+#[tokio::test]
+async fn overflow_with_context_disabled_is_a_model_error() {
+    // Off in the config with the limits known (the S2 arm), and on in the config without them.
+    let mut off = cfg(5, 60);
+    off.context.enabled = false;
+    for (c, limits) in [(off, true), (cfg(5, 60), false)] {
+        let env = Env::new();
+        let model = FakeModel::steps(vec![overflow(), Step::Reply(finish("never"))]);
+        let mut agent = env
+            .agent(model.clone(), c)
+            .with_summary_prompt("Summarize.".into());
+        if limits {
+            agent = agent.with_context_limits(12_000, 2_000, 0);
+        }
+        let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+        assert_eq!(r.status, Status::ModelError);
+        assert!(
+            r.answer.contains("exceeds the available context size"),
+            "{}",
+            r.answer
+        );
+        assert_eq!(model.requests().len(), 1, "no retry");
+        assert_eq!(r.stats.model_calls, 1);
+        assert!(
+            env.timeline(&r)
+                .iter()
+                .all(|e| e.kind != EventKind::Compaction)
+        );
+    }
 }
 
 #[tokio::test]

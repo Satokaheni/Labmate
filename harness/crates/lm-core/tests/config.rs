@@ -44,6 +44,36 @@ fn shipped_harness_toml_loads() {
 }
 
 #[test]
+fn shipped_summary_prompt_has_the_fixed_sections() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
+    let h = load_harness(&dir).unwrap();
+    let text = std::fs::read_to_string(dir.join(&h.context.summary_prompt)).unwrap();
+    let mut at = 0;
+    for section in [
+        "## Goal",
+        "## Files changed",
+        "## Tests",
+        "## Sources",
+        "## Done so far",
+        "## Next step",
+    ] {
+        let i = text[at..]
+            .find(section)
+            .unwrap_or_else(|| panic!("{section} in order"));
+        at += i + section.len();
+    }
+    for rule in [
+        "Do not call any tools",
+        "`URL — what it supports`",
+        "Keep exact paths, URLs, commands and error messages",
+        "at most 600 words",
+    ] {
+        assert!(text.contains(rule), "{rule}");
+    }
+    assert!(!h.prompt_rules.contains(&h.context.summary_prompt));
+}
+
+#[test]
 fn missing_file_names_harness_toml() {
     let e = load_harness(Path::new("/nonexistent"))
         .unwrap_err()

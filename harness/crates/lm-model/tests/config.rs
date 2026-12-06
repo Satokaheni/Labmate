@@ -88,6 +88,22 @@ fn effective_budget_respects_floor() {
 }
 
 #[test]
+fn summary_budget_defaults_to_zero() {
+    let (_d, p) =
+        toml_with("provider='openai'\nbase_url='http://x/v1'\ncontext_window=1000\nmin_budget=128");
+    let m = &load_models(&p).unwrap()["m"];
+    assert_eq!(m.summary_budget, 0);
+    // The summary call never goes below the model's floor.
+    assert_eq!(m.effective_summary_budget(), 128);
+    let (_d, p) = toml_with(
+        "provider='openai'\nbase_url='http://x/v1'\ncontext_window=1000\nmin_budget=128\nsummary_budget=512",
+    );
+    let m = &load_models(&p).unwrap()["m"];
+    assert_eq!(m.summary_budget, 512);
+    assert_eq!(m.effective_summary_budget(), 512);
+}
+
+#[test]
 fn claude_cli_with_samplers_is_rejected() {
     let (_d, p) =
         toml_with("context_window=1000\nprovider='claude_cli'\nsamplers={temperature=1.0}");
@@ -273,4 +289,7 @@ fn fingerprint_covers_settings_but_never_secrets() {
     let mut e = a.clone();
     e.base_url.push('x');
     assert_ne!(e.fingerprint(), base);
+    let mut f = a.clone();
+    f.summary_budget += 1;
+    assert_ne!(f.fingerprint(), base);
 }

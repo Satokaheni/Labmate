@@ -78,11 +78,18 @@ pub struct ModelConfig {
     pub chat_template_kwargs: Option<serde_json::Value>,
     pub max_attempts: u32,
     pub request_timeout_s: u64,
+    /// Thinking budget of the context summary call (see `effective_summary_budget`).
+    pub summary_budget: u32,
 }
 
 impl ModelConfig {
     pub fn effective_budget(&self) -> u32 {
         self.turn_budget.max(self.min_budget)
+    }
+
+    /// The context summary call's thinking budget, never below `min_budget`.
+    pub fn effective_summary_budget(&self) -> u32 {
+        self.summary_budget.max(self.min_budget)
     }
 
     /// Every setting that shapes a request, as stable text, for recording what was measured.
@@ -97,7 +104,7 @@ impl ModelConfig {
             "name={:?} provider={:?} base_url={:?} model_id={:?} auth={auth} context_window={} \
              max_tokens={} thinking_field={:?} turn_budget={} min_budget={} effort={:?} \
              cli_command={:?} cli_model={:?} samplers={:?} chat_template_kwargs={} \
-             max_attempts={} request_timeout_s={}",
+             max_attempts={} request_timeout_s={} summary_budget={}",
             self.name,
             self.provider,
             self.base_url,
@@ -116,6 +123,7 @@ impl ModelConfig {
                 .map_or_else(|| "none".to_string(), ToString::to_string),
             self.max_attempts,
             self.request_timeout_s,
+            self.summary_budget,
         )
     }
 }
@@ -148,6 +156,7 @@ struct RawModel {
     chat_template_kwargs: Option<toml::Value>,
     max_attempts: Option<u32>,
     request_timeout_s: Option<u64>,
+    summary_budget: Option<u32>,
 }
 
 fn convert(file: &str, name: &str, r: RawModel) -> Result<ModelConfig, ConfigError> {
@@ -255,6 +264,7 @@ fn convert(file: &str, name: &str, r: RawModel) -> Result<ModelConfig, ConfigErr
         chat_template_kwargs,
         max_attempts,
         request_timeout_s,
+        summary_budget: r.summary_budget.unwrap_or(0),
     })
 }
 

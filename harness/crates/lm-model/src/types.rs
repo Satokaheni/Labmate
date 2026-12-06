@@ -61,6 +61,10 @@ impl Message {
 pub struct ChatRequest {
     pub messages: Vec<Message>,
     pub tools: Vec<ToolSpec>,
+    /// Reply token cap for this request; `None` keeps the model's configured `max_tokens`.
+    pub max_tokens: Option<u32>,
+    /// Thinking budget for this request; `None` keeps the model's configured budget.
+    pub thinking_budget: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
