@@ -1140,3 +1140,161 @@ mod read_before_edit {
         assert_eq!(g.before_call("write_file", &outside), None);
     }
 }
+
+mod scope {
+    use super::*;
+
+    const GOAL: &str = "Fix the bug in ab_buggy.py so that it passes its checks.";
+
+    fn setup(goal: &str, cfg: GuardConfig) -> (tempfile::TempDir, Guards) {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["ab_buggy.py", "ab_factorial.py", "ab_sum.py"] {
+            std::fs::write(dir.path().join(f), "# bug: off by one\n").unwrap();
+        }
+        let g = Guards::new(&cfg, goal, dir.path());
+        (dir, g)
+    }
+
+    fn edit(g: &mut Guards, path: &str) -> Option<(&'static str, String)> {
+        g.before_call(
+            "edit_file",
+            &json!({"path": path, "old_string": "a", "new_string": "b"}),
+        )
+    }
+
+    fn no_read_check() -> GuardConfig {
+        GuardConfig {
+            read_before_edit: false,
+            ..GuardConfig::default()
+        }
+    }
+
+    #[test]
+    fn g1_sibling_edit_is_refused_once() {
+        let (_dir, mut g) = setup(GOAL, GuardConfig::default());
+        let (name, msg) = edit(&mut g, "ab_factorial.py").unwrap();
+        assert_eq!(name, "scope");
+        assert_eq!(
+            msg,
+            "The goal names ab_buggy.py; ab_factorial.py is not one of them. If the goal needs \
+             this change, repeat the same call. Otherwise leave ab_factorial.py alone and \
+             mention the problem in your answer."
+        );
+        // The sibling is refused once per path: another sibling is refused too.
+        assert_eq!(edit(&mut g, "ab_sum.py").unwrap().0, "scope");
+    }
+
+    #[test]
+    fn named_file_is_not_refused() {
+        let (_dir, mut g) = setup(GOAL, no_read_check());
+        assert_eq!(edit(&mut g, "ab_buggy.py"), None);
+        assert_eq!(edit(&mut g, "./ab_buggy.py"), None);
+    }
+
+    #[test]
+    fn repeating_the_edit_goes_through() {
+        let (_dir, mut g) = setup(GOAL, no_read_check());
+        assert!(edit(&mut g, "ab_factorial.py").is_some());
+        assert_eq!(edit(&mut g, "ab_factorial.py"), None);
+    }
+
+    #[test]
+    fn scope_check_runs_before_read_before_edit() {
+        let (_dir, mut g) = setup(GOAL, GuardConfig::default());
+        assert_eq!(edit(&mut g, "ab_factorial.py").unwrap().0, "scope");
+        assert_eq!(
+            edit(&mut g, "ab_factorial.py").unwrap().0,
+            "read_before_edit"
+        );
+    }
+
+    #[test]
+    fn new_files_are_exempt() {
+        let (_dir, mut g) = setup(GOAL, no_read_check());
+        let args = json!({"path": "notes.md", "content": "x"});
+        assert_eq!(g.before_call("write_file", &args), None);
+    }
+
+    #[test]
+    fn files_the_run_created_are_exempt() {
+        let (dir, mut g) = setup(GOAL, no_read_check());
+        let args = json!({"path": "helper.py", "content": "x"});
+        assert_eq!(g.before_call("write_file", &args), None);
+        std::fs::write(dir.path().join("helper.py"), "x").unwrap();
+        assert_eq!(edit(&mut g, "helper.py"), None);
+    }
+
+    #[test]
+    fn goal_naming_no_file_turns_the_check_off() {
+        let (_dir, mut g) = setup("Fix the bug in the buggy module.", no_read_check());
+        assert_eq!(edit(&mut g, "ab_factorial.py"), None);
+    }
+
+    #[test]
+    fn scope_off_allows_everything() {
+        let cfg = GuardConfig {
+            scope: false,
+            ..no_read_check()
+        };
+        let (_dir, mut g) = setup(GOAL, cfg);
+        assert_eq!(edit(&mut g, "ab_factorial.py"), None);
+    }
+
+    #[test]
+    fn unresolvable_calls_are_left_to_the_tool() {
+        let (_dir, mut g) = setup(GOAL, no_read_check());
+        assert_eq!(edit(&mut g, "../outside.py"), None);
+        assert_eq!(edit(&mut g, "missing.py"), None);
+        assert_eq!(g.before_call("edit_file", &json!({})), None);
+        // A missing file is not counted as refused: a later same-named file still is.
+        assert_eq!(
+            g.before_call("read_file", &json!({"path": "ab_sum.py"})),
+            None
+        );
+    }
+
+    #[test]
+    fn mentions_name_files_that_do_not_exist_yet_and_list_every_one() {
+        let (_dir, mut g) = setup(
+            "Fix ab_buggy.py, then write report.md.",
+            GuardConfig::default(),
+        );
+        let (_, msg) = edit(&mut g, "ab_sum.py").unwrap();
+        assert!(
+            msg.starts_with("The goal names ab_buggy.py, report.md; ab_sum.py is not"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn directory_mentions_do_not_widen_the_set() {
+        let (dir, mut g) = setup("Work in {ws}/engine on fix.rs please", no_read_check());
+        std::fs::create_dir(dir.path().join("engine")).unwrap();
+        std::fs::write(dir.path().join("engine/other.rs"), "x").unwrap();
+        assert_eq!(edit(&mut g, "engine/other.rs").unwrap().0, "scope");
+    }
+
+    #[test]
+    fn e1_prompt_names_copy_rs() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../bench/labbench/goals.toml"
+        );
+        let doc: toml::Value = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        let prompt = doc["goals"]["e1"]["prompt"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap();
+        let goal = prompt.replace("{ws}", ws);
+        let src = dir.path().join("engine/crates/core/src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("copy.rs"), "x").unwrap();
+        std::fs::write(src.join("state.rs"), "x").unwrap();
+        let mut g = Guards::new(&no_read_check(), &goal, dir.path());
+        assert_eq!(edit(&mut g, "engine/crates/core/src/copy.rs"), None);
+        assert_eq!(
+            edit(&mut g, "engine/crates/core/src/state.rs").unwrap().0,
+            "scope"
+        );
+        assert_eq!(edit(&mut g, "engine/crates/core/src/state.rs"), None);
+    }
+}

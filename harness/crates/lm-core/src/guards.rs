@@ -27,6 +27,7 @@ const DELIVERABLE: &str = "deliverable";
 const RESEARCH: &str = "research";
 const CITATIONS: &str = "citations";
 const READ_BEFORE_EDIT: &str = "read_before_edit";
+const SCOPE: &str = "scope";
 
 /// Tokens in the goal that look like a path ending in a deliverable extension.
 pub fn file_mentions(goal: &str) -> Vec<String> {
@@ -180,6 +181,13 @@ pub struct Guards {
     /// the matched line. Cleared by the next verification attempt or an edit that changes a file.
     last_marker_hit: Option<String>,
     workspace: PathBuf,
+    /// The goal's file mentions as written, and as resolved in the workspace (existing or not).
+    named: Vec<String>,
+    named_paths: HashSet<PathBuf>,
+    /// Files this run's own `write_file` calls created.
+    created: HashSet<PathBuf>,
+    /// Out-of-scope paths already refused once.
+    scope_refused: HashSet<PathBuf>,
     /// Content hash of each file as of the model's last read or own write of it, by resolved path.
     read: HashMap<PathBuf, u64>,
     /// Guard events (guard, action, message) the agent has not logged yet.
@@ -193,8 +201,14 @@ impl Guards {
             .iter()
             .filter_map(|p| Regex::new(p).ok())
             .collect();
-        let expected = file_mentions(goal)
-            .into_iter()
+        let named = file_mentions(goal);
+        let named_paths = named
+            .iter()
+            .filter_map(|m| resolve_in_workspace(workspace, m))
+            .collect();
+        let expected = named
+            .iter()
+            .cloned()
             .filter_map(|m| {
                 let p = resolve_in_workspace(workspace, &m)?;
                 (!p.exists()).then_some((m, p))
@@ -221,6 +235,10 @@ impl Guards {
                 .collect(),
             last_marker_hit: None,
             workspace: workspace.to_path_buf(),
+            named,
+            named_paths,
+            created: HashSet::new(),
+            scope_refused: HashSet::new(),
             read: HashMap::new(),
             events: Vec::new(),
         }
@@ -232,7 +250,40 @@ impl Guards {
         if !self.cfg.enabled {
             return None;
         }
-        self.check_read_before_edit(name, args)
+        self.check_scope(name, args)
+            .or_else(|| self.check_read_before_edit(name, args))
+    }
+
+    /// Refuses once an edit or overwrite of an existing file the goal does not name and this run
+    /// did not create. Off when the goal names no file. Records the files `write_file` creates.
+    fn check_scope(&mut self, name: &str, args: &Value) -> Option<(&'static str, String)> {
+        if !matches!(name, "write_file" | "edit_file") {
+            return None;
+        }
+        let path = args.get("path").and_then(Value::as_str)?;
+        let resolved = resolve_in_workspace(&self.workspace, path)?;
+        if !resolved.exists() {
+            if name == "write_file" {
+                self.created.insert(resolved);
+            }
+            return None;
+        }
+        if !self.cfg.scope
+            || self.named_paths.is_empty()
+            || self.named_paths.contains(&resolved)
+            || self.created.contains(&resolved)
+            || !self.scope_refused.insert(resolved)
+        {
+            return None;
+        }
+        let named = self.named.join(", ");
+        Some((
+            SCOPE,
+            format!(
+                "The goal names {named}; {path} is not one of them. If the goal needs this change, \
+                 repeat the same call. Otherwise leave {path} alone and mention the problem in your answer."
+            ),
+        ))
     }
 
     /// Makes the model read `path` again before it edits it (its earlier read was masked).

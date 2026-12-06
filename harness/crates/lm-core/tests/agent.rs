@@ -943,3 +943,46 @@ async fn denied_edit_is_a_failed_call_not_a_refusal() {
     assert_eq!(deny[0].payload["action"], "deny");
     assert_eq!(deny[0].payload["message"], "Read a.txt before editing it.");
 }
+
+#[tokio::test]
+async fn out_of_scope_edit_is_denied_once_as_a_failed_call() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.py"), "old").unwrap();
+    std::fs::write(env.ws().join("b.py"), "old").unwrap();
+    let mut c = cfg(5, 60);
+    c.guards.read_before_edit = false;
+    c.guards.verification = false;
+    let edit = r#"{"path":"b.py","content":"new"}"#;
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("write_file", edit)]),
+        calls(&[("write_file", edit)]),
+        finish("done"),
+    ]));
+    let agent = env.agent(model.clone(), c);
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "Fix a.py", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done);
+    assert_eq!(r.stats.failed_tool_calls, 1);
+    assert_eq!(r.stats.guard_refusals, 0);
+    let results = tool_results(&model.requests()[1]);
+    assert!(
+        results[0].1
+            && results[0]
+                .0
+                .starts_with("The goal names a.py; b.py is not one of them.")
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.ws().join("b.py")).unwrap(),
+        "new"
+    );
+    let deny: Vec<_> = env
+        .timeline(&r)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Guard)
+        .collect();
+    assert_eq!(deny.len(), 1);
+    assert_eq!(deny[0].payload["guard"], "scope");
+    assert_eq!(deny[0].payload["action"], "deny");
+}
