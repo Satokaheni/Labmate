@@ -80,4 +80,6 @@ def record(
         row["judge"] = verdict
         if detail:
             row["judge_detail"] = detail
+        else:
+            row.pop("judge_detail", None)
     write_results(out, rows)

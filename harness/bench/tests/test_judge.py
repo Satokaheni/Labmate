@@ -52,3 +52,14 @@ def test_claims_outside_range_are_rejected(tmp_path, claims):
     with pytest.raises(ValueError, match="claims"):
         judge.record(out, "g2", 1, "fail", "x", claims=claims)
     assert json.loads((out / "results.jsonl").read_text())["judge"] == "pending"
+
+
+def test_re_record_without_detail_clears_stale_detail(tmp_path):
+    out = _run(tmp_path)
+    judge.record(out, "g2", 1, "fail", "a", items=[True, False, True, True], claims=(3, 4))
+    judge.record(out, "g2", 1, "pass", "b")
+    row = json.loads((out / "results.jsonl").read_text())
+    assert row["judge"] == "pass"
+    assert "judge_detail" not in row
+    stored = json.loads((out / "judge" / "g2-t1.json").read_text())
+    assert "items" not in stored and "claims_total" not in stored

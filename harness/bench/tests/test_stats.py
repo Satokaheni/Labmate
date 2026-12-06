@@ -260,11 +260,10 @@ def test_effects_computes_main_effects_with_intervals(tmp_path):
 def test_effects_leaves_out_search_down_trials(tmp_path):
     runs = _cells(tmp_path, [0.8, 0.8, 0.4, 0.4], [True, True, False, False])
     rows = [_g2_row(t, "pass", 0.8) for t in range(1, 4)]
-    rows.append(_g2_row(9, None, status="search_down"))
-    rows[-1]["judge"] = "pending"
+    rows.append(_g2_row(9, "fail", 0.1, search_failures=2, status="search_down"))
     runs[0] = _write_run(tmp_path / "down", rows)
     lines = effects_text(runs).splitlines()
-    assert lines[2].split()[:6] == ["rule", "on,", "guard", "on", "3", "3"]
+    assert lines[2].split()[:9] == ["rule", "on,", "guard", "on", "3", "3", "0", "0", "0"]
 
 
 def test_effects_counts_pending_and_unknown_search_failures(tmp_path):
