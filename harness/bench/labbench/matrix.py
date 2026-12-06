@@ -133,7 +133,8 @@ def run_matrix(
 
     Each arm runs in `<runs_dir>/<arm>-<date>`, opened at its first trial (so an arm that never
     starts leaves no directory). An exit-2 trial or 3 consecutive model_error trials across all
-    arms abort everything, and every opened arm records the same reason.
+    arms abort everything, and every opened arm records the same reason. An unexpected exception
+    is recorded as `crashed: <exception>` in every opened arm, then re-raised.
     """
     plan = load_plan(plan_path)
     skip = list(skip_arms or [])
@@ -197,6 +198,9 @@ def run_matrix(
         raise
     except KeyboardInterrupt:
         aborted = "interrupted"
+        raise
+    except BaseException as e:  # a bug, not a trial: meta must not look complete
+        aborted = f"crashed: {e!r}"
         raise
     finally:
         for run in opened.values():

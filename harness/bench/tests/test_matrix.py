@@ -193,6 +193,28 @@ def test_exit_2_in_one_arm_aborts_every_arm(env, monkeypatch):
     assert len(_order(env)) <= 3  # nothing ran after the failing trial
 
 
+def test_an_unexpected_crash_is_recorded_in_every_opened_arm(env, monkeypatch):
+    from labbench import matrix
+
+    real = matrix.run_one
+    calls = []
+
+    def crash_on_third(*args, **kwargs):
+        calls.append(args[1:3])
+        if len(calls) == 3:
+            raise RuntimeError("boom")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(matrix, "run_one", crash_on_third)
+    with pytest.raises(RuntimeError, match="boom"):
+        _go(env)
+    runs = env["tmp"] / "runs"
+    metas = [json.loads((d / "meta.json").read_text()) for d in sorted(runs.iterdir())]
+    assert len(metas) == 3  # g1 trial 1 opens all three arms before the third call
+    assert all(m["aborted"] == "crashed: RuntimeError('boom')" for m in metas)
+    assert all(m["end"] is not None for m in metas)
+
+
 def test_arms_never_started_get_no_directory(env, monkeypatch):
     monkeypatch.setenv("MATRIX_EXIT2", "a-2026-12-06")
     plan = """
