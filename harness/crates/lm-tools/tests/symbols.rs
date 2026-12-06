@@ -593,6 +593,15 @@ async fn read_symbol_path_may_be_absolute() {
         "{}",
         outside.content
     );
+    // A Windows-style relative path still works, as it did before paths were resolved.
+    let backslash = run(
+        "read_symbol",
+        json!({"name": "run", "path": "sub\\b.rs"}),
+        &c,
+    )
+    .await;
+    assert!(!backslash.is_error, "{}", backslash.content);
+    assert_eq!(backslash.meta["path"], "sub/b.rs");
     let wrong_file = run("read_symbol", json!({"name": "walk", "path": "a.rs"}), &c).await;
     assert!(wrong_file.is_error);
     assert_eq!(wrong_file.content, "no symbol named walk in a.rs");

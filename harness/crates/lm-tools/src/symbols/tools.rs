@@ -187,7 +187,8 @@ impl Tool for ReadSymbol {
         };
         let path = match opt_str_arg(&args, "path") {
             Ok(None) => None,
-            Ok(Some(p)) => match index_path(&ctx.workspace, &p) {
+            // `\` too: a Windows-style relative path works on every platform.
+            Ok(Some(p)) => match index_path(&ctx.workspace, &p.replace('\\', "/")) {
                 Ok(rel) => Some(rel).filter(|r| !r.is_empty()),
                 Err(e) => return ToolOutput::err(e),
             },
