@@ -501,3 +501,48 @@ async fn ambiguous_read_symbol_lists_the_matches() {
     assert_eq!(picked.meta["path"], "b.rs");
     assert_eq!(picked.content, "     3\tpub fn run() {}");
 }
+
+#[tokio::test]
+async fn find_symbol_notes_looser_matches_after_a_last_segment_match() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.rs"),
+        "pub struct Game;\nimpl Game {\n    pub fn seat_copy(&self) {}\n    pub fn seat_copy_fast(&self) {}\n}\n",
+    )
+    .unwrap();
+    let out = run(
+        "find_symbol",
+        json!({"name": "seat_copy"}),
+        &tool_ctx(dir.path()),
+    )
+    .await;
+    assert!(
+        out.content
+            .starts_with("a.rs:3-3  method  Game::seat_copy  ")
+            && out.content.ends_with(
+                "(other symbols also contain \"seat_copy\"; pass a qualified name to narrow)"
+            ),
+        "{}",
+        out.content
+    );
+}
+
+#[tokio::test]
+async fn read_symbol_path_filters_before_the_tiers() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.rs"), "pub fn run() {}\n").unwrap();
+    fs::write(
+        dir.path().join("b.rs"),
+        "pub struct Foo;\nimpl Foo {\n    pub fn run(&self) {}\n}\n",
+    )
+    .unwrap();
+    let out = run(
+        "read_symbol",
+        json!({"name": "run", "path": "b.rs"}),
+        &tool_ctx(dir.path()),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(out.meta["path"], "b.rs");
+    assert_eq!(out.content, "     3\t    pub fn run(&self) {}");
+}

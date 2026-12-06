@@ -188,20 +188,21 @@ impl Tool for ReadSymbol {
             Err(e) => return ToolOutput::err(e),
         };
         let query = name.clone();
+        let path_filter = path;
         let found = with_index(&self.index, &ctx.workspace, move |idx| {
-            idx.find(&query, None)
-                .into_iter()
-                .cloned()
-                .collect::<Vec<Symbol>>()
+            match &path_filter {
+                Some(p) => idx.find_in_file(&query, p),
+                None => idx.find(&query, None),
+            }
+            .into_iter()
+            .cloned()
+            .collect::<Vec<Symbol>>()
         })
         .await;
-        let mut hits = match found {
+        let hits = match found {
             Ok(h) => h,
             Err(e) => return ToolOutput::err(e),
         };
-        if let Some(p) = &path {
-            hits.retain(|s| &s.path == p);
-        }
         let sym = match hits.as_slice() {
             [] => return ToolOutput::err(format!("no symbol matches {name}")),
             [one] => one,

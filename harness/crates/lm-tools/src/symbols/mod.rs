@@ -150,24 +150,27 @@ impl SymbolIndex {
     /// `query`, else a case-insensitive substring. `::` and `.` are the same separator.
     /// A blank query matches nothing. Sorted by path, then line.
     pub fn find(&self, query: &str, kind: Option<SymbolKind>) -> Vec<&Symbol> {
-        self.find_tiered(query, kind).0
+        self.find_tiered_from(query, kind, None, 0).0
+    }
+
+    /// Like `find`, but only symbols in the workspace-relative file `path` take part in the tiers.
+    pub fn find_in_file(&self, query: &str, path: &str) -> Vec<&Symbol> {
+        self.find_tiered_from(query, None, Some(path), 0).0
     }
 
     /// Like `find`, plus whether the match was exact while looser (substring) matches exist.
     pub fn find_with_looser(&self, query: &str, kind: Option<SymbolKind>) -> (Vec<&Symbol>, bool) {
-        let (hits, tier) = self.find_tiered(query, kind);
-        let looser = tier == Some(0) && self.find_tiered_from(query, kind, 2).0.len() > hits.len();
+        let (hits, tier) = self.find_tiered_from(query, kind, None, 0);
+        let looser = matches!(tier, Some(0 | 1))
+            && self.find_tiered_from(query, kind, None, 2).0.len() > hits.len();
         (hits, looser)
-    }
-
-    fn find_tiered(&self, query: &str, kind: Option<SymbolKind>) -> (Vec<&Symbol>, Option<usize>) {
-        self.find_tiered_from(query, kind, 0)
     }
 
     fn find_tiered_from(
         &self,
         query: &str,
         kind: Option<SymbolKind>,
+        path: Option<&str>,
         first_tier: usize,
     ) -> (Vec<&Symbol>, Option<usize>) {
         let query = normalize(query.trim());
@@ -180,6 +183,7 @@ impl SymbolIndex {
                 .values()
                 .flat_map(|f| f.symbols.iter())
                 .filter(|s| kind.is_none_or(|k| s.kind == k))
+                .filter(|s| path.is_none_or(|p| s.path == p))
         };
         let tiers: [&dyn Fn(&Symbol) -> bool; 3] = [
             &|s| normalize(&s.name) == query,
