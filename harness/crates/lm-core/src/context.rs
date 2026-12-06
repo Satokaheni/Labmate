@@ -18,8 +18,9 @@ pub const NOTE_PREFIX: &str = "[context note]";
 pub const SUPERSEDED: &str = "[superseded by a later context note]";
 /// Starts the summary that stage 2 appends to the goal message.
 pub const SUMMARY_LABEL: &str = "[summary of earlier work, written by the model]";
-/// Placeholder results (see the agent) start with this and are never masked.
-const NOT_RUN: &str = "not run:";
+/// Starts every placeholder result: the agent's answer to a call that never ran. Trim never
+/// masks one, and a blocked answer doesn't list it as work done.
+pub const NOT_RUN: &str = "not run:";
 /// Tokens per char before the first response says otherwise: conservative for JSON and code.
 const DEFAULT_RATIO: f64 = 0.34;
 /// Tool-call argument strings longer than this are dropped from older assistant messages.

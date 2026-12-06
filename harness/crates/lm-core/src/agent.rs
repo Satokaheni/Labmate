@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{ContextConfig, HarnessConfig};
 use crate::context::{
-    Estimator, Facts, Limits, TrimReport, count_masked, kept_turns_start, place_note,
+    Estimator, Facts, Limits, NOT_RUN, TrimReport, count_masked, kept_turns_start, place_note,
     replace_with_summary, request_chars, summary_request, trim,
 };
 use crate::finish;
@@ -1019,9 +1019,6 @@ fn log_guard(log: &Log<'_>, guard: &str, action: &str, message: &str) {
         json!({ "guard": guard, "action": action, "message": message }),
     );
 }
-
-/// Marks the start of every placeholder result, so they can be told apart from real ones.
-const NOT_RUN: &str = "not run:";
 
 /// Answers every call in `calls` that never ran, keeping the history valid for the next request.
 fn pad_unrun(history: &mut Vec<Message>, calls: &[ToolCall], why: &str) {
