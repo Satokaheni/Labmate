@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from labbench.stats import bootstrap_median_diff, passed, summary_text, wilson
+from labbench.stats import bootstrap_median_diff, effects_text, passed, summary_text, wilson
 
 
 def test_wilson_known_values():
@@ -143,8 +143,8 @@ def test_errors_column_counts_infrastructure_failures(tmp_path):
     header = next(line for line in text.splitlines() if line.startswith("goal"))
     assert "errors" in header
     line = next(ln for ln in text.splitlines() if ln.startswith("g1"))
-    timeouts, errors, blocked, pending, refusals = line.split()[-8:-3]
-    assert header.split()[-9:-4] == ["timeouts", "errors", "blocked", "pending", "refusals"]
+    timeouts, errors, blocked, pending, refusals = line.split()[-9:-4]
+    assert header.split()[-10:-5] == ["timeouts", "errors", "blocked", "pending", "refusals"]
     assert (timeouts, errors, blocked, pending, refusals) == ("0", "2", "1", "0", "0")
 
 
@@ -211,3 +211,86 @@ def test_unknown_search_counts_sum_as_zero(tmp_path):
     line = next(ln for ln in text.splitlines() if ln.startswith("g2"))
     end = header.index("search fail") + len("search fail")
     assert line[:end].split()[-1] == "2"
+
+
+def _g2_row(trial, judge="pass", share=None, search_failures=0, status="done"):
+    row = _row(goal="g2", trial=trial, judge=judge, status=status)
+    row["search_failures"] = search_failures
+    if share is not None:
+        row["judge_detail"] = {
+            "items": [True] * 4,
+            "claims_supported": int(share * 10),
+            "claims_total": 10,
+        }
+    return row
+
+
+def test_summary_shows_supported_share_for_g2(tmp_path):
+    rows = [_g2_row(1, "fail", 0.8), _g2_row(2, "fail", 0.4), _g2_row(3, "fail")]
+    run = _write_run(tmp_path / "r", rows)
+    text = summary_text([run])
+    assert "supported" in text
+    assert "0.60" in text.splitlines()[-2]
+
+
+def test_summary_supported_is_dash_without_claims(tmp_path):
+    run = _write_run(tmp_path / "r", [_g2_row(1, "fail")])
+    assert summary_text([run]).splitlines()[-2].split()[-1] == "-"
+
+
+def _cells(tmp_path, shares, passes):
+    """Four run dirs; shares/passes are per-cell values applied to every trial."""
+    runs = []
+    for i, (share, ok) in enumerate(zip(shares, passes, strict=True)):
+        rows = [_g2_row(t, "pass" if ok else "fail", share) for t in range(1, 6)]
+        runs.append(_write_run(tmp_path / f"c{i}", rows))
+    return runs
+
+
+def test_effects_computes_main_effects_with_intervals(tmp_path):
+    runs = _cells(tmp_path, [0.8, 0.8, 0.4, 0.4], [True, True, False, False])
+    text = effects_text(runs)
+    assert "supported  rule         +0.40 [+0.40, +0.40]" in text
+    assert "supported  guard        +0.00 [+0.00, +0.00]" in text
+    assert "supported  interaction  +0.00 [+0.00, +0.00]" in text
+    assert "pass rate  rule         +1.00 [+1.00, +1.00]" in text
+    assert effects_text(runs) == text  # seeded
+
+
+def test_effects_leaves_out_search_down_trials(tmp_path):
+    runs = _cells(tmp_path, [0.8, 0.8, 0.4, 0.4], [True, True, False, False])
+    rows = [_g2_row(t, "pass", 0.8) for t in range(1, 4)]
+    rows.append(_g2_row(9, None, status="search_down"))
+    rows[-1]["judge"] = "pending"
+    runs[0] = _write_run(tmp_path / "down", rows)
+    lines = effects_text(runs).splitlines()
+    assert lines[2].split()[:6] == ["rule", "on,", "guard", "on", "3", "3"]
+
+
+def test_effects_counts_pending_and_unknown_search_failures(tmp_path):
+    runs = _cells(tmp_path, [0.8, 0.8, 0.4, 0.4], [True, True, False, False])
+    rows = [
+        _g2_row(1, "pending"),
+        _g2_row(2, "pass", 0.8, search_failures=2),
+        _g2_row(3, "pass", 0.8, search_failures=None),
+    ]
+    runs[0] = _write_run(tmp_path / "mix", rows)
+    first = effects_text(runs).splitlines()[2].split()
+    assert first[4:] == ["2", "2", "1", "1", "1"]
+
+
+def test_effects_empty_measure_is_na(tmp_path):
+    runs = _cells(tmp_path, [None] * 4, [True, True, False, False])
+    text = effects_text(runs)
+    assert "supported  rule         n/a" in text
+    assert (
+        "pass rate  rule" in text and "n/a" not in text.split("pass rate")[1].split("supported")[0]
+    )
+
+
+def test_effects_missing_run_is_an_error(tmp_path):
+    runs = _cells(tmp_path, [0.8] * 4, [True] * 4)
+    with pytest.raises(ValueError, match="no such run"):
+        effects_text(runs[:3] + [tmp_path / "nope"])
+    with pytest.raises(ValueError, match="no g1 rows"):
+        effects_text(runs, goal="g1")

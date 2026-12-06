@@ -9,7 +9,26 @@ from pathlib import Path
 from labbench import judge
 from labbench.matrix import run_matrix
 from labbench.runner import run_trials
-from labbench.stats import summary_text
+from labbench.stats import effects_text, summary_text
+
+
+def _parse_items(text: str | None) -> list[bool] | None:
+    if text is None:
+        return None
+    parts = text.split(",")
+    if len(parts) != 4 or any(p not in ("0", "1") for p in parts):
+        raise ValueError(f"--items needs four comma-separated 1/0 values, got {text!r}")
+    return [p == "1" for p in parts]
+
+
+def _parse_claims(text: str | None) -> tuple[int, int] | None:
+    if text is None:
+        return None
+    try:
+        supported, total = text.split("/")
+        return int(supported), int(total)
+    except ValueError:
+        raise ValueError(f"--claims needs S/T with integers, got {text!r}") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -75,6 +94,15 @@ def main(argv: list[str] | None = None) -> int:
     jdg.add_argument("verdict", nargs="?", choices=judge.VERDICTS)
     jdg.add_argument("reason", nargs="?", default="")
 
+    jdg.add_argument("--items", help="four 1/0 values for rubric items 1-4, e.g. 1,1,0,1")
+    jdg.add_argument("--claims", help="supported/total claim counts, e.g. 9/12")
+
+    eff = sub.add_parser("effects", help="main effects of the 2x2 citation experiment")
+    eff.add_argument(
+        "runs", nargs=4, type=Path, metavar="RUN", help="on-on, on-off, off-on, off-off"
+    )
+    eff.add_argument("--goal", default="g2")
+
     args = parser.parse_args(argv)
 
     try:
@@ -118,7 +146,17 @@ def main(argv: list[str] | None = None) -> int:
             elif args.trial is None or args.verdict is None:
                 parser.error('judge needs <goal> <trial> pass|fail "<reason>"')
             else:
-                judge.record(args.run, args.goal, args.trial, args.verdict, args.reason)
+                judge.record(
+                    args.run,
+                    args.goal,
+                    args.trial,
+                    args.verdict,
+                    args.reason,
+                    items=_parse_items(args.items),
+                    claims=_parse_claims(args.claims),
+                )
+        elif args.cmd == "effects":
+            print(effects_text(args.runs, args.goal), end="")
     except KeyboardInterrupt:
         # run_trials has already recorded "interrupted" in meta.json; show it and exit nonzero.
         if args.cmd == "run":

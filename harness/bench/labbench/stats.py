@@ -93,6 +93,16 @@ def _goal_rows(rows: list[dict], goal: str) -> list[dict]:
     return [r for r in rows if r["goal"] == goal and r["status"] != SEARCH_DOWN]
 
 
+def _claim_shares(rows: list[dict]) -> list[float]:
+    """Supported-claim share per trial, for trials judged with claim counts."""
+    shares = []
+    for r in rows:
+        d = r.get("judge_detail") or {}
+        if d.get("claims_total"):
+            shares.append(d["claims_supported"] / d["claims_total"])
+    return shares
+
+
 def _passing(rows: list[dict], goal: str) -> list[dict]:
     return [r for r in _goal_rows(rows, goal) if passed(r)]
 
@@ -134,7 +144,7 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
     lines.append(
         f"{'goal':<6}{'passes/n':>10}{'wilson 95%':>18}{'median s':>10}{'median tok':>12}"
         f"{'timeouts':>10}{'errors':>8}{'blocked':>9}{'pending':>9}{'refusals':>10}"
-        f"{'skipped':>9}{'search fail':>13}{'compactions':>13}"
+        f"{'skipped':>9}{'search fail':>13}{'compactions':>13}{'supported':>11}"
     )
     for goal in _goals(rows):
         goal_rows = _goal_rows(rows, goal)
@@ -150,10 +160,12 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
         skipped = sum(1 for r in rows if r["goal"] == goal and r["status"] == SEARCH_DOWN)
         search_fail = sum(int(r.get("search_failures", 0) or 0) for r in goal_rows)
         compactions = sum(_compactions(r) for r in goal_rows)
+        shares = _claim_shares(goal_rows)
+        supported = f"{statistics.mean(shares):.2f}" if shares else "-"
         lines.append(
             f"{goal:<6}{count:>10}{interval:>18}{med_s:>10}{med_tok:>12}"
             f"{timeouts:>10}{errors:>8}{blocked:>9}{pending:>9}{refusals:>10}"
-            f"{skipped:>9}{search_fail:>13}{compactions:>13}"
+            f"{skipped:>9}{search_fail:>13}{compactions:>13}{supported:>11}"
         )
     unreadable = sum(1 for r in rows if r.get("search_count_error"))
     if unreadable:
@@ -212,4 +224,71 @@ def summary_text(run_dirs: list[Path]) -> str:
     if len(runs) == 2 and not any(r.get("plumbing") for _, rows in runs for r in rows):
         (pa, ra), (pb, rb) = runs
         lines.extend(_delta_lines(pa.name, ra, pb.name, rb))
+    return "\n".join(lines) + "\n"
+
+
+CELL_NAMES = (
+    "rule on, guard on",
+    "rule on, guard off",
+    "rule off, guard on",
+    "rule off, guard off",
+)
+
+
+def _contrasts(cells: list[list[float]]) -> tuple[float, float, float]:
+    """Rule main effect, guard main effect, interaction, from the four cell means."""
+    on_on, on_off, off_on, off_off = (statistics.mean(c) for c in cells)
+    rule = (on_on + on_off) / 2 - (off_on + off_off) / 2
+    guard = (on_on + off_on) / 2 - (on_off + off_off) / 2
+    return rule, guard, (on_on - on_off) - (off_on - off_off)
+
+
+def effects_text(run_dirs: list[Path], goal: str = "g2", resamples: int = 2000) -> str:
+    """Main effects of the 2x2 (citation rule x citation guard) with bootstrap intervals.
+
+    run_dirs are in the order rule-on/guard-on, rule-on/guard-off, rule-off/guard-on,
+    rule-off/guard-off."""
+    if len(run_dirs) != 4:
+        raise ValueError("effects needs exactly four run directories")
+    cells_rows = []
+    for d in run_dirs:
+        d = Path(d)
+        if not d.is_dir():
+            raise ValueError(f"no such run directory: {d}")
+        rows = _goal_rows(load_results(d), goal)
+        if not rows:
+            raise ValueError(f"no {goal} rows in {d}")
+        cells_rows.append(rows)
+
+    pass_cells = [
+        [1.0 if passed(r) else 0.0 for r in rows if r["judge"] != "pending"] for rows in cells_rows
+    ]
+    share_cells = [_claim_shares(rows) for rows in cells_rows]
+
+    lines = [f"effects for {goal} (search_down trials left out)"]
+    lines.append(
+        f"{'cell':<22}{'n pass':>8}{'n supp':>8}{'pending':>9}{'search fail>0':>15}{'unknown':>9}"
+    )
+    for name, rows, pc, sc in zip(CELL_NAMES, cells_rows, pass_cells, share_cells, strict=True):
+        pending = sum(1 for r in rows if r["judge"] == "pending")
+        failing = sum(1 for r in rows if (r.get("search_failures") or 0) > 0)
+        unknown = sum(1 for r in rows if r.get("search_failures") is None)
+        lines.append(f"{name:<22}{len(pc):>8}{len(sc):>8}{pending:>9}{failing:>15}{unknown:>9}")
+
+    rng = random.Random(0)
+    for label, cells in (("pass rate", pass_cells), ("supported", share_cells)):
+        if not all(cells):
+            for effect in ("rule", "guard", "interaction"):
+                lines.append(f"{label:<11}{effect:<13}n/a")
+            continue
+        point = _contrasts(cells)
+        boots: list[list[float]] = [[], [], []]
+        for _ in range(resamples):
+            resampled = [[rng.choice(c) for _ in c] for c in cells]
+            for acc, value in zip(boots, _contrasts(resampled), strict=True):
+                acc.append(value)
+        for effect, p, acc in zip(("rule", "guard", "interaction"), point, boots, strict=True):
+            acc.sort()
+            lo, hi = _percentile(acc, 2.5), _percentile(acc, 97.5)
+            lines.append(f"{label:<11}{effect:<13}{p:+.2f} [{lo:+.2f}, {hi:+.2f}]")
     return "\n".join(lines) + "\n"
