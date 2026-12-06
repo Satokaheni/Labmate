@@ -139,7 +139,7 @@ The harness features below, except the bug fixes, are set in `harness.toml`, and
 - **Only the model runs on the pod** (decision [013](docs/decisions/013-only-the-model-on-the-pod.md)). SearXNG, the harness, the bench, e1's cargo builds and judging run on the Mac.
 - **In the bench:**
   - a canary search before every search trial: a trial that fails it is `search_down`, never runs, and is left out of every count;
-  - `searches` and `search_failures` per trial;
+  - `searches` and `search_failures` per trial, and `summarize`'s `valid` count per goal (trials with `search_failures == 0`);
   - `run.py matrix`, which runs several arms interleaved trial by trial;
   - graded g2 verdicts, blind judging and `run.py effects`;
   - e1's own limits (`sets` in `goals.toml`).
@@ -168,7 +168,8 @@ bash bench/pod/create_pod.sh <hours>   # prints POD <id> PRICE <$/h> PROJECTED <
 # Copy /root/work/server-info.json back to bench/.pod/server-info.json. Then, on the Mac:
 bash bench/pod/tunnel.sh <ip> <ssh port>   # localhost:18000 -> the pod's llama-server
 
-# When the runs are done, delete the pod now instead of waiting for the hard stop:
+# When the runs are done (for S3, after the valid-trial check in "S3 pod run" below), delete
+# the pod now instead of waiting for the hard stop:
 bash bench/pod/hard_stop.sh --now <pod id> 0
 ```
 
@@ -181,6 +182,7 @@ Two plan files, one per model, each run with `run.py matrix`. Their optional arm
 caffeinate -i bash -c 'python bench/run.py matrix bench/plans/s3-qwen.toml --runs-dir bench/runs --date <date> \
   --server-info bench/.pod/server-info.json --price-per-hour <price>'
 
+# Before switching: the valid-trial check below, for the Qwen arms.
 # Switch the pod to Gemma. On the pod:
 #   bash /root/work/pod/serve.sh gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
 # Then copy /root/work/server-info.json back to bench/.pod/server-info.json again.
@@ -188,11 +190,30 @@ caffeinate -i bash -c 'python bench/run.py matrix bench/plans/s3-qwen.toml --run
 # Gemma: g1, g3, g4, g5, then g2 last (with its optional 2x2)
 caffeinate -i bash -c 'python bench/run.py matrix bench/plans/s3-gemma.toml --runs-dir bench/runs --date <date> \
   --server-info bench/.pod/server-info.json --price-per-hour <price>'
-
-python bench/run.py summarize bench/runs/s3-*-<date>
 ```
 
 Each arm gets its own run directory, `bench/runs/<arm>-<date>`. A matrix stops every arm on a trial that exits 2, or after 3 `model_error` trials in a row across arms (context overflows excluded).
+
+Before deleting the pod, count the valid trials in every cell (an arm's goal). A valid trial is not `search_down` and has `search_failures == 0`: its searches all worked, and an unreadable event log (unknown counts) is not valid. `summarize`'s `valid` column counts them per goal; for the g2 2x2, `effects`' `search fail>0` and `unknown` columns are the invalid trials per cell. Check each model's arms after its matrix, while that model is still served:
+
+```bash
+# Add bench/runs/s3-qwen-s2config-<date> if that arm ran.
+python bench/run.py summarize bench/runs/s3-qwen-on-<date> bench/runs/s3-qwen-g2-rule-only-<date> \
+  bench/runs/s3-qwen-g2-guard-only-<date> bench/runs/s3-qwen-g2-neither-<date>
+python bench/run.py effects bench/runs/s3-qwen-on-<date> bench/runs/s3-qwen-g2-rule-only-<date> \
+  bench/runs/s3-qwen-g2-guard-only-<date> bench/runs/s3-qwen-g2-neither-<date>
+# The same for the Gemma arms (s3-gemma-on, and the optional 2x2 arms if they ran).
+```
+
+Re-run any cell with fewer than 4 valid trials before the pod is deleted. Check `searxng.sh status` first, then run that arm's goal again into a new directory, with the arm's sets (the `sets:` line of its summary) and enough trials to reach 4 valid. Judge the re-run directory with the arm's own.
+
+```bash
+caffeinate -i python bench/run.py run --harness labmate --model <model> --goals <goal> --trials <n> \
+  --set <each of the arm's sets> --out bench/runs/<arm>-rerun-<date> \
+  --server-info bench/.pod/server-info.json --price-per-hour <price>
+```
+
+Then delete the pod with `hard_stop.sh --now` (see "The pod").
 
 ### Judging g2 blind
 

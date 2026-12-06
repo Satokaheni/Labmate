@@ -213,6 +213,27 @@ def test_unknown_search_counts_sum_as_zero(tmp_path):
     assert line[:end].split()[-1] == "2"
 
 
+def test_summary_counts_valid_trials(tmp_path):
+    """Valid: not search_down and no search failure; unknown counts are not valid."""
+    rows = [_row(goal="g2", trial=t) for t in range(1, 6)]
+    for r in rows:
+        r["search_failures"] = 0
+    rows[0]["search_failures"] = 1
+    rows[1].update(searches=None, search_failures=None, search_count_error="DatabaseError: x")
+    rows[2].update(status="search_down", harness=None, judge=None)
+    rows[2]["check"] = {"pass": False, "skipped": "search down"}
+    old = [_row(goal="g1", trial=t) for t in range(1, 3)]  # a pre-S3 run has no search counts
+    text = summary_text([_write_run(tmp_path / "a", rows), _write_run(tmp_path / "b", old)])
+    lines = text.splitlines()
+    header = next(line for line in lines if line.startswith("goal"))
+    end = header.index("valid") + len("valid")
+    g2 = next(line for line in lines if line.startswith("g2"))
+    g1 = next(line for line in lines if line.startswith("g1"))
+    assert g2.split()[1] == "4/4"
+    assert g2[:end].split()[-1] == "2"
+    assert g1[:end].split()[-1] == "-"
+
+
 def _g2_row(trial, judge="pass", share=None, search_failures=0, status="done"):
     row = _row(goal="g2", trial=trial, judge=judge, status=status)
     row["search_failures"] = search_failures
