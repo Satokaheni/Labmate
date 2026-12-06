@@ -24,6 +24,15 @@ FAKE = (
     "if os.environ.get('MATRIX_EXIT2') == run_dir:\n"
     "    print('labmate: bad config', file=sys.stderr)\n"
     "    sys.exit(2)\n"
+    "seq = os.environ.get('MATRIX_SEQ')\n"
+    "if seq:\n"
+    "    lines = Path(seq).read_text().splitlines()\n"
+    "    if lines:\n"
+    "        Path(seq).write_text('\\n'.join(lines[1:]))\n"
+    "        if lines[0] != 'ok':\n"
+    "            ans = 'exceeds the available context size' if lines[0] == 'overflow' else 'refused'\n"
+    "            print(json.dumps({{'status': 'model_error', 'answer': ans}}))\n"
+    "            sys.exit(3)\n"
     "print(json.dumps({{'status': 'done', 'answer': '', 'argv': argv}}))\n"
 )
 
@@ -286,3 +295,86 @@ def test_run_py_matrix_subcommand(env, capsys):
         )
         == 2
     )
+
+
+def _seq(env, monkeypatch, kinds):
+    path = env["tmp"] / "seq"
+    path.write_text("\n".join(kinds))
+    monkeypatch.setenv("MATRIX_SEQ", str(path))
+
+
+def test_three_model_errors_across_arms_abort_every_opened_arm(env, monkeypatch, capsys):
+    _seq(env, monkeypatch, ["err"] * 20)
+    metas = _go(env)
+    assert len(_order(env)) == 3  # trial 1 of g1 in all three arms, then stop
+    assert len({m["aborted"] for m in metas.values()}) == 1
+    assert "3 consecutive" in metas["a"]["aborted"]
+    assert all(m["end"] is not None for m in metas.values())
+    assert "3 consecutive" in capsys.readouterr().err
+    for name in ("a", "b", "c"):
+        saved = json.loads((env["tmp"] / "runs" / f"{name}-2026-12-06" / "meta.json").read_text())
+        assert saved["aborted"] == metas["a"]["aborted"]
+
+
+def test_model_error_abort_leaves_unstarted_arms_without_a_directory(env, monkeypatch):
+    _seq(env, monkeypatch, ["err"] * 20)
+    plan = """
+model = "m"
+trials = 5
+[[arm]]
+name = "a"
+goals = ["g1"]
+[[arm]]
+name = "late"
+goals = ["g3"]
+"""
+    metas = _go(env, plan)
+    assert list(metas) == ["a"] and "3 consecutive" in metas["a"]["aborted"]
+    assert [p.name for p in (env["tmp"] / "runs").iterdir()] == ["a-2026-12-06"]
+
+
+def test_context_overflow_does_not_count_toward_the_matrix_streak(env, monkeypatch):
+    _seq(env, monkeypatch, ["err", "err", "overflow", "err", "ok"])
+    plan = 'model = "m"\ntrials = 5\n[[arm]]\nname = "a"\ngoals = ["g1"]\n'
+    metas = _go(env, plan)
+    assert metas["a"]["aborted"] is None
+    assert len(load_results(env["tmp"] / "runs" / "a-2026-12-06")) == 5
+
+
+def test_search_down_rows_do_not_count_or_reset_the_streak(env, monkeypatch):
+    _seq(env, monkeypatch, ["err"] * 20)
+    calls = iter([True, False, True, True])
+    monkeypatch.setattr(
+        runner, "canary", lambda url: {"ok": next(calls), "attempts": 1, "results": 0, "error": "x"}
+    )
+    plan = 'model = "m"\ntrials = 6\n[[arm]]\nname = "a"\ngoals = ["g2"]\n'
+    metas = _go(env, plan)
+    rows = load_results(env["tmp"] / "runs" / "a-2026-12-06")
+    assert [r["status"] for r in rows] == [
+        "model_error",
+        "search_down",
+        "model_error",
+        "model_error",
+    ]
+    assert "3 consecutive" in metas["a"]["aborted"]
+
+
+def test_run_py_matrix_exits_1_on_a_model_error_abort(env, monkeypatch, capsys):
+    from run import main
+
+    _seq(env, monkeypatch, ["err"] * 20)
+    plan = _plan(env["tmp"], THREE_ARMS)
+    code = main(
+        [
+            "matrix",
+            str(plan),
+            "--runs-dir",
+            str(env["tmp"] / "runs"),
+            "--date",
+            "2026-12-06",
+            "--harness-config",
+            str(env["cfg"]),
+        ]
+    )
+    assert code == 1
+    assert "ABORTED" in capsys.readouterr().out
