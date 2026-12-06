@@ -1,0 +1,254 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use lm_tools::symbols::{Symbol, SymbolIndex, SymbolKind};
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/symbols")
+}
+
+fn fixture_index() -> SymbolIndex {
+    SymbolIndex::build(&fixtures())
+}
+
+fn names(syms: &[&Symbol]) -> Vec<String> {
+    syms.iter().map(|s| s.name.clone()).collect()
+}
+
+fn one<'a>(idx: &'a SymbolIndex, name: &str) -> &'a Symbol {
+    let found: Vec<&Symbol> = idx
+        .find(name, None)
+        .into_iter()
+        .filter(|s| s.name == name)
+        .collect();
+    assert_eq!(found.len(), 1, "expected exactly one {name}: {found:?}");
+    found[0]
+}
+
+#[test]
+fn rust_impl_methods_are_qualified_by_type() {
+    let idx = fixture_index();
+    let found: Vec<&Symbol> = idx
+        .find("Game::seat_copy", None)
+        .into_iter()
+        .filter(|s| s.path == "rust_game.rs")
+        .collect();
+    assert_eq!(found.len(), 1);
+    let s = found[0];
+    assert_eq!(s.name, "Game::seat_copy");
+    assert_eq!(s.kind, SymbolKind::Method);
+    assert_eq!((s.start_line, s.end_line), (10, 13));
+    assert!(
+        s.signature.starts_with("pub fn seat_copy"),
+        "{}",
+        s.signature
+    );
+    assert_eq!(one(&idx, "free_helper").kind, SymbolKind::Function);
+    assert_eq!(one(&idx, "Game").kind, SymbolKind::Struct);
+}
+
+#[test]
+fn rust_trait_impl_and_module_items() {
+    let idx = fixture_index();
+    assert_eq!(one(&idx, "Shape").kind, SymbolKind::Trait);
+    assert_eq!(one(&idx, "Shape::area").kind, SymbolKind::Method);
+    // the impl's method is qualified by the type, not the trait
+    let impl_area: Vec<&Symbol> = idx
+        .find("Circle::area", None)
+        .into_iter()
+        .filter(|s| s.name == "Circle::area")
+        .collect();
+    assert_eq!(impl_area.len(), 1);
+    assert_eq!(impl_area[0].kind, SymbolKind::Method);
+    assert_eq!(one(&idx, "Color").kind, SymbolKind::Enum);
+    assert_eq!(one(&idx, "LIMIT").kind, SymbolKind::Const);
+    assert_eq!(one(&idx, "Id").kind, SymbolKind::Type);
+    assert_eq!(one(&idx, "inner").kind, SymbolKind::Module);
+    assert_eq!(one(&idx, "inner::deep").kind, SymbolKind::Function);
+    assert_eq!(one(&idx, "inner::Thing").kind, SymbolKind::Struct);
+}
+
+#[test]
+fn python_methods_are_qualified_by_class() {
+    let idx = fixture_index();
+    assert_eq!(one(&idx, "top_level").kind, SymbolKind::Function);
+    assert_eq!(one(&idx, "Greeter").kind, SymbolKind::Class);
+    let hello = one(&idx, "Greeter.hello");
+    assert_eq!(hello.kind, SymbolKind::Method);
+    assert_eq!(hello.path, "py_sample.py");
+    assert_eq!((hello.start_line, hello.end_line), (6, 7));
+    assert_eq!(hello.signature, "def hello(self):");
+    assert_eq!(one(&idx, "Greeter.bye").kind, SymbolKind::Method);
+}
+
+#[test]
+fn csharp_and_typescript_members_are_found() {
+    let idx = fixture_index();
+    assert_eq!(one(&idx, "IRunner").kind, SymbolKind::Interface);
+    assert_eq!(one(&idx, "Worker").kind, SymbolKind::Class);
+    assert_eq!(one(&idx, "Worker.Work").kind, SymbolKind::Method);
+    assert_eq!(one(&idx, "Mode").kind, SymbolKind::Enum);
+    assert_eq!(one(&idx, "Point").kind, SymbolKind::Struct);
+
+    assert_eq!(one(&idx, "Options").kind, SymbolKind::Interface);
+    assert_eq!(one(&idx, "Service").kind, SymbolKind::Class);
+    assert_eq!(one(&idx, "Service.start").kind, SymbolKind::Method);
+    let helper = one(&idx, "helper");
+    assert_eq!(helper.kind, SymbolKind::Function);
+    assert!(helper.signature.starts_with("export function helper"));
+    assert_eq!(one(&idx, "Alias").kind, SymbolKind::Type);
+    assert_eq!(one(&idx, "Level").kind, SymbolKind::Enum);
+
+    assert_eq!(one(&idx, "Widget").kind, SymbolKind::Function);
+    assert_eq!(one(&idx, "Panel.render").kind, SymbolKind::Method);
+}
+
+#[test]
+fn find_prefers_exact_then_last_segment_then_substring() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.rs"),
+        "pub struct Game;\nimpl Game {\n    pub fn seat_copy(&self) {}\n}\n\
+         pub fn seat_copy() {}\npub fn my_seat_copy_all() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("b.rs"),
+        "pub struct Other;\nimpl Other {\n    pub fn seat_copy(&self) {}\n}\n",
+    )
+    .unwrap();
+    let idx = SymbolIndex::build(dir.path());
+
+    // exact qualified name wins over everything else
+    assert_eq!(
+        names(&idx.find("Game::seat_copy", None)),
+        ["Game::seat_copy"]
+    );
+    // an exact match on an unqualified name beats last-segment matches
+    assert_eq!(names(&idx.find("seat_copy", None)), ["seat_copy"]);
+    // last segment, sorted by path then line
+    let by_segment = idx.find("Game", Some(SymbolKind::Struct));
+    assert_eq!(names(&by_segment), ["Game"]);
+    // no exact match: last segment equals the query
+    let dir2 = tempfile::tempdir().unwrap();
+    fs::write(
+        dir2.path().join("a.rs"),
+        "pub struct A;\nimpl A {\n    pub fn run(&self) {}\n}\npub struct B;\nimpl B {\n    pub fn run(&self) {}\n}\npub fn run_fast() {}\n",
+    )
+    .unwrap();
+    let idx2 = SymbolIndex::build(dir2.path());
+    assert_eq!(names(&idx2.find("run", None)), ["A::run", "B::run"]);
+    // substring, case-insensitive, only when nothing matched more tightly
+    assert_eq!(names(&idx2.find("FAST", None)), ["run_fast"]);
+    // kind filter
+    // the kind filter applies before the tiers, so only the substring tier is left for functions
+    assert_eq!(
+        names(&idx2.find("run", Some(SymbolKind::Function))),
+        ["run_fast"]
+    );
+    assert_eq!(idx2.find("run", Some(SymbolKind::Method)).len(), 2);
+    assert!(idx2.find("nothing_like_this", None).is_empty());
+}
+
+#[test]
+fn index_ignores_target_and_gitignored_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), "generated/\n").unwrap();
+    for sub in ["src", "generated", "target/debug", "node_modules/pkg"] {
+        fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    fs::write(root.join("src/lib.rs"), "pub fn kept() {}\n").unwrap();
+    fs::write(root.join("generated/g.rs"), "pub fn from_ignored() {}\n").unwrap();
+    fs::write(root.join("target/debug/t.rs"), "pub fn from_target() {}\n").unwrap();
+    fs::write(
+        root.join("node_modules/pkg/i.ts"),
+        "export function from_modules() {}\n",
+    )
+    .unwrap();
+    let idx = SymbolIndex::build(root);
+    assert_eq!(names(&idx.find("kept", None)), ["kept"]);
+    assert_eq!(idx.find("kept", None)[0].path, "src/lib.rs");
+    for gone in ["from_ignored", "from_target", "from_modules"] {
+        assert!(idx.find(gone, None).is_empty(), "{gone} should be skipped");
+    }
+}
+
+#[test]
+fn index_survives_broken_and_binary_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::copy(fixtures().join("broken.rs"), root.join("broken.rs")).unwrap();
+    fs::write(root.join("binary.rs"), [0u8, 159, 146, 150, 0, 255, 254]).unwrap();
+    fs::write(root.join("latin1.py"), b"def caf\xe9():\n    pass\n").unwrap();
+    let mut big = String::from("pub fn tiny() {}\n");
+    big.push_str(&"// padding\n".repeat(100_000));
+    big.push_str("pub fn huge_file_fn() {}\n");
+    assert!(big.len() > 1024 * 1024);
+    fs::write(root.join("big.rs"), big).unwrap();
+    fs::write(root.join("ok.py"), "def fine():\n    pass\n").unwrap();
+
+    let idx = SymbolIndex::build(root);
+    assert_eq!(names(&idx.find("fine", None)), ["fine"]);
+    // the broken file still yields what the tree could recover
+    assert_eq!(names(&idx.find("fine_before", None)), ["fine_before"]);
+    assert!(
+        idx.find("tiny", None).is_empty(),
+        "files over 1 MB are skipped"
+    );
+    assert!(idx.find("huge_file_fn", None).is_empty());
+    assert!(
+        idx.find("caf", None).is_empty(),
+        "non-UTF-8 files are skipped"
+    );
+}
+
+#[test]
+fn refresh_picks_up_an_edited_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.rs"), "pub fn old_name() {}\n").unwrap();
+    fs::write(root.join("gone.rs"), "pub fn doomed() {}\n").unwrap();
+    let mut idx = SymbolIndex::build(root);
+    assert_eq!(names(&idx.find("old_name", None)), ["old_name"]);
+    assert_eq!(names(&idx.find("doomed", None)), ["doomed"]);
+
+    fs::write(root.join("a.rs"), "pub fn new_name() {}\n").unwrap();
+    let later = SystemTime::now() + Duration::from_secs(10);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(root.join("a.rs"))
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    fs::remove_file(root.join("gone.rs")).unwrap();
+    fs::write(root.join("fresh.py"), "def added():\n    pass\n").unwrap();
+    idx.refresh(root);
+
+    assert!(idx.find("old_name", None).is_empty());
+    assert_eq!(names(&idx.find("new_name", None)), ["new_name"]);
+    assert!(idx.find("doomed", None).is_empty());
+    assert_eq!(names(&idx.find("added", None)), ["added"]);
+}
+
+#[test]
+#[ignore = "needs the private e1 copy under $LABMATE_BENCH_DIR; never runs in CI"]
+fn index_builds_on_the_e1_engine_quickly() {
+    let Ok(bench) = std::env::var("LABMATE_BENCH_DIR") else {
+        return;
+    };
+    let engine = Path::new(&bench).join("e1-base/engine");
+    if !engine.is_dir() {
+        return;
+    }
+    let start = Instant::now();
+    let idx = SymbolIndex::build(&engine);
+    let took = start.elapsed();
+    eprintln!("indexed {} in {took:?}", engine.display());
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    assert!(
+        !idx.find("Game::seat_copy", None).is_empty(),
+        "Game::seat_copy not found"
+    );
+}

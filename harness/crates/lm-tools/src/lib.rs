@@ -7,6 +7,7 @@ mod process;
 mod run_tests;
 mod search;
 mod shell;
+pub mod symbols;
 mod web;
 
 use std::path::PathBuf;
