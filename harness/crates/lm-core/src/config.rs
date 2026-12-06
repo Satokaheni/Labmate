@@ -21,6 +21,12 @@ pub struct HarnessConfig {
     pub shell_timeout_s: u64,
     #[serde(default = "d_searxng_url")]
     pub searxng_url: String,
+    /// Minimum milliseconds between two `web_search` requests.
+    #[serde(default = "d_search_interval_ms")]
+    pub search_interval_ms: u64,
+    /// Milliseconds to wait before the one retry of a failed `web_search`.
+    #[serde(default = "d_search_retry_ms")]
+    pub search_retry_ms: u64,
     pub tools: Vec<String>,
     pub system_prompt: PathBuf,
     pub default_model: String,
@@ -78,6 +84,12 @@ fn d_tool_output_max_chars() -> usize {
 }
 fn d_shell_timeout_s() -> u64 {
     120
+}
+fn d_search_interval_ms() -> u64 {
+    1000
+}
+fn d_search_retry_ms() -> u64 {
+    5000
 }
 fn d_searxng_url() -> String {
     "http://127.0.0.1:18080".into()

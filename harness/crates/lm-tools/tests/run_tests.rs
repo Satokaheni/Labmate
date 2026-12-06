@@ -12,6 +12,8 @@ fn ctx(ws: &Path) -> ToolCtx {
         max_output_chars: 16_000,
         shell_timeout: Duration::from_secs(300),
         searxng_url: String::new(),
+        search_interval: Duration::ZERO,
+        search_retry_wait: Duration::ZERO,
     }
 }
 

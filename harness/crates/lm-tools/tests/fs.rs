@@ -11,6 +11,8 @@ pub fn ctx(ws: &std::path::Path) -> ToolCtx {
         max_output_chars: 100_000,
         shell_timeout: Duration::from_secs(5),
         searxng_url: String::new(),
+        search_interval: Duration::ZERO,
+        search_retry_wait: Duration::ZERO,
     }
 }
 

@@ -27,6 +27,8 @@ async fn missing_pytest_is_reported() {
         max_output_chars: 16_000,
         shell_timeout: Duration::from_secs(30),
         searxng_url: String::new(),
+        search_interval: Duration::ZERO,
+        search_retry_wait: Duration::ZERO,
     };
     let reg = Registry::standard(&["run_tests".to_string()]);
     let r = reg.get("run_tests").unwrap().call(json!({}), &ctx).await;

@@ -109,6 +109,8 @@ fn cfg(max_iterations: u32, deadline_s: u64) -> HarnessConfig {
         tool_output_max_chars: 1_000_000,
         shell_timeout_s: 5,
         searxng_url: "http://127.0.0.1:1".into(),
+        search_interval_ms: 1000,
+        search_retry_ms: 5000,
         tools: vec![],
         system_prompt: "unused".into(),
         default_model: "fake".into(),

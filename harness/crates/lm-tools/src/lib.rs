@@ -26,6 +26,10 @@ pub struct ToolCtx {
     pub max_output_chars: usize,
     pub shell_timeout: Duration,
     pub searxng_url: String,
+    /// Minimum time between two `web_search` requests.
+    pub search_interval: Duration,
+    /// Wait before the one retry of a failed `web_search`.
+    pub search_retry_wait: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +85,7 @@ fn builtin(name: &str) -> Option<Box<dyn Tool>> {
         "grep" => Box::new(search::Grep),
         "shell" => Box::new(shell::Shell),
         "run_tests" => Box::new(run_tests::RunTests),
-        "web_search" => Box::new(web::WebSearch),
+        "web_search" => Box::new(web::WebSearch::new()),
         "web_fetch" => Box::new(web::WebFetch),
         _ => return None,
     })

@@ -293,6 +293,8 @@ impl Agent {
             max_output_chars: self.cfg.tool_output_max_chars,
             shell_timeout: Duration::from_secs(self.cfg.shell_timeout_s),
             searxng_url: self.cfg.searxng_url.clone(),
+            search_interval: Duration::from_millis(self.cfg.search_interval_ms),
+            search_retry_wait: Duration::from_millis(self.cfg.search_retry_ms),
         };
         let mut specs: Vec<ToolSpec> = self.registry.specs();
         specs.push(finish::spec());

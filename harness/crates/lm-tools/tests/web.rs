@@ -13,6 +13,8 @@ fn ctx(searxng: &str) -> ToolCtx {
         max_output_chars: 100_000,
         shell_timeout: Duration::from_secs(5),
         searxng_url: searxng.to_string(),
+        search_interval: Duration::from_millis(5),
+        search_retry_wait: Duration::from_millis(5),
     }
 }
 
@@ -164,4 +166,191 @@ async fn web_fetch_passes_json_and_xml_subtypes() {
             r.content
         );
     }
+}
+
+const BACKEND_TAIL: &str = "The search service may be rate-limited; try again later, or use web_fetch on a URL you already know.";
+
+async fn attempts(server: &MockServer) -> usize {
+    server.received_requests().await.unwrap().len()
+}
+
+#[tokio::test]
+async fn empty_results_with_unresponsive_engines_is_a_backend_failure() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [],
+            "unresponsive_engines": [["duckduckgo", "CAPTCHA"], ["brave", "timeout"]]
+        })))
+        .mount(&server)
+        .await;
+    let r = run("web_search", json!({"query": "x"}), &ctx(&server.uri())).await;
+    assert!(r.is_error, "{}", r.content);
+    assert_eq!(
+        r.content,
+        format!(
+            "search backend failure: no results, and these engines did not respond: duckduckgo (CAPTCHA), brave (timeout). {BACKEND_TAIL}"
+        )
+    );
+    assert_eq!(r.meta["backend_failure"], true);
+    assert_eq!(r.meta["attempts"], 2);
+    assert_eq!(r.meta["results"], 0);
+    assert_eq!(
+        r.meta["unresponsive"],
+        json!([["duckduckgo", "CAPTCHA"], ["brave", "timeout"]])
+    );
+    assert_eq!(attempts(&server).await, 2);
+}
+
+#[tokio::test]
+async fn retry_that_succeeds_returns_results() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [], "unresponsive_engines": [["brave", "timeout"]]
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
+            {"title": "One", "url": "https://a.test/1", "content": "snippet"}
+        ]})))
+        .mount(&server)
+        .await;
+    let r = run("web_search", json!({"query": "x"}), &ctx(&server.uri())).await;
+    assert!(!r.is_error, "{}", r.content);
+    assert!(r.content.contains("1. One"), "{}", r.content);
+    assert_eq!(r.meta["backend_failure"], false);
+    assert_eq!(r.meta["attempts"], 2);
+    assert_eq!(r.meta["results"], 1);
+    assert_eq!(attempts(&server).await, 2);
+}
+
+#[tokio::test]
+async fn empty_results_without_unresponsive_engines_is_plain_no_results() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [], "unresponsive_engines": []
+        })))
+        .mount(&server)
+        .await;
+    let r = run("web_search", json!({"query": "x"}), &ctx(&server.uri())).await;
+    assert!(!r.is_error, "{}", r.content);
+    assert_eq!(r.content, "no results");
+    assert_eq!(r.meta["backend_failure"], false);
+    assert_eq!(r.meta["attempts"], 1);
+    assert_eq!(r.meta["results"], 0);
+    assert_eq!(r.meta["unresponsive"], json!([]));
+    assert_eq!(attempts(&server).await, 1);
+}
+
+#[tokio::test]
+async fn partial_engine_failure_with_results_is_ok() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [{"title": "One", "url": "https://a.test/1", "content": "s"}],
+            "unresponsive_engines": [["brave", "timeout"]]
+        })))
+        .mount(&server)
+        .await;
+    let r = run("web_search", json!({"query": "x"}), &ctx(&server.uri())).await;
+    assert!(!r.is_error, "{}", r.content);
+    assert_eq!(r.meta["backend_failure"], false);
+    assert_eq!(r.meta["attempts"], 1);
+    assert_eq!(r.meta["unresponsive"], json!([["brave", "timeout"]]));
+    assert_eq!(attempts(&server).await, 1);
+}
+
+#[tokio::test]
+async fn http_429_is_a_backend_failure() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let r = run("web_search", json!({"query": "x"}), &ctx(&server.uri())).await;
+    assert!(r.is_error);
+    assert!(
+        r.content.starts_with("search backend failure: ")
+            && r.content.contains("429")
+            && r.content.ends_with(BACKEND_TAIL),
+        "{}",
+        r.content
+    );
+    assert_eq!(r.meta["backend_failure"], true);
+    assert_eq!(r.meta["attempts"], 2);
+    assert_eq!(attempts(&server).await, 2);
+}
+
+#[tokio::test]
+async fn connection_error_is_a_backend_failure() {
+    let r = run(
+        "web_search",
+        json!({"query": "x"}),
+        &ctx("http://127.0.0.1:1"),
+    )
+    .await;
+    assert!(r.is_error);
+    assert!(
+        r.content.starts_with("search backend failure: "),
+        "{}",
+        r.content
+    );
+    assert_eq!(r.meta["backend_failure"], true);
+    assert_eq!(r.meta["attempts"], 2);
+}
+
+#[tokio::test]
+async fn http_404_and_invalid_json_are_not_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let r = run("web_search", json!({"query": "x"}), &ctx(&server.uri())).await;
+    assert!(r.is_error && r.content.contains("404"), "{}", r.content);
+    assert_eq!(r.meta["backend_failure"], true);
+    assert_eq!(r.meta["attempts"], 1);
+    assert_eq!(attempts(&server).await, 1);
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+    let r = run("web_search", json!({"query": "x"}), &ctx(&server.uri())).await;
+    assert!(
+        r.is_error && r.content.contains("invalid JSON"),
+        "{}",
+        r.content
+    );
+    assert_eq!(r.meta["backend_failure"], true);
+    assert_eq!(attempts(&server).await, 1);
+}
+
+#[tokio::test]
+async fn searches_are_spaced_by_the_interval() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
+        .mount(&server)
+        .await;
+    let mut c = ctx(&server.uri());
+    c.search_interval = Duration::from_millis(150);
+    let reg = Registry::standard(&["web_search".to_string()]);
+    let tool = reg.get("web_search").unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        tool.call(json!({"query": "x"}), &c).await;
+    }
+    // The first request is immediate; the next two each wait out the interval.
+    assert!(
+        start.elapsed() >= Duration::from_millis(300),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(attempts(&server).await, 3);
 }
