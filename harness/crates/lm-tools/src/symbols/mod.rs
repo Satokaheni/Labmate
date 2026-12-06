@@ -14,6 +14,9 @@ use lang::{Holder, Lang};
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_SIGNATURE_CHARS: usize = 200;
+/// How deep `walk` recurses. Symbols nest far less deeply than this; past it, the tree is a deep
+/// expression, and walking it could overflow the stack.
+const MAX_WALK_DEPTH: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymbolKind {
@@ -226,7 +229,7 @@ fn parse_file(lang: Lang, rel: &str, src: &str) -> Vec<Symbol> {
         rel,
         src: src.as_bytes(),
     };
-    walk(&ctx, tree.root_node(), "", None, &mut out);
+    walk(&ctx, tree.root_node(), "", None, 0, &mut out);
     out
 }
 
@@ -237,15 +240,26 @@ struct Ctx<'a> {
 }
 
 /// `prefix` is the qualified name of the enclosing scope (empty at top level);
-/// `holder` says whether that scope is a module or a type.
-fn walk(ctx: &Ctx, node: Node, prefix: &str, holder: Option<Holder>, out: &mut Vec<Symbol>) {
+/// `holder` says whether that scope is a module or a type. Nothing below `MAX_WALK_DEPTH` is
+/// searched.
+fn walk(
+    ctx: &Ctx,
+    node: Node,
+    prefix: &str,
+    holder: Option<Holder>,
+    depth: usize,
+    out: &mut Vec<Symbol>,
+) {
+    if depth > MAX_WALK_DEPTH {
+        return;
+    }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         let Some(rule) = lang::rule(ctx.lang, child.kind()) else {
             if lang::is_opaque(ctx.lang, child.kind()) {
                 continue;
             }
-            walk(ctx, child, prefix, holder, out);
+            walk(ctx, child, prefix, holder, depth + 1, out);
             continue;
         };
         let name = lang::name_of(ctx.lang, child, ctx.src);
@@ -268,7 +282,7 @@ fn walk(ctx: &Ctx, node: Node, prefix: &str, holder: Option<Holder>, out: &mut V
                 .child_by_field_name("body")
                 .or_else(|| find_body(child))
         {
-            walk(ctx, body, q, Some(h), out);
+            walk(ctx, body, q, Some(h), depth + 1, out);
         }
     }
 }

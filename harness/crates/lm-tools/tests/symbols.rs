@@ -264,6 +264,20 @@ fn index_of(file: &str, src: &str) -> (tempfile::TempDir, SymbolIndex) {
 }
 
 #[test]
+fn a_deeply_nested_expression_keeps_the_symbols_above_it() {
+    // 50,000 nested lists: deeper than any real code, and too deep to walk by recursion.
+    let depth = 50_000;
+    let src = format!(
+        "def before():\n    pass\n\nx = {}1{}\n\ndef after():\n    pass\n",
+        "[".repeat(depth),
+        "]".repeat(depth)
+    );
+    let (_d, idx) = index_of("deep.py", &src);
+    assert_eq!(names(&idx.find("before", None)), ["before"]);
+    assert_eq!(names(&idx.find("after", None)), ["after"]);
+}
+
+#[test]
 fn csharp_attribute_is_not_the_signature() {
     let (_d, idx) = index_of(
         "t.cs",
