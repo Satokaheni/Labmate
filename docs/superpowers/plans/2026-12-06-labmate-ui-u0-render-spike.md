@@ -5,7 +5,7 @@
 **Goal:** A throwaway Tauri 2 + React app that streams a canned agent run and scrolls a 5,000-event trace in the dsh style, so we can measure on Zach's Mac whether the chosen stack renders smoothly before anything real is built.
 
 **Architecture:**
-- The Rust side plays a scripted run (reasoning, tool rows, a guard refusal, a markdown answer with code and maths) through a Tauri `Channel` at a set token rate. It also generates a synthetic trace.
+- The Rust side plays a scripted run (think-row filler text, tool rows, a guard refusal, a markdown answer with code and maths) through a Tauri `Channel` at a set token rate. It also generates a synthetic trace.
 - The React side folds the events into view state with one pure reducer. It renders the chat in two modes: `naive` (one update per event, whole answer re-parsed) and `batched` (updates coalesced per animation frame, finished markdown blocks memoised).
 - An in-page frame meter and a CPU sampler record the numbers. A summary script turns them into a table.
 
@@ -89,7 +89,7 @@
 **Files:**
 - Create:
   - `src-tauri/src/stream.rs`;
-  - `src-tauri/fixtures/reasoning.md`, `src-tauri/fixtures/answer.md`.
+  - `src-tauri/fixtures/answer.md`.
 - Modify: `src-tauri/src/lib.rs` (module and command registration).
 - Test: `src-tauri/src/stream.rs` (`#[cfg(test)] mod tests`).
 
@@ -101,7 +101,7 @@
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SpikeEvent {
     RunStarted { goal: String },
-    Reasoning { text: String },
+    Think { text: String },
     Text { text: String },
     ToolStart { id: u32, name: String },
     ToolResult { id: u32, ok: bool, label: String, summary: String, duration_ms: u64 },
@@ -110,6 +110,7 @@ pub enum SpikeEvent {
 }
 pub struct ScriptItem { pub event: SpikeEvent, pub paced: bool }
 pub fn chunk(text: &str) -> Vec<String>
+pub fn filler(n_tokens: usize, seed: u64) -> String   // plain filler text for the Think row
 pub fn script() -> Vec<ScriptItem>
 pub async fn run_script(items: &[ScriptItem], rate_tps: u32, sink: impl FnMut(SpikeEvent))
 #[tauri::command] pub async fn start_run(rate_tps: u32, on_event: tauri::ipc::Channel<SpikeEvent>) -> Result<(), String>
@@ -118,19 +119,20 @@ pub async fn run_script(items: &[ScriptItem], rate_tps: u32, sink: impl FnMut(Sp
 
 - **`chunk`:** splits into pieces of at most 4 `char`s, so concatenating them returns the input. One chunk counts as one token.
 - **`script`:**
-  - The order is: RunStarted; about 1,000 tokens of reasoning; tool 1 (`read_file`, ok); about 1,000 tokens of reasoning; tool 2 (`edit_file`, ok); tool 3 (`run_tests`, **failed**, summary "2 failed"); Guard (`refuse`, "Not yet: code changed since the last passing test run."); about 1,000 tokens of reasoning; tool 4 (`edit_file`, ok); tool 5 (`run_tests`, ok, "4 passed"); the answer; End (`done`).
-  - Reasoning and Text items are one chunk each and `paced: true`. Every other item is `paced: false`.
+  - The order is: RunStarted; about 1,000 tokens of filler; tool 1 (`read_file`, ok); about 1,000 tokens of filler; tool 2 (`edit_file`, ok); tool 3 (`run_tests`, **failed**, summary "2 failed"); Guard (`refuse`, "Not yet: code changed since the last passing test run."); about 1,000 tokens of filler; tool 4 (`edit_file`, ok); tool 5 (`run_tests`, ok, "4 passed"); the answer; End (`done`).
+  - Think and Text items are one chunk each and `paced: true`. Every other item is `paced: false`.
 - **`run_script`:**
   - It emits a paced item every `1/rate_tps` seconds, using a `tokio::time::interval` with `MissedTickBehavior::Burst` so the average rate holds.
   - Before each unpaced item it pauses 200 ms, which stands in for tool time.
 - **Fixtures:** my own text, plausible debugging and research content.
-  - **`reasoning.md`:** about 12,000 characters.
+  - **No think-row fixture.** The Think row's text is `filler(1000, k)` for k = 1, 2, 3: deterministic sentences of 8-14 words, each ending in a full stop, drawn with a fixed-seed generator from a built-in list of about 50 ordinary English words (no rand crate). The renderer only needs text of the right size; its content doesn't matter (ruling R10).
   - **`answer.md`:** about 8,000 characters. It holds a heading, a list, a GFM table, three fenced blocks (`python`, `rust`, `bash`), inline maths (`$...$`) and two `$$` display blocks.
 
 - [ ] **Step 1: Write the failing tests** in `stream.rs`:
   - `chunk_round_trips`: `chunk(s).concat() == s` for an ASCII string, and for a string with `é` and an emoji.
   - `chunks_are_at_most_four_chars`: every chunk has `chars().count()` ≤ 4.
-  - `script_token_counts`: across Reasoning items, 2,850 ≤ total ≤ 3,150; across Text items, 1,900 ≤ total ≤ 2,100.
+  - `filler_is_deterministic_and_sized`: `filler(1000, 1) == filler(1000, 1)`; `chunk(&filler(1000, 1)).len()` is between 950 and 1,050; `filler(1000, 2)` differs from seed 1.
+  - `script_token_counts`: across Think items, 2,850 ≤ total ≤ 3,150; across Text items, 1,900 ≤ total ≤ 2,100.
   - `script_has_five_tools_and_one_guard`:
     - 5 `ToolStart`, each matched by a `ToolResult` with the same `id`;
     - exactly one `ToolResult` with `ok == false`;
@@ -139,8 +141,8 @@ pub async fn run_script(items: &[ScriptItem], rate_tps: u32, sink: impl FnMut(Sp
   - `answer_fixture_has_the_hard_parts`: `answer.md` has ≥ 3 lines starting with ```` ``` ```` + language, ≥ 2 `$$` blocks, and a line matching `^\|.*\|$`.
   - `run_script_holds_the_rate` (`#[tokio::test(start_paused = true)]`): 200 paced items at 100 tps take between 2.0 s and 2.2 s of virtual time, and the sink receives them in order.
 - [ ] **Step 2:** Run `cd src-tauri && cargo test`. Expected: FAIL (missing items).
-- [ ] **Step 3:** Implement the items above. `include_str!` loads the fixtures. Register `start_run` and `script_events` in `lib.rs`.
-- [ ] **Step 4:** Run `cargo test`. Expected: all 6 pass.
+- [ ] **Step 3:** Implement the items above. `include_str!` loads `answer.md`. Register `start_run` and `script_events` in `lib.rs`.
+- [ ] **Step 4:** Run `cargo test`. Expected: all 7 pass.
 - [ ] **Step 5:** Commit: `spike: canned run stream`.
 
 ### Task 3: Event types, reducer and frame batcher (TypeScript)
@@ -168,7 +170,7 @@ export function startRun(rateTps: number, mode: 'naive' | 'batched', onEvents: (
 ```
 
 - **`applyEvents` rules:**
-  - Reasoning appends to the last `think` item if it isn't `done`; otherwise it opens a new one.
+  - Think appends to the last `think` item if it isn't `done`; otherwise it opens a new one.
   - ToolStart and Guard mark an open `think` item `done`.
   - ToolStart adds a `running` tool.
   - ToolResult sets that tool's status, label, summary and duration.
@@ -177,10 +179,10 @@ export function startRun(rateTps: number, mode: 'naive' | 'batched', onEvents: (
 - **`startRun`:** `naive` calls `onEvents([e])` per channel message; `batched` goes through `createFrameBatcher` with `requestAnimationFrame`.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `reasoning_appends_then_tool_closes_think`: think text equals the two deltas joined; after ToolStart, the think item is `done` and a `running` tool follows.
+  - `think_appends_then_tool_closes_it`: think text equals the two deltas joined; after ToolStart, the think item is `done` and a `running` tool follows.
   - `tool_result_sets_status`: an error result gives `status: 'error'` and its summary.
   - `text_appends_to_answer` and `end_closes_open_think`.
-  - `batch_equals_one_by_one`: for a sample built from 40 events (reasoning, tools, guard, text, end), `applyEvents(empty, all)` deep-equals folding them one at a time.
+  - `batch_equals_one_by_one`: for a sample built from 40 events (think, tools, guard, text, end), `applyEvents(empty, all)` deep-equals folding them one at a time.
   - `batcher_flushes_once_per_frame`: with a fake `schedule` that stores the callback, 3 pushes then running the callback give exactly one `flush` with 3 events in order; a 4th push schedules a new frame.
 - [ ] **Step 2:** Run `npx vitest run src/run`. Expected: FAIL.
 - [ ] **Step 3:** Implement `events.ts`, `reducer.ts` and `transport.ts` to the signatures above. `startRun` uses `invoke('start_run', { rateTps, onEvent: channel })` with a `Channel` from `@tauri-apps/api/core`.
