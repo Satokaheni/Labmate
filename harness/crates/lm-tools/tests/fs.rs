@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use lm_tools::{Registry, ToolCtx, ToolOutput, cap};
+use lm_tools::{Registry, ToolCtx, ToolOutput, cap, resolve_in_workspace};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -230,4 +230,29 @@ async fn identical_write_reports_unchanged() {
     )
     .await;
     assert_eq!(edit.meta, json!({"changed": true}));
+}
+
+#[test]
+fn slash_separated_paths_resolve_like_platform_joined_ones() {
+    // Models write `/` on every platform. On Windows the workspace is canonical (`\\?\C:\...`),
+    // where `/` is not a separator, so it must become the platform's before the join.
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(ws.path().join("sub").join("dir")).unwrap();
+    std::fs::write(ws.path().join("sub").join("dir").join("f.txt"), "x").unwrap();
+    let root = ws.path().canonicalize().unwrap();
+    let existing = root.join("sub").join("dir").join("f.txt");
+    assert_eq!(
+        resolve_in_workspace(ws.path(), "sub/dir/f.txt").unwrap(),
+        existing
+    );
+    assert_eq!(
+        resolve_in_workspace(&root, "sub/dir/f.txt").unwrap(),
+        existing
+    );
+    // A file that does not exist yet, under a directory that doesn't either.
+    assert_eq!(
+        resolve_in_workspace(&root, "sub/new/g.txt").unwrap(),
+        root.join("sub").join("new").join("g.txt")
+    );
+    assert!(resolve_in_workspace(&root, "sub/../../x").is_err());
 }

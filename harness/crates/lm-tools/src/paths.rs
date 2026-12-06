@@ -1,4 +1,4 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf};
 
 /// Resolves `p` (relative to `ws`, or absolute) to a canonical path inside `ws`.
 /// Refuses escapes, including via `..` and symlinks. The target may not exist yet
@@ -8,10 +8,17 @@ pub fn resolve_in_workspace(ws: &Path, p: &str) -> Result<PathBuf, String> {
     let root = ws
         .canonicalize()
         .map_err(|e| format!("workspace {} is not accessible: {e}", ws.display()))?;
-    let joined = if Path::new(p).is_absolute() {
-        PathBuf::from(p)
+    // Models write `/` everywhere. A canonical Windows path is verbatim (`\\?\C:\...`), where
+    // `/` is not a separator, so it becomes the platform's before the join.
+    let native = if MAIN_SEPARATOR == '/' {
+        p.to_string()
     } else {
-        root.join(p)
+        p.replace('/', MAIN_SEPARATOR_STR)
+    };
+    let joined = if Path::new(&native).is_absolute() {
+        PathBuf::from(&native)
+    } else {
+        root.join(&native)
     };
 
     // Find the deepest ancestor that exists as a filesystem entry (dangling symlinks count).
