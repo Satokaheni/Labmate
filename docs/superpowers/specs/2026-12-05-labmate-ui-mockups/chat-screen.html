@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Labmate chat screen mockup</title>
+<style>
+body{margin:0;padding:24px;background:#eef0f3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:#101215}
+h2{font-size:20px;margin:0 0 6px} .subtitle{color:#5f646b;margin:0 0 16px;font-size:14px}
+.mockup{border-radius:12px;overflow:hidden;background:#fff;border:1px solid #d9dce1}
+.mockup-header{font-size:12px;color:#5f646b;padding:8px 12px;background:#f6f7f8;border-bottom:1px solid #e3e5e8}
+.options{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.option{display:flex;gap:10px;background:#fff;border:1px solid #d9dce1;border-radius:12px;padding:12px;cursor:pointer}
+.option .letter{font-weight:700;color:#6d5df5}.option h3{margin:0 0 4px;font-size:14px}.option p{margin:0;font-size:13px;color:#5f646b}
+</style>
+<script>function toggleSelect(){}</script>
+</head><body>
+<p style="font-size:12px;color:#868a91;margin:0 0 12px">Brainstorm mockup for 2026-12-05-labmate-ui-design.md. Reference only, not product code.</p>
+<h2>Labmate in the dsh style: does this feel right, and which accent?</h2>
+<p class="subtitle">A mockup of one finished run (fixing ab_buggy.py). The layout, rows and input box follow dsh. The accent colour has to be Labmate's own, not DeepSeek's blue. Click an accent below to recolour the mockup, and flip light/dark.</p>
+
+<style>
+.lm-wrap{--bg:#fff;--side:#f8f9fa;--surf:#fff;--code:#f6f7f8;--ink:#101215;--ink2:#5f646b;--ink3:#868a91;--line:rgba(0,0,0,.09);--line2:rgba(0,0,0,.14);--hover:rgba(30,40,60,.06);--bubble:var(--acc-soft);--ok:#22a55a;--warn:#d98a06;--err:#d93636;
+  --acc:#6d5df5;--acc-soft:#efedfe;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:var(--ink);}
+.lm-wrap[data-theme=dark]{--bg:#141517;--side:#1a1b1d;--surf:#232426;--code:#1c1d1f;--ink:#f4f5f6;--ink2:#c9ccd1;--ink3:#9a9fa6;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);--hover:rgba(255,255,255,.07);--bubble:#2a2b2e;--ok:#3cc474;--warn:#f0a73a;--err:#f06060;}
+.lm-wrap[data-accent=violet]{--acc:#6d5df5;--acc-soft:#efedfe}
+.lm-wrap[data-theme=dark][data-accent=violet]{--acc:#9d90ff}
+.lm-wrap[data-accent=teal]{--acc:#0c9482;--acc-soft:#e6f5f2}
+.lm-wrap[data-theme=dark][data-accent=teal]{--acc:#3cc9b5}
+.lm-wrap[data-accent=ink]{--acc:#101215;--acc-soft:#f0f1f3}
+.lm-wrap[data-theme=dark][data-accent=ink]{--acc:#f4f5f6}
+.lm-wrap[data-theme=dark][data-accent=ink] .lm-send{color:#141517}
+.lm-bar{display:flex;gap:8px;margin:0 0 10px}
+.lm-bar button{font:13px/1 inherit;padding:7px 12px;border-radius:999px;border:.5px solid #bbb;background:#fff;cursor:pointer}
+.lm-bar button.on{background:#101215;color:#fff;border-color:#101215}
+.lm-app{display:grid;grid-template-columns:212px 1fr;height:640px;border-radius:14px;overflow:hidden;border:.5px solid var(--line2);background:var(--bg);box-shadow:0 4px 18px rgba(0,0,0,.06)}
+.lm-side{background:var(--side);border-right:.5px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:4px;font-size:13px}
+.lm-brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;padding:2px 6px 10px}
+.lm-new{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border:.5px solid var(--line2);border-radius:11px;background:var(--surf);font-weight:500;margin-bottom:10px}
+.lm-group{color:var(--ink3);font-size:12px;padding:10px 8px 4px;display:flex;gap:6px;align-items:center}
+.lm-row{height:30px;display:flex;align-items:center;padding:0 8px;border-radius:8px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lm-row.on{background:var(--hover);color:var(--ink)}
+.lm-row .dot{width:6px;height:6px;border-radius:50%;background:var(--acc);margin-left:auto;flex:none}
+.lm-side .grow{flex:1}
+.lm-main{display:flex;flex-direction:column;min-width:0}
+.lm-head{height:52px;border-bottom:.5px solid var(--line);display:flex;align-items:center;padding:0 20px;gap:14px;font-size:13px}
+.lm-crumb{color:var(--ink3)} .lm-crumb b{color:var(--ink);font-weight:500}
+.lm-tabs{margin-left:auto;display:flex;gap:2px;background:var(--hover);padding:3px;border-radius:9px}
+.lm-tabs span{padding:4px 10px;border-radius:7px;color:var(--ink2)} .lm-tabs span.on{background:var(--surf);color:var(--ink);box-shadow:0 0 0 .5px var(--line2)}
+.lm-body{flex:1;overflow:hidden;padding:18px 0 0}
+.lm-col{width:min(600px,92%);margin:0 auto;font-size:14px;line-height:22px}
+.lm-user{margin-left:auto;width:fit-content;max-width:75%;background:var(--bubble);padding:9px 15px;border-radius:18px;margin-bottom:14px}
+.lm-step{display:flex;align-items:center;gap:8px;height:24px;font-size:13px;color:var(--ink3)}
+.lm-step .ic{width:14px;text-align:center;font-size:12px}
+.lm-step .sd{width:7px;height:7px;border-radius:50%;background:var(--ok);flex:none}
+.lm-step .sd.warn{background:var(--warn)} .lm-step code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink2)}
+.lm-step .meta{margin-left:auto;font-size:12px}
+.lm-shim{background:linear-gradient(100deg,var(--ink3) 30%,var(--ink) 50%,var(--ink3) 70%);background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:lmsh 1.8s linear infinite}
+@keyframes lmsh{from{background-position:100% 0}to{background-position:0 0}}
+.lm-guard{margin:4px 0 4px 22px;padding:8px 12px;border-radius:12px;border:.5px solid color-mix(in srgb,var(--warn) 45%,transparent);background:color-mix(in srgb,var(--warn) 8%,transparent);font-size:13px;color:var(--ink2)}
+.lm-guard b{color:var(--warn);font-weight:600}
+.lm-answer{margin-top:10px}
+.lm-code{background:var(--code);border-radius:14px;border:.5px solid var(--line);margin:8px 0;overflow:hidden}
+.lm-code .h{font-size:11px;color:var(--ink3);padding:6px 12px;display:flex;justify-content:space-between}
+.lm-code pre{margin:0;padding:2px 12px 10px;font:12px/19px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink)}
+.lm-code .k{color:var(--acc)}
+.lm-sum{font-size:12px;color:var(--ink3);margin:10px 0 0;display:flex;gap:6px;align-items:center}
+.lm-sum .sd{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.lm-comp-wrap{padding:10px 0 12px}
+.lm-comp{width:min(632px,95%);margin:0 auto;background:var(--surf);border:.5px solid var(--line2);border-radius:24px;box-shadow:0 3px 10px rgba(0,0,0,.05);padding:12px 14px 10px}
+.lm-comp .ph{color:var(--ink3);font-size:14px;height:30px}
+.lm-comp .row{display:flex;align-items:center;gap:8px}
+.lm-plus{width:30px;height:30px;border-radius:50%;border:.5px solid var(--line2);display:grid;place-items:center;color:var(--ink2)}
+.lm-pill{font-size:12.5px;font-weight:500;color:var(--ink2);padding:5px 10px;border-radius:999px;background:var(--hover)}
+.lm-send{margin-left:auto;width:32px;height:32px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-weight:700}
+.lm-under{width:min(632px,95%);margin:6px auto 0;font-size:11.5px;color:var(--ink3);display:flex;gap:12px;padding:0 10px}
+</style>
+
+<div class="lm-bar">
+  <button id="lm-light" class="on" onclick="lmTheme('light')">Light</button>
+  <button id="lm-dark" onclick="lmTheme('dark')">Dark</button>
+</div>
+
+<div class="lm-wrap" id="lm" data-theme="light" data-accent="violet">
+ <div class="lm-app">
+  <aside class="lm-side">
+    <div class="lm-brand"><svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.2" fill="var(--acc)"/><ellipse cx="10" cy="10" rx="8.5" ry="4" fill="none" stroke="var(--ink2)" stroke-width="1.1" transform="rotate(-30 10 10)"/></svg>Labmate</div>
+    <div class="lm-new">＋ New chat <span style="margin-left:auto;color:var(--ink3);font-size:11px">⌘N</span></div>
+    <div class="lm-row">⌕ &nbsp;Search</div>
+    <div class="lm-row">▤ &nbsp;Runs &amp; benchmarks</div>
+    <div class="lm-group">▾ ab-fixtures</div>
+    <div class="lm-row on">Fix average() in ab_buggy.py</div>
+    <div class="lm-row">Two bugs in ab_multi.py</div>
+    <div class="lm-row">Tests for factorial <span class="dot"></span></div>
+    <div class="lm-group">▾ papers</div>
+    <div class="lm-row">LLM-judge reliability</div>
+    <div class="lm-row">LaTeX skeleton</div>
+    <div class="lm-group">▸ optcg-ai engine</div>
+    <div class="grow"></div>
+    <div class="lm-row">⚙ &nbsp;Settings</div>
+  </aside>
+  <section class="lm-main">
+    <div class="lm-head"><span class="lm-crumb">ab-fixtures &nbsp;/&nbsp; <b>Fix average() in ab_buggy.py</b></span>
+      <div class="lm-tabs"><span class="on">Chat</span><span>Trace</span></div></div>
+    <div class="lm-body"><div class="lm-col">
+      <div class="lm-user">Review ab_buggy.py for bugs, then fix it.</div>
+      <div class="lm-step"><span class="ic">✳</span>Think<span>·</span><span>average() divides by len + 1; check the tests first</span><span class="meta">4s</span></div>
+      <div class="lm-step"><span class="sd"></span>Read <code>ab_buggy.py</code></div>
+      <div class="lm-step"><span class="sd"></span>Edited <code>ab_buggy.py</code> <span style="color:var(--ok)">+1</span> <span style="color:var(--err)">−1</span></div>
+      <div class="lm-step"><span class="sd warn"></span>Finish sent back by the verification guard</div>
+      <div class="lm-guard"><b>Not yet:</b> code changed since the last passing test run. Run the tests, then finish.</div>
+      <div class="lm-step"><span class="sd"></span>Ran tests <code>pytest</code> &nbsp;4 passed</div>
+      <div class="lm-step"><span class="ic">✳</span><span class="lm-shim">Think · the fix holds, writing the answer</span></div>
+      <div class="lm-answer"><code>average()</code> divided by <code>len(xs) + 1</code>, so <code>average([1,2,3])</code> returned 1.5. Fixed:
+        <div class="lm-code"><div class="h"><span>python</span><span>Copy</span></div><pre><span class="k">def</span> average(xs):
+    <span class="k">return</span> sum(xs) / len(xs)</pre></div>
+      </div>
+      <div class="lm-sum"><span class="sd"></span>Done in 41s · 5 tool calls · 1 guard refusal · 18.2k tokens</div>
+    </div></div>
+    <div class="lm-comp-wrap">
+      <div class="lm-comp"><div class="ph">Ask Labmate, or give it a goal…</div>
+        <div class="row"><span class="lm-plus">＋</span><span class="lm-pill">Workspace write ▾</span><span style="margin-left:auto" class="lm-pill">qwen38-27b · think 512 ▾</span><span class="lm-send" style="margin-left:0">↑</span></div></div>
+      <div class="lm-under"><span>38 tok/s</span><span>context 22% of 65k</span><span style="margin-left:auto">pod: connected</span></div>
+    </div>
+  </section>
+ </div>
+</div>
+
+<h3 style="margin-top:22px">Which accent?</h3>
+<div class="options">
+  <div class="option" data-choice="violet" onclick="toggleSelect(this);lmAcc('violet')">
+    <div class="letter">A</div><div class="content"><h3>Lab violet</h3><p>A blue-violet that echoes the old Labmate gradient. Clearly not DeepSeek's blue, and still calm.</p></div></div>
+  <div class="option" data-choice="teal" onclick="toggleSelect(this);lmAcc('teal')">
+    <div class="letter">B</div><div class="content"><h3>Teal</h3><p>Lab-glass green-blue. Stands apart from every chat app; a little more colour on screen.</p></div></div>
+  <div class="option" data-choice="ink" onclick="toggleSelect(this);lmAcc('ink')">
+    <div class="letter">C</div><div class="content"><h3>Ink only</h3><p>No brand colour: black and white buttons, colour kept for status dots only. The quietest; closest to Claude desktop's restraint.</p></div></div>
+</div>
+
+<script>
+function lmTheme(t){document.getElementById('lm').dataset.theme=t;document.getElementById('lm-light').classList.toggle('on',t==='light');document.getElementById('lm-dark').classList.toggle('on',t==='dark');}
+function lmAcc(a){document.getElementById('lm').dataset.accent=a;}
+</script>
+</body></html>
