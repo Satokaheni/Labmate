@@ -822,6 +822,9 @@ impl CtxRun<'_> {
             .last_pass_end
             .is_none_or(|end| before >= end + (room.trigger - room.target));
         if before > room.trigger && (grown || before > room.limit) {
+            // The last request the server saw plus this turn. While it fits the room, the
+            // summary is asked about it, so the server reuses its whole cached prompt.
+            let untrimmed = history.clone();
             let report = self.trim_pass(history, room.target, guards, stats);
             if report.masked_results + report.masked_args > 0 {
                 caller.log.event(
@@ -837,7 +840,8 @@ impl CtxRun<'_> {
                 );
             }
             if self.estimate(history) > room.trigger {
-                self.summarize(history, caller, stats, guards).await?;
+                let base = (before <= room.limit).then_some(untrimmed.as_slice());
+                self.summarize(history, base, caller, stats, guards).await?;
             }
         }
         self.check_fits(history, room)
@@ -845,6 +849,7 @@ impl CtxRun<'_> {
 
     /// After the server rejected a request as too long: stage 1 to the target, whatever the
     /// trigger and the growth gate say, then stage 2 if the prompt is still above the trigger.
+    /// The summary is asked about the trimmed history: the server just rejected the untrimmed one.
     async fn recover_overflow(
         &mut self,
         history: &mut Vec<Message>,
@@ -859,7 +864,7 @@ impl CtxRun<'_> {
         let before = self.estimate(history);
         let report = self.trim_pass(history, room.target, guards, stats);
         let summarized = if self.estimate(history) > room.trigger {
-            self.summarize(history, caller, stats, guards).await?
+            self.summarize(history, None, caller, stats, guards).await?
         } else {
             false
         };
@@ -911,11 +916,13 @@ impl CtxRun<'_> {
     }
 
     /// Stage 2: the model summarizes the work so far, and its summary replaces every turn
-    /// before the last `keep_recent`. Returns false, without a model call, when stage 2 is off
-    /// or no older turn is left to replace.
+    /// before the last `keep_recent`. The request is `untrimmed` when given (the history before
+    /// this pass's trim, so the server reuses its whole cached prompt), else `history`. Returns
+    /// false, without a model call, when stage 2 is off or no older turn is left to replace.
     async fn summarize(
         &mut self,
         history: &mut Vec<Message>,
+        untrimmed: Option<&[Message]>,
         caller: &Caller<'_>,
         stats: &mut RunStats,
         guards: &mut Guards,
@@ -929,7 +936,7 @@ impl CtxRun<'_> {
         };
         let before = self.estimate(history);
         let req = ChatRequest {
-            messages: summary_request(history, instruction),
+            messages: summary_request(untrimmed.unwrap_or(history), instruction),
             tools: self.specs.to_vec(),
             max_tokens: Some(self.cfg.summary_max_tokens),
             thinking_budget: Some(limits.summary_budget),
@@ -960,7 +967,7 @@ impl CtxRun<'_> {
         for p in &unread {
             guards.forget_read(p);
         }
-        place_note(history, &self.facts.note(count_masked(history)));
+        place_note(history, &self.facts.summary_note());
         stats.summaries += 1;
         let after = self.estimate(history);
         // A summary sets the baseline too, or one would run on every turn above the trigger.
@@ -973,6 +980,7 @@ impl CtxRun<'_> {
                 "estimate_after": after,
                 "limit": limits.prompt_room(),
                 "replaced_messages": keep_from - self.goal_start - 1,
+                "untrimmed": untrimmed.is_some(),
                 "summary_chars": summary.chars().count(),
             }),
         );

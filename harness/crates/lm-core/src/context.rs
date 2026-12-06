@@ -321,8 +321,9 @@ pub fn summary_request(history: &[Message], instruction: &str) -> Vec<Message> {
 
 /// Stage 2's edit: removes every message after the goal and before `keep_from`, and appends
 /// `summary` to the goal message after `SUMMARY_LABEL`, in place of an earlier summary. The goal
-/// text stays first and verbatim. Returns the paths of removed reads that no read still in view
-/// shows.
+/// text stays first and verbatim. A `[context note]` quoted in the summary becomes
+/// `[context-note]`, so superseding a note never cuts into it. Returns the paths of removed reads
+/// that no read still in view shows.
 pub fn replace_with_summary(
     history: &mut Vec<Message>,
     goal_start: usize,
@@ -337,7 +338,7 @@ pub fn replace_with_summary(
             text.truncate(i);
         }
         text.push_str(&label);
-        text.push_str(summary);
+        text.push_str(&summary.replace(NOTE_PREFIX, "[context-note]"));
     }
     let live = visible_reads(history, read_paths);
     let mut unread: Vec<String> = Vec::new();
@@ -457,8 +458,26 @@ impl Facts {
         }
     }
 
-    /// The harness note: `masked` is how many tool results are stubs now.
+    /// The harness note after a trim: `masked` is how many tool results are stubs now.
     pub fn note(&self, masked: usize) -> String {
+        format!(
+            "{NOTE_PREFIX} To stay under the context window, the harness replaced {masked} \
+             earlier tool results with stubs (the calls are still listed). {}",
+            self.facts()
+        )
+    }
+
+    /// The harness note after a summary replaced the earlier turns.
+    pub fn summary_note(&self) -> String {
+        format!(
+            "{NOTE_PREFIX} To stay under the context window, the harness replaced earlier turns \
+             with a summary (in the goal message above). {}",
+            self.facts()
+        )
+    }
+
+    /// `Files changed: …. Last test run: …. Sources seen: ….`, each `none` when empty.
+    fn facts(&self) -> String {
         let files = if self.changed.is_empty() {
             "none".to_string()
         } else {
@@ -495,11 +514,7 @@ impl Facts {
         } else {
             shown.join(", ")
         };
-        format!(
-            "{NOTE_PREFIX} To stay under the context window, the harness replaced {masked} \
-             earlier tool results with stubs (the calls are still listed). \
-             Files changed: {files}. Last test run: {test}. Sources seen: {sources}."
-        )
+        format!("Files changed: {files}. Last test run: {test}. Sources seen: {sources}.")
     }
 }
 

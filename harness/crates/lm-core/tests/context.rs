@@ -367,6 +367,38 @@ fn note_lists_changed_files_last_test_and_sources() {
     );
 }
 
+#[test]
+fn summary_note_points_to_the_goal_message() {
+    let mut f = Facts::new();
+    assert_eq!(
+        f.summary_note(),
+        "[context note] To stay under the context window, the harness replaced earlier turns \
+         with a summary (in the goal message above). Files changed: none. Last test run: none. \
+         Sources seen: none."
+    );
+    f.observe(
+        "write_file",
+        &json!({"path": "a.py"}),
+        &out("created", json!({"changed": true})),
+    );
+    f.observe(
+        "run_tests",
+        &json!({"path": "."}),
+        &out("PASSED: 9 tests (pytest)", json!({"passed": true})),
+    );
+    f.observe(
+        "web_fetch",
+        &json!({"url": "https://other.net/x"}),
+        &out("page", Value::Null),
+    );
+    assert_eq!(
+        f.summary_note(),
+        "[context note] To stay under the context window, the harness replaced earlier turns \
+         with a summary (in the goal message above). Files changed: a.py. Last test run: passed \
+         (PASSED: 9 tests (pytest)). Sources seen: https://other.net/x."
+    );
+}
+
 fn user(h: &[Message], i: usize) -> &str {
     match &h[i] {
         Message::User { text } => text,
@@ -834,6 +866,39 @@ fn chatty_run(n: usize) -> FakeModel {
         .with_summary(text(SUMMARY_TEXT))
 }
 
+/// `n` turns of 1,000 chars of text (never trimmed), a `big(i)`-char result (trimmed) and a
+/// 2-char one (too short to trim), then finish. An empty reply after the first turn leaves a
+/// nudge in history. Summary requests get `SUMMARY_TEXT`.
+fn mixed_run(n: usize, big: fn(usize) -> usize) -> FakeModel {
+    let turn = |i: usize| {
+        let mut r = calls(&[
+            ("big_tool", &format!("{{\"n\":{i},\"chars\":{}}}", big(i))),
+            ("big_tool", &format!("{{\"n\":{i},\"chars\":2}}")),
+        ]);
+        r.tool_calls[0].id = format!("t{i}a");
+        r.tool_calls[1].id = format!("t{i}b");
+        with_text(r, &"y".repeat(1000))
+    };
+    let mut script = vec![turn(0), text("")];
+    script.extend((1..n).map(turn));
+    script.push(finish("done"));
+    FakeModel::new(script)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT))
+}
+
+/// The note after a summary, for a run that changed no file, ran no test and saw no source.
+const SUMMARY_NOTE: &str = "[context note] To stay under the context window, the harness \
+     replaced earlier turns with a summary (in the goal message above). Files changed: none. \
+     Last test run: none. Sources seen: none.";
+
+fn stubs(req: &ChatRequest) -> usize {
+    req.messages
+        .iter()
+        .filter(|m| matches!(m, Message::ToolResult { content, .. } if content.starts_with(STUB_PREFIX)))
+        .count()
+}
+
 /// Positions in `reqs` of the summary requests: the only ones that set `max_tokens`.
 fn summary_at(reqs: &[ChatRequest]) -> Vec<usize> {
     (0..reqs.len())
@@ -965,6 +1030,46 @@ async fn summary_request_reuses_the_history_prefix() {
     assert_eq!(requests[0].payload["max_tokens"], 1500);
     assert_eq!(requests[0].payload["thinking_budget"], 77);
     assert_eq!(marked(EventKind::ModelResponse).len(), at.len());
+
+    // A trim in the same pass does not change what the summary is asked about: while the
+    // untrimmed history fits the room, the request still extends the last one, and no result the
+    // server saw in full reaches the summary as a stub.
+    let env = Env::new();
+    let model = mixed_run(16, |_| 2000);
+    let mut c = cfg();
+    c.context.keep_recent = 3;
+    let r = summarizing(&env, model.clone(), c)
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let reqs = model.requests();
+    let tl = env.timeline(&r);
+    let sums = stage(&tl, "summary");
+    let at = summary_at(&reqs);
+    assert_eq!(at.len(), sums.len());
+    let mut after_trim = 0;
+    for (&i, ev) in at.iter().zip(&sums) {
+        if ev.payload["untrimmed"] != true {
+            continue;
+        }
+        let (prev, sum) = (&reqs[i - 1], &reqs[i]);
+        let n = prev.messages.len();
+        assert_eq!(sum.messages[..n], prev.messages[..]);
+        assert_eq!(stubs(sum), stubs(prev));
+        // Was this pass's trim logged just before it, with no request in between?
+        let trimmed_first = tl.iter().rev().find(|e| {
+            e.seq < ev.seq
+                && (e.kind == EventKind::Compaction || e.kind == EventKind::ModelRequest)
+                && e.payload.get("purpose").is_none()
+        });
+        if trimmed_first.is_some_and(|e| e.payload["stage"] == "trim") {
+            after_trim += 1;
+        }
+    }
+    assert!(
+        after_trim >= 1,
+        "no summary right after a trim used the untrimmed history"
+    );
 }
 
 /// Every tool call is answered right after its assistant message, in order; no two user
@@ -1005,23 +1110,9 @@ fn assistants(messages: &[Message]) -> Vec<&Message> {
 #[tokio::test]
 async fn history_after_summary_keeps_goal_and_recent_turns_valid() {
     let env = Env::new();
-    // Each turn: 1,000 chars of text (never trimmed), a 2,000-char result (trimmed) and a
-    // 2-char one (too short to trim). An empty reply early on leaves a nudge in history.
-    let turn = |i: usize| {
-        let mut r = calls(&[
-            ("big_tool", &format!("{{\"n\":{i}}}")),
-            ("big_tool", &format!("{{\"n\":{i},\"chars\":2}}")),
-        ]);
-        r.tool_calls[0].id = format!("t{i}a");
-        r.tool_calls[1].id = format!("t{i}b");
-        with_text(r, &"y".repeat(1000))
-    };
-    let mut script = vec![turn(0), text("")];
-    script.extend((1..16).map(turn));
-    script.push(finish("done"));
-    let model = FakeModel::new(script)
-        .with_chars_per_token(2)
-        .with_summary(text(SUMMARY_TEXT));
+    // Every fifth turn returns 10,000 chars: the passes after it start above the room, and
+    // trimming alone cannot get under the trigger.
+    let model = mixed_run(16, |i| if i % 5 == 4 { 10_000 } else { 2000 });
     let mut c = cfg();
     c.context.keep_recent = 3;
     let r = summarizing(&env, model.clone(), c)
@@ -1033,10 +1124,16 @@ async fn history_after_summary_keeps_goal_and_recent_turns_valid() {
     for req in &reqs {
         assert_valid(&req.messages);
     }
-    let mut merged = 0;
-    for i in summary_at(&reqs) {
-        let (sum, next) = (&reqs[i], &reqs[i + 1]);
-        // The history the summary was asked for: the request without its instruction.
+    let tl = env.timeline(&r);
+    let sums = stage(&tl, "summary");
+    let mut bases = Vec::new();
+    for (i, ev) in summary_at(&reqs).into_iter().zip(&sums) {
+        let (prev, sum, next) = (&reqs[i - 1], &reqs[i], &reqs[i + 1]);
+        let untrimmed = ev.payload["untrimmed"] == true;
+        bases.push(untrimmed);
+        // The history the summary was asked about: the request without its instruction. While
+        // it fits the room, that is the last request plus its turn; else the trimmed history,
+        // whose note the instruction joins.
         let mut history = sum.messages.clone();
         let Some(Message::User { text }) = history.last_mut() else {
             panic!("no instruction")
@@ -1044,13 +1141,13 @@ async fn history_after_summary_keeps_goal_and_recent_turns_valid() {
         if text == SUMMARY_PROMPT {
             history.pop();
         } else {
-            merged += 1;
-            assert!(text.contains(NOTE_PREFIX), "{text}");
+            assert!(!untrimmed && text.contains(NOTE_PREFIX), "{text}");
             *text = text
                 .strip_suffix(&format!("\n\n{SUMMARY_PROMPT}"))
                 .unwrap()
                 .into();
         }
+        assert_eq!(untrimmed, history.starts_with(&prev.messages));
         // The goal is first and verbatim, with only the latest summary after it.
         assert_eq!(next.messages[0], history[0]);
         assert_eq!(
@@ -1064,12 +1161,37 @@ async fn history_after_summary_keeps_goal_and_recent_turns_valid() {
         let kept = assistants(&history);
         assert_eq!(assistants(&next.messages), kept[kept.len() - 3..]);
         match next.messages.last() {
-            Some(Message::User { text }) => assert!(text.contains(NOTE_PREFIX), "{text}"),
+            Some(Message::User { text }) => assert!(text.ends_with(SUMMARY_NOTE), "{text}"),
             other => panic!("expected a note last, got {other:?}"),
         }
     }
-    // At least once, the trim in the same pass left its note last, and the instruction joined it.
-    assert!(merged >= 1);
+    // Both sources occur: the untrimmed history, and the trimmed one once the untrimmed no
+    // longer fits the room.
+    assert!(bases.contains(&true) && bases.contains(&false), "{bases:?}");
+}
+
+#[tokio::test]
+async fn summary_quoting_a_note_is_not_cut_by_the_next_note() {
+    let env = Env::new();
+    let quoted = format!(
+        "## Done so far\nworked\n\n{NOTE_PREFIX} the harness said so\n\n## Next step\nmore"
+    );
+    let model = chatty_run(24).with_summary(text(&quoted));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.summaries >= 2, "{} summaries", r.stats.summaries);
+    let reqs = model.requests();
+    let first = summary_at(&reqs)[0];
+    let goal = format!(
+        "goal\n\n{SUMMARY_LABEL}\n{}",
+        quoted.replace(NOTE_PREFIX, "[context-note]")
+    );
+    // Every later loop request keeps the whole summary, past each new note.
+    for req in reqs[first + 1..].iter().filter(|q| q.max_tokens.is_none()) {
+        assert_eq!(req.messages[1], Message::User { text: goal.clone() });
+    }
 }
 
 #[tokio::test]
@@ -1204,12 +1326,6 @@ async fn overflow_error_compacts_and_retries_once() {
     assert_eq!(reqs.len(), 8);
     assert_eq!(r.stats.model_calls, 8, "the rejected calls count too");
     // The retry is the same turn, with more results stubbed.
-    let stubs = |req: &ChatRequest| {
-        req.messages
-            .iter()
-            .filter(|m| matches!(m, Message::ToolResult { content, .. } if content.starts_with(STUB_PREFIX)))
-            .count()
-    };
     for (rejected, retry) in [(4, 5), (6, 7)] {
         assert_eq!(turns(&reqs[rejected]), turns(&reqs[retry]));
         assert!(stubs(&reqs[retry]) > stubs(&reqs[rejected]));
@@ -1245,6 +1361,8 @@ async fn overflow_error_compacts_and_retries_once() {
     // Its summary is logged just before it, and the retry carries it.
     let sums = stage(&tl, "summary");
     let own = sums.iter().rev().find(|s| s.seq < ovf[0].seq).unwrap();
+    // The server just rejected the untrimmed history, so the summary is asked about the trimmed one.
+    assert_eq!(own.payload["untrimmed"], false);
     assert!(
         tl.iter()
             .filter(|e| e.seq > own.seq && e.seq < ovf[0].seq)
