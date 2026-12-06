@@ -43,9 +43,26 @@ impl Limits {
 }
 
 /// Characters of the request the model will see: every message and the tool specs, as JSON.
+/// Assistant reasoning is left out: clients do not send it back.
 pub fn request_chars(messages: &[Message], tools: &[ToolSpec]) -> usize {
+    use std::borrow::Cow;
+    let sent: Vec<Cow<Message>> = messages
+        .iter()
+        .map(|m| match m {
+            Message::Assistant {
+                text,
+                reasoning: Some(_),
+                tool_calls,
+            } => Cow::Owned(Message::Assistant {
+                text: text.clone(),
+                reasoning: None,
+                tool_calls: tool_calls.clone(),
+            }),
+            other => Cow::Borrowed(other),
+        })
+        .collect();
     let json_chars = |s: Result<String, serde_json::Error>| s.map_or(0, |s| s.chars().count());
-    json_chars(serde_json::to_string(messages)) + json_chars(serde_json::to_string(tools))
+    json_chars(serde_json::to_string(&sent)) + json_chars(serde_json::to_string(tools))
 }
 
 /// Turns request size into prompt tokens, calibrated by what the server last reported.
@@ -201,6 +218,18 @@ pub fn trim(
         *content = stub;
         report.masked_results += 1;
     }
+
+    // A path read again later, and still in view, stays read.
+    let live: std::collections::HashSet<&String> = history
+        .iter()
+        .filter_map(|m| match m {
+            Message::ToolResult {
+                call_id, content, ..
+            } if !is_stub(content) => read_paths.get(call_id),
+            _ => None,
+        })
+        .collect();
+    report.unread_paths.retain(|p| !live.contains(p));
 
     // Arguments of calls made before the first kept result's turn.
     let older_end = match result_at.get(keep_from) {

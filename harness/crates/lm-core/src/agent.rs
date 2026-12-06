@@ -380,7 +380,6 @@ impl Agent {
                 messages: history.clone(),
                 tools: specs.clone(),
             };
-            let req_chars = request_chars(&req.messages, &req.tools);
             log.event(
                 EventKind::ModelRequest,
                 json!({ "messages": req.messages, "tools": req.tools }),
@@ -399,6 +398,7 @@ impl Agent {
                 Ok(Ok(r)) => r,
             };
             if self.context_limits().is_some() {
+                let req_chars = request_chars(&req.messages, &req.tools);
                 cx.est.calibrate(req_chars, resp.usage.prompt);
             }
             stats.usage.prompt += resp.usage.prompt;

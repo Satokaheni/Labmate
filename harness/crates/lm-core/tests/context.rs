@@ -127,6 +127,37 @@ fn trim_stops_at_goal_start_and_skips_placeholders_and_short_results() {
 }
 
 #[test]
+fn request_chars_ignores_assistant_reasoning() {
+    let with = |r: Option<&str>| {
+        vec![
+            Message::User {
+                text: "goal".into(),
+            },
+            Message::Assistant {
+                text: "t".into(),
+                reasoning: r.map(String::from),
+                tool_calls: vec![call("c0", "list_dir", "{}")],
+            },
+        ]
+    };
+    let a = request_chars(&with(None), &[]);
+    assert_eq!(a, request_chars(&with(Some(&"think ".repeat(500))), &[]));
+}
+
+#[test]
+fn trim_does_not_unread_a_path_that_a_kept_read_still_shows() {
+    let mut h = history_of(4);
+    let reads: HashMap<String, String> = [("c0", "a.txt"), ("c1", "b.txt"), ("c3", "a.txt")]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    let report = trim(&mut h, 2, 1, 0, &size, &reads);
+    assert_eq!(report.masked_results, 3);
+    // a.txt was read again by c3, which is kept.
+    assert_eq!(report.unread_paths, vec!["b.txt"]);
+}
+
+#[test]
 fn trim_reports_the_paths_of_masked_reads() {
     let mut h = history_of(4);
     let reads: HashMap<String, String> = [("c0", "f0.txt"), ("c1", "f1.txt"), ("c3", "f3.txt")]
@@ -719,4 +750,59 @@ async fn masked_read_is_forgotten_by_read_before_edit() {
             .unwrap()
             .starts_with("line\n")
     );
+}
+
+#[tokio::test]
+async fn masked_first_read_does_not_forget_a_visible_reread() {
+    let env = Env::new();
+    std::fs::write(
+        env.ws().join("a.txt"),
+        (0..300).map(|i| format!("line{i}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let read = |id: &str| with_call_id(calls(&[("read_file", "{\"path\":\"a.txt\"}")]), id);
+    let edit = |id: &str, from: &str, to: &str| {
+        let args = json!({"path": "a.txt", "old_string": from, "new_string": to}).to_string();
+        with_call_id(calls(&[("edit_file", &args)]), id)
+    };
+    let mut script = vec![read("r1"), edit("e1", "line1\n", "LINE1\n"), read("r2")];
+    for i in 0..4 {
+        script.push(with_call_id(
+            calls(&[("big_tool", &format!("{{\"n\":{i}}}"))]),
+            &format!("t{i}"),
+        ));
+    }
+    script.push(edit("e2", "line2\n", "LINE2\n"));
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let mut c = cfg();
+    c.context.keep_recent = 5;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.compactions >= 1);
+    let reqs = model.requests();
+    let last = reqs.last().unwrap();
+    let get = |id: &str| {
+        last.messages
+            .iter()
+            .find_map(|m| match m {
+                Message::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                } if call_id == id => Some((content.clone(), *is_error)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(get("r1").0.starts_with(STUB_PREFIX), "first read masked");
+    assert!(
+        !get("r2").0.starts_with(STUB_PREFIX),
+        "re-read still visible"
+    );
+    let (e2, is_error) = get("e2");
+    assert!(!is_error, "{e2}");
 }
