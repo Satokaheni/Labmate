@@ -88,12 +88,14 @@ fn builtin(name: &str) -> Option<Box<dyn Tool>> {
         "run_tests" => Box::new(run_tests::RunTests),
         "web_search" => Box::new(web::WebSearch::new()),
         "web_fetch" => Box::new(web::WebFetch),
+        "find_symbol" => Box::new(symbols::tools::FindSymbol::new()),
+        "read_symbol" => Box::new(symbols::tools::ReadSymbol::new()),
         _ => return None,
     })
 }
 
 /// Every built-in tool name, in a stable order.
-pub const BUILTIN_NAMES: [&str; 10] = [
+pub const BUILTIN_NAMES: [&str; 12] = [
     "read_file",
     "write_file",
     "edit_file",
@@ -104,6 +106,8 @@ pub const BUILTIN_NAMES: [&str; 10] = [
     "run_tests",
     "web_search",
     "web_fetch",
+    "find_symbol",
+    "read_symbol",
 ];
 
 impl Registry {

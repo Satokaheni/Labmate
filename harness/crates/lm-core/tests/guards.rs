@@ -999,6 +999,31 @@ mod read_before_edit {
         (dir, g)
     }
 
+    #[tokio::test]
+    async fn read_symbol_counts_as_a_read_for_edits() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        std::fs::write(dir.path().join("a.py"), "def old():\n    pass\n").unwrap();
+        let ctx = lm_tools::ToolCtx {
+            workspace: dir.path().to_path_buf(),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            max_output_chars: 10_000,
+            shell_timeout: std::time::Duration::from_secs(5),
+            searxng_url: String::new(),
+            search_interval: std::time::Duration::ZERO,
+            search_retry_wait: std::time::Duration::ZERO,
+        };
+        let reg = lm_tools::Registry::standard(&["read_symbol".to_string()]);
+        let args = json!({"name": "old"});
+        let out = reg
+            .get("read_symbol")
+            .unwrap()
+            .call(args.clone(), &ctx)
+            .await;
+        assert!(!out.is_error, "{}", out.content);
+        g.observe("read_symbol", &args, &out);
+        assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
+    }
+
     #[test]
     fn edit_without_read_is_denied_and_not_run() {
         let (dir, mut g) = setup(GuardConfig::default());

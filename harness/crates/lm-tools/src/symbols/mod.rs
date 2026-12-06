@@ -1,6 +1,7 @@
 //! A tree-sitter symbol index over a workspace: which functions, types and modules live where.
 
 mod lang;
+pub mod tools;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +30,25 @@ pub enum SymbolKind {
 }
 
 impl SymbolKind {
+    /// Every kind, in the order the tools list them.
+    pub const ALL: [SymbolKind; 10] = [
+        SymbolKind::Function,
+        SymbolKind::Method,
+        SymbolKind::Struct,
+        SymbolKind::Enum,
+        SymbolKind::Trait,
+        SymbolKind::Class,
+        SymbolKind::Interface,
+        SymbolKind::Const,
+        SymbolKind::Type,
+        SymbolKind::Module,
+    ];
+
+    /// The inverse of `as_str`.
+    pub fn parse(s: &str) -> Option<SymbolKind> {
+        SymbolKind::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             SymbolKind::Function => "function",
@@ -127,29 +147,59 @@ impl SymbolIndex {
     }
 
     /// Symbols matching `query`: an exact qualified name, else the last segment equal to
-    /// `query`, else a case-insensitive substring. Sorted by path, then line.
+    /// `query`, else a case-insensitive substring. `::` and `.` are the same separator.
+    /// A blank query matches nothing. Sorted by path, then line.
     pub fn find(&self, query: &str, kind: Option<SymbolKind>) -> Vec<&Symbol> {
+        self.find_tiered(query, kind).0
+    }
+
+    /// Like `find`, plus whether the match was exact while looser (substring) matches exist.
+    pub fn find_with_looser(&self, query: &str, kind: Option<SymbolKind>) -> (Vec<&Symbol>, bool) {
+        let (hits, tier) = self.find_tiered(query, kind);
+        let looser = tier == Some(0) && self.find_tiered_from(query, kind, 2).0.len() > hits.len();
+        (hits, looser)
+    }
+
+    fn find_tiered(&self, query: &str, kind: Option<SymbolKind>) -> (Vec<&Symbol>, Option<usize>) {
+        self.find_tiered_from(query, kind, 0)
+    }
+
+    fn find_tiered_from(
+        &self,
+        query: &str,
+        kind: Option<SymbolKind>,
+        first_tier: usize,
+    ) -> (Vec<&Symbol>, Option<usize>) {
+        let query = normalize(query.trim());
+        if query.is_empty() {
+            return (Vec::new(), None);
+        }
+        let lower = query.to_lowercase();
         let all = || {
             self.files
                 .values()
                 .flat_map(|f| f.symbols.iter())
                 .filter(|s| kind.is_none_or(|k| s.kind == k))
         };
-        let lower = query.to_lowercase();
         let tiers: [&dyn Fn(&Symbol) -> bool; 3] = [
-            &|s| s.name == query,
+            &|s| normalize(&s.name) == query,
             &|s| last_segment(&s.name) == query,
-            &|s| s.name.to_lowercase().contains(&lower),
+            &|s| normalize(&s.name).to_lowercase().contains(&lower),
         ];
-        for tier in tiers {
+        for (i, tier) in tiers.iter().enumerate().skip(first_tier) {
             let mut hits: Vec<&Symbol> = all().filter(|s| tier(s)).collect();
             if !hits.is_empty() {
                 hits.sort_by(|a, b| (&a.path, a.start_line).cmp(&(&b.path, b.start_line)));
-                return hits;
+                return (hits, Some(i));
             }
         }
-        Vec::new()
+        (Vec::new(), None)
     }
+}
+
+/// `Game::seat_copy` and `Game.seat_copy` are the same name.
+fn normalize(name: &str) -> String {
+    name.replace("::", ".")
 }
 
 fn last_segment(name: &str) -> &str {

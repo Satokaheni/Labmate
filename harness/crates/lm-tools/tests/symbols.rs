@@ -3,6 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use lm_tools::symbols::{Symbol, SymbolIndex, SymbolKind};
+use lm_tools::{Registry, ToolCtx, ToolOutput};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/symbols")
@@ -315,4 +318,186 @@ fn arrow_and_function_expression_bodies_are_opaque() {
         assert!(idx.find(hidden, None).is_empty(), "{hidden} leaked");
     }
     assert_eq!(names(&idx.find("real", None)), ["real"]);
+}
+
+#[test]
+fn empty_or_blank_query_finds_nothing() {
+    let idx = fixture_index();
+    assert!(idx.find("", None).is_empty());
+    assert!(idx.find("   ", None).is_empty());
+}
+
+#[test]
+fn dot_and_double_colon_are_the_same_separator() {
+    let idx = fixture_index();
+    assert_eq!(
+        names(&idx.find("Game.seat_copy", None)),
+        ["Game::seat_copy"]
+    );
+    assert_eq!(names(&idx.find("Greeter::hello", None)), ["Greeter.hello"]);
+    assert_eq!(
+        names(&idx.find("Game::seat_copy", None)),
+        ["Game::seat_copy"]
+    );
+}
+
+#[test]
+fn symbol_kind_parse_inverts_as_str() {
+    for k in [
+        SymbolKind::Function,
+        SymbolKind::Method,
+        SymbolKind::Struct,
+        SymbolKind::Enum,
+        SymbolKind::Trait,
+        SymbolKind::Class,
+        SymbolKind::Interface,
+        SymbolKind::Const,
+        SymbolKind::Type,
+        SymbolKind::Module,
+    ] {
+        assert_eq!(SymbolKind::parse(k.as_str()), Some(k));
+    }
+    assert_eq!(SymbolKind::parse("nope"), None);
+}
+
+fn tool_ctx(ws: &Path) -> ToolCtx {
+    ToolCtx {
+        workspace: ws.to_path_buf(),
+        cancel: CancellationToken::new(),
+        max_output_chars: 100_000,
+        shell_timeout: Duration::from_secs(5),
+        searxng_url: String::new(),
+        search_interval: Duration::ZERO,
+        search_retry_wait: Duration::ZERO,
+    }
+}
+
+async fn run(name: &str, args: Value, ctx: &ToolCtx) -> ToolOutput {
+    let reg = Registry::standard(&[name.to_string()]);
+    reg.get(name).unwrap().call(args, ctx).await
+}
+
+#[tokio::test]
+async fn find_symbol_lists_matches_with_locations() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.rs"),
+        "pub struct Game;\nimpl Game {\n    pub fn seat_copy(&self) {}\n}\n",
+    )
+    .unwrap();
+    let c = tool_ctx(dir.path());
+    let out = run("find_symbol", json!({"name": "seat_copy"}), &c).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(
+        out.content,
+        "a.rs:3-3  method  Game::seat_copy  pub fn seat_copy(&self) {}"
+    );
+    let none = run("find_symbol", json!({"name": "zzz_missing"}), &c).await;
+    assert!(!none.is_error);
+    assert_eq!(none.content, "no symbol matches zzz_missing");
+    let blank = run("find_symbol", json!({"name": ""}), &c).await;
+    assert_eq!(blank.content, "no symbol matches ");
+    let bad = run("find_symbol", json!({"name": "x", "kind": "widget"}), &c).await;
+    assert!(bad.is_error);
+    assert!(
+        bad.content.contains("widget") && bad.content.contains("function, method, struct"),
+        "{}",
+        bad.content
+    );
+    let by_kind = run("find_symbol", json!({"name": "Game", "kind": "struct"}), &c).await;
+    assert_eq!(by_kind.content, "a.rs:1-1  struct  Game  pub struct Game;");
+}
+
+#[tokio::test]
+async fn find_symbol_notes_looser_matches_after_an_exact_one() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.rs"),
+        "pub fn run() {}\npub fn run_fast() {}\n",
+    )
+    .unwrap();
+    let out = run("find_symbol", json!({"name": "run"}), &tool_ctx(dir.path())).await;
+    assert_eq!(
+        out.content,
+        "a.rs:1-1  function  run  pub fn run() {}\n\
+         (other symbols also contain \"run\"; pass a qualified name to narrow)"
+    );
+}
+
+#[tokio::test]
+async fn find_symbol_caps_at_30_and_says_how_many_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let src: String = (0..35)
+        .map(|i| format!("pub fn f{i:02}() {{}}\n"))
+        .collect();
+    fs::write(dir.path().join("many.rs"), src).unwrap();
+    let out = run("find_symbol", json!({"name": "f"}), &tool_ctx(dir.path())).await;
+    let lines: Vec<&str> = out.content.lines().collect();
+    assert_eq!(lines.len(), 31, "{}", out.content);
+    assert_eq!(lines[30], "… and 5 more; pass a qualified name or a kind");
+}
+
+#[tokio::test]
+async fn read_symbol_returns_the_numbered_body_and_meta() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.rs"),
+        "// top\n/// Doc.\npub fn target() {\n    1;\n}\npub fn other() {}\n",
+    )
+    .unwrap();
+    let c = tool_ctx(dir.path());
+    let out = run("read_symbol", json!({"name": "target"}), &c).await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(
+        out.content,
+        "     2\t/// Doc.\n     3\tpub fn target() {\n     4\t    1;\n     5\t}"
+    );
+    assert_eq!(out.meta, json!({"path": "a.rs", "start": 2, "end": 5}));
+    // the file is re-read at call time, so an edit shows up
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(dir.path().join("a.rs"), "pub fn target() {\n    2;\n}\n").unwrap();
+    let again = run("read_symbol", json!({"name": "target"}), &c).await;
+    assert_eq!(
+        again.content,
+        "     1\tpub fn target() {\n     2\t    2;\n     3\t}"
+    );
+    let missing = run("read_symbol", json!({"name": "nope_nope"}), &c).await;
+    assert!(missing.is_error);
+    assert!(missing.content.contains("no symbol matches nope_nope"));
+}
+
+#[tokio::test]
+async fn read_symbol_output_is_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "    let x = 1;\n".repeat(200);
+    fs::write(
+        dir.path().join("a.rs"),
+        format!("pub fn big() {{\n{body}}}\n"),
+    )
+    .unwrap();
+    let mut c = tool_ctx(dir.path());
+    c.max_output_chars = 300;
+    let out = run("read_symbol", json!({"name": "big"}), &c).await;
+    assert!(out.content.contains("chars omitted"), "{}", out.content);
+    assert!(out.content.chars().count() < 400);
+}
+
+#[tokio::test]
+async fn ambiguous_read_symbol_lists_the_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.rs"), "pub fn run() {}\n").unwrap();
+    fs::write(dir.path().join("b.rs"), "\n\npub fn run() {}\n").unwrap();
+    let c = tool_ctx(dir.path());
+    let out = run("read_symbol", json!({"name": "run"}), &c).await;
+    assert!(out.is_error);
+    assert!(
+        out.content.contains("a.rs:1  run") && out.content.contains("b.rs:3  run"),
+        "{}",
+        out.content
+    );
+    assert!(out.content.contains("path"), "{}", out.content);
+    let picked = run("read_symbol", json!({"name": "run", "path": "b.rs"}), &c).await;
+    assert!(!picked.is_error, "{}", picked.content);
+    assert_eq!(picked.meta["path"], "b.rs");
+    assert_eq!(picked.content, "     3\tpub fn run() {}");
 }
