@@ -962,3 +962,156 @@ fn failing_run_tests_clears_the_marker_hit_refusal_text() {
         "{message}"
     );
 }
+
+mod read_before_edit {
+    use super::*;
+
+    fn read_file(g: &mut Guards, path: &str) {
+        let out = ToolOutput::ok("contents");
+        g.observe("read_file", &json!({"path": path}), &out);
+    }
+
+    /// Stands in for the tool: runs `write_file` against the disk, then reports it to the guards.
+    fn write_through(g: &mut Guards, dir: &Path, path: &str, content: &str) -> Option<String> {
+        let args = json!({"path": path, "content": content});
+        if let Some((_, msg)) = g.before_call("write_file", &args) {
+            return Some(msg);
+        }
+        std::fs::write(dir.join(path), content).unwrap();
+        g.observe("write_file", &args, &ToolOutput::ok("wrote"));
+        None
+    }
+
+    fn edit_through(g: &mut Guards, dir: &Path, path: &str, new: &str) -> Option<String> {
+        let args = json!({"path": path, "old_string": "old", "new_string": new});
+        if let Some((_, msg)) = g.before_call("edit_file", &args) {
+            return Some(msg);
+        }
+        std::fs::write(dir.join(path), new).unwrap();
+        g.observe("edit_file", &args, &ToolOutput::ok("edited"));
+        None
+    }
+
+    fn setup(cfg: GuardConfig) -> (tempfile::TempDir, Guards) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.py"), "old").unwrap();
+        let g = Guards::new(&cfg, "goal", dir.path());
+        (dir, g)
+    }
+
+    #[test]
+    fn edit_without_read_is_denied_and_not_run() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        let denied = edit_through(&mut g, dir.path(), "a.py", "new");
+        assert_eq!(denied.as_deref(), Some("Read a.py before editing it."));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "old"
+        );
+        let (name, _) = g
+            .before_call("write_file", &json!({"path": "a.py", "content": "x"}))
+            .unwrap();
+        assert_eq!(name, "read_before_edit");
+    }
+
+    #[test]
+    fn read_then_edit_is_allowed() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        read_file(&mut g, "a.py");
+        assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    fn own_write_counts_as_read() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        assert_eq!(write_through(&mut g, dir.path(), "b.py", "old"), None);
+        assert_eq!(edit_through(&mut g, dir.path(), "b.py", "new"), None);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("b.py")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    fn external_change_requires_a_new_read() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        read_file(&mut g, "a.py");
+        std::fs::write(dir.path().join("a.py"), "changed by shell").unwrap();
+        let denied = edit_through(&mut g, dir.path(), "a.py", "new");
+        assert_eq!(
+            denied.as_deref(),
+            Some("a.py changed since you last read it; read it again before editing.")
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "changed by shell"
+        );
+        read_file(&mut g, "a.py");
+        assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
+    }
+
+    #[test]
+    fn writing_a_new_file_needs_no_read() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        assert_eq!(write_through(&mut g, dir.path(), "new.py", "x"), None);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("new.py")).unwrap(),
+            "x"
+        );
+    }
+
+    #[test]
+    fn forgotten_read_requires_a_new_read() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        read_file(&mut g, "a.py");
+        g.forget_read("./a.py");
+        let denied = edit_through(&mut g, dir.path(), "a.py", "new");
+        assert_eq!(denied.as_deref(), Some("Read a.py before editing it."));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "old"
+        );
+    }
+
+    #[test]
+    fn read_before_edit_off_allows_an_unread_edit() {
+        let cfg = GuardConfig {
+            read_before_edit: false,
+            ..GuardConfig::default()
+        };
+        let (dir, mut g) = setup(cfg);
+        assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    fn read_symbol_counts_as_a_read_via_its_meta_path() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        let out = ToolOutput::ok("fn").with_meta(json!({"path": "a.py"}));
+        g.observe("read_symbol", &json!({"name": "f"}), &out);
+        assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
+    }
+
+    #[test]
+    fn failed_read_does_not_count_and_missing_target_is_left_to_the_tool() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        g.observe(
+            "read_file",
+            &json!({"path": "a.py"}),
+            &ToolOutput::err("boom"),
+        );
+        assert!(edit_through(&mut g, dir.path(), "a.py", "new").is_some());
+        let missing = json!({"path": "nope.py", "old_string": "a", "new_string": "b"});
+        assert_eq!(g.before_call("edit_file", &missing), None);
+        assert_eq!(g.before_call("edit_file", &json!({})), None);
+        let outside = json!({"path": "/etc/hosts", "content": "x"});
+        assert_eq!(g.before_call("write_file", &outside), None);
+    }
+}

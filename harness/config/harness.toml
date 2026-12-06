@@ -17,5 +17,6 @@ deliverable = true
 research = true
 citations = true
 loop_detection = true
+read_before_edit = true
 max_refusals = 2
 loop_repeat = 3

@@ -47,6 +47,8 @@ pub struct GuardConfig {
     pub research: bool,
     pub citations: bool,
     pub loop_detection: bool,
+    /// Refuse an edit or overwrite of an existing file the model has not read since it changed.
+    pub read_before_edit: bool,
     pub max_refusals: u32,
     pub loop_repeat: u32,
     pub research_patterns: Vec<String>,
@@ -64,6 +66,7 @@ impl Default for GuardConfig {
             research: true,
             citations: true,
             loop_detection: true,
+            read_before_edit: true,
             max_refusals: 2,
             loop_repeat: 3,
             research_patterns: vec![

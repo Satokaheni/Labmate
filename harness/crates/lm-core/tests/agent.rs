@@ -863,3 +863,39 @@ async fn marker_hit_is_logged_and_is_not_a_counted_refusal() {
         "{refused:?}"
     );
 }
+
+#[tokio::test]
+async fn denied_edit_is_a_failed_call_not_a_refusal() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "old").unwrap();
+    let model = FakeModel::new(uniq(vec![
+        calls(&[("write_file", r#"{"path":"a.txt","content":"new"}"#)]),
+        finish("done"),
+    ]));
+    let agent = env.agent(model.clone(), cfg(5, 60));
+    let mut history = Vec::new();
+    let r = agent
+        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done);
+    assert_eq!(r.stats.failed_tool_calls, 1);
+    assert_eq!(r.stats.guard_refusals, 0);
+    assert_eq!(
+        std::fs::read_to_string(env.ws().join("a.txt")).unwrap(),
+        "old"
+    );
+    let results = tool_results(&model.requests()[1]);
+    assert_eq!(
+        results,
+        vec![("Read a.txt before editing it.".to_string(), true)]
+    );
+    let deny: Vec<_> = env
+        .timeline(&r)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Guard)
+        .collect();
+    assert_eq!(deny.len(), 1);
+    assert_eq!(deny[0].payload["guard"], "read_before_edit");
+    assert_eq!(deny[0].payload["action"], "deny");
+    assert_eq!(deny[0].payload["message"], "Read a.txt before editing it.");
+}

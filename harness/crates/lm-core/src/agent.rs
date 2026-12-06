@@ -502,16 +502,22 @@ impl Agent {
                 Some(tool) => {
                     let remaining = deadline.saturating_sub(started.elapsed());
                     observed = Some(args.clone());
-                    let fut = tool.call(args, ctx);
-                    tokio::pin!(fut);
-                    tokio::select! {
-                        out = &mut fut => out,
-                        _ = tokio::time::sleep(remaining) => {
-                            // Let the tool kill whatever it spawned before we drop it.
-                            child.cancel();
-                            deadline_hit = true;
-                            let _ = tokio::time::timeout(TOOL_GRACE, &mut fut).await;
-                            ToolOutput::err("interrupted: the run deadline passed")
+                    if let Some((guard, message)) = guards.before_call(&tc.name, &args) {
+                        // Denied before it runs: a failed call, not a refused finish.
+                        log_guard(log, guard, "deny", &message);
+                        ToolOutput::err(message)
+                    } else {
+                        let fut = tool.call(args, ctx);
+                        tokio::pin!(fut);
+                        tokio::select! {
+                            out = &mut fut => out,
+                            _ = tokio::time::sleep(remaining) => {
+                                // Let the tool kill whatever it spawned before we drop it.
+                                child.cancel();
+                                deadline_hit = true;
+                                let _ = tokio::time::timeout(TOOL_GRACE, &mut fut).await;
+                                ToolOutput::err("interrupted: the run deadline passed")
+                            }
                         }
                     }
                 }

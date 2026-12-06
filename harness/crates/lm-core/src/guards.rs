@@ -26,6 +26,7 @@ const VERIFICATION: &str = "verification";
 const DELIVERABLE: &str = "deliverable";
 const RESEARCH: &str = "research";
 const CITATIONS: &str = "citations";
+const READ_BEFORE_EDIT: &str = "read_before_edit";
 
 /// Tokens in the goal that look like a path ending in a deliverable extension.
 pub fn file_mentions(goal: &str) -> Vec<String> {
@@ -178,6 +179,9 @@ pub struct Guards {
     /// The latest `shell` run that exited 0 and would have verified, but printed failure text:
     /// the matched line. Cleared by the next verification attempt or an edit that changes a file.
     last_marker_hit: Option<String>,
+    workspace: PathBuf,
+    /// Content hash of each file as of the model's last read or own write of it, by resolved path.
+    read: HashMap<PathBuf, u64>,
     /// Guard events (guard, action, message) the agent has not logged yet.
     events: Vec<(&'static str, &'static str, String)>,
 }
@@ -216,7 +220,62 @@ impl Guards {
                 .filter_map(|p| Regex::new(p).ok())
                 .collect(),
             last_marker_hit: None,
+            workspace: workspace.to_path_buf(),
+            read: HashMap::new(),
             events: Vec::new(),
+        }
+    }
+
+    /// Checks a call before it runs. Returns (guard name, refusal text) when it must not run;
+    /// the agent then answers the call with that text as an error.
+    pub fn before_call(&mut self, name: &str, args: &Value) -> Option<(&'static str, String)> {
+        if !self.cfg.enabled {
+            return None;
+        }
+        self.check_read_before_edit(name, args)
+    }
+
+    /// Makes the model read `path` again before it edits it (its earlier read was masked).
+    pub fn forget_read(&mut self, path: &str) {
+        if let Some(p) = resolve_in_workspace(&self.workspace, path) {
+            self.read.remove(&p);
+        }
+    }
+
+    /// Refuses an edit or overwrite of an existing file the model has not read since it last
+    /// changed. Anything it cannot resolve or read is left to the tool to report.
+    fn check_read_before_edit(&self, name: &str, args: &Value) -> Option<(&'static str, String)> {
+        if !self.cfg.read_before_edit || !matches!(name, "write_file" | "edit_file") {
+            return None;
+        }
+        let path = args.get("path").and_then(Value::as_str)?;
+        let resolved = resolve_in_workspace(&self.workspace, path)?;
+        let now = file_hash(&resolved)?;
+        let message = match self.read.get(&resolved) {
+            None => format!("Read {path} before editing it."),
+            Some(&h) if h != now => {
+                format!("{path} changed since you last read it; read it again before editing.")
+            }
+            Some(_) => return None,
+        };
+        Some((READ_BEFORE_EDIT, message))
+    }
+
+    /// Records the file's current content as read, after a successful read or write of it.
+    fn record_read(&mut self, name: &str, args: &Value, out: &ToolOutput) {
+        if !self.cfg.read_before_edit || out.is_error {
+            return;
+        }
+        let path = match name {
+            "read_file" | "write_file" | "edit_file" => args.get("path").and_then(Value::as_str),
+            "read_symbol" => out.meta.get("path").and_then(Value::as_str),
+            _ => None,
+        };
+        let Some(resolved) = path.and_then(|p| resolve_in_workspace(&self.workspace, p)) else {
+            return;
+        };
+        if let Some(h) = file_hash(&resolved) {
+            self.read.insert(resolved, h);
         }
     }
 
@@ -230,6 +289,7 @@ impl Guards {
         if !self.cfg.enabled {
             return None;
         }
+        self.record_read(name, args, out);
         if self.cfg.verification {
             self.observe_verification(name, args, out);
         }
@@ -433,6 +493,14 @@ impl Guards {
         }
         Verdict::Allow
     }
+}
+
+/// Hash of the file's bytes; `None` when it cannot be read. Only comparable within one process.
+fn file_hash(path: &Path) -> Option<u64> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(h.finish())
 }
 
 /// False only for a write or edit result that says it changed nothing.
