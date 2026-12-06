@@ -109,6 +109,21 @@ def test_blind_refuses_to_overwrite(tmp_path):
     assert not (tmp_path / "set").exists()
 
 
+@pytest.mark.parametrize("damage", ["missing", "not a database"])
+def test_blind_writes_nothing_when_an_event_log_is_unreadable(tmp_path, damage):
+    good = _make_run(tmp_path, "good", trials=(1, 2, 3))
+    bad = _make_run(tmp_path, "bad", trials=(1,))
+    db = bad / "trials" / "g2-t1" / "events.db"
+    db.unlink()
+    if damage == "not a database":
+        db.write_text("garbage " * 100)
+    out = tmp_path / "set"
+    with pytest.raises(ValueError, match=r"g2-t1.*events\.db"):
+        blind.blind(out, [good, bad])
+    assert not out.exists()
+    assert not blind.map_path(out).exists()
+
+
 def _blind_two(tmp_path):
     runs = [_make_run(tmp_path, "r1", trials=(1,)), _make_run(tmp_path, "r2", trials=(1,))]
     blind.blind(tmp_path / "set", runs)

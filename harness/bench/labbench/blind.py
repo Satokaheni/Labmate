@@ -81,21 +81,29 @@ def blind(out: Path, runs: list[Path], goal: str = "g2") -> list[str]:
     if not trials:
         raise ValueError(f"no {goal} trials to blind in {', '.join(map(str, runs))}")
     random.SystemRandom().shuffle(trials)
-    out.mkdir(parents=True, exist_ok=True)
+    # Everything is read before anything is written, so a bad trial leaves no half-written set.
     used: set[str] = set()
     mapping = {}
+    files: list[tuple[str, str, str]] = []
     for run, trial in trials:
         tdir = trial_dir(run, goal, trial)
         ws = tdir / "ws"
-        bid = _new_id(used)
         answer = tdir / "answer.txt"
         text = answer.read_text() if answer.exists() else ""
-        rows = evidence(tdir / "events.db")
+        db = tdir / "events.db"
+        try:
+            rows = evidence(db)
+        except sqlite3.Error as e:
+            raise ValueError(f"{run.name} {goal}-t{trial}: cannot read {db}: {e}") from e
+        bid = _new_id(used)
+        files.append((bid, _redact(text, ws, run), _redact(json.dumps(rows, indent=1), ws, run)))
+        mapping[bid] = {"run": str(run), "goal": goal, "trial": trial}
+    out.mkdir(parents=True, exist_ok=True)
+    for bid, answer_text, evidence_text in files:
         d = out / bid
         d.mkdir()
-        (d / "answer.txt").write_text(_redact(text, ws, run))
-        (d / "evidence.json").write_text(_redact(json.dumps(rows, indent=1), ws, run))
-        mapping[bid] = {"run": str(run), "goal": goal, "trial": trial}
+        (d / "answer.txt").write_text(answer_text)
+        (d / "evidence.json").write_text(evidence_text)
     mpath.write_text(json.dumps(mapping, indent=1))
     return sorted(mapping)
 

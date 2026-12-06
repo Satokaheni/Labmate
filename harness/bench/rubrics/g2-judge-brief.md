@@ -8,9 +8,16 @@ You are grading answers to one research question with a fixed four-item rubric. 
 
 ## What to read
 
+You are given a blind folder, a set and a list of ids:
+- `<blind folder>` is the folder that holds the set, for example `harness/bench/runs/s3-blind-<date>`.
+- `<set>` is the set's name, a folder inside it, for example `qwen`. Each id is a folder in `<blind folder>/<set>/`.
+
+Read:
 - The rubric: `harness/bench/rubrics/g2.md`. A trial passes only if all four items hold.
 - The standard reading of the rubric, from an earlier round's judge, which you must apply the same way so rounds are comparable: `harness/bench/rubrics/g2-standard.md`.
-- For each trial id you are given: `<blind folder>/<set>/<id>/answer.txt` (the final answer) and `<id>/evidence.json` (every tool call the model made, except its finish call, with the result it got, results capped at 8000 characters).
+- For each trial id you are given: `<blind folder>/<set>/<id>/answer.txt` (the final answer) and `<blind folder>/<set>/<id>/evidence.json` (every tool call the model made, except its finish call, with the result it got, results capped at 8000 characters).
+
+In answers and evidence, `<ws>` and `<run>` are redactions: `<ws>` stands for the trial's workspace folder and `<run>` for its run folder, so that no path names the setup. A path such as `<ws>/notes.md` is a file the model worked with in its own workspace; don't try to find it.
 
 Some answers are a model-server error message instead of an answer (the run hit its context limit). Those fail every item; record them as fail with all four items false, the reason "no answer (server error)", `claims_supported` 0 and `claims_total` 1, and spend no time on them.
 
@@ -26,7 +33,7 @@ A claim is one descriptive sentence that item 2 applies to (see the standard rea
 
 ## Output
 
-Write two files in the blind folder:
+Write two files in `<blind folder>` (not inside `<set>`):
 1. `<judge>-verdicts.json`: `{"<id>": {"verdict": "pass"|"fail", "reason": "<one line naming the item(s) that fail and the main example>", "items": [<item 1>, <item 2>, <item 3>, <item 4>], "claims_supported": <n>, "claims_total": <n>}, ...}` for every id you were given.
    - `items` is four booleans, one per rubric item 1-4, true when the item holds.
    - `verdict` is "pass" only when all four are true, and "fail" when at least one is false.
