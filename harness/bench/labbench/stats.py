@@ -9,7 +9,7 @@ import random
 import statistics
 from pathlib import Path
 
-from labbench.runner import load_results
+from labbench.runner import load_goals, load_results
 
 COUNTABLE_STATUSES = ("done", "blocked")
 # Infrastructure failures (a dropped tunnel, a bad config), not the model getting it wrong.
@@ -93,9 +93,12 @@ def _goal_rows(rows: list[dict], goal: str) -> list[dict]:
     return [r for r in rows if r["goal"] == goal and r["status"] != SEARCH_DOWN]
 
 
-def _valid(goal_rows: list[dict]) -> int | str:
+def _valid(goal: str, goal_rows: list[dict]) -> int | str:
     """Trials whose search worked throughout (`search_failures == 0`); unknown counts are not
-    valid. "-" for a run from before search failures were counted."""
+    valid. Every trial of a goal that doesn't search is valid. "-" for a search goal's run from
+    before search failures were counted."""
+    if "searxng" not in load_goals().get(goal, {}).get("needs", []):
+        return len(goal_rows)
     if not any("search_failures" in r for r in goal_rows):
         return "-"
     return sum(1 for r in goal_rows if r.get("search_failures") == 0)
@@ -171,7 +174,7 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
         shares = _claim_shares(goal_rows)
         supported = f"{statistics.mean(shares):.2f}" if shares else "-"
         lines.append(
-            f"{goal:<6}{count:>10}{interval:>18}{_valid(goal_rows):>7}{med_s:>10}{med_tok:>12}"
+            f"{goal:<6}{count:>10}{interval:>18}{_valid(goal, goal_rows):>7}{med_s:>10}{med_tok:>12}"
             f"{timeouts:>10}{errors:>8}{blocked:>9}{pending:>9}{refusals:>10}"
             f"{skipped:>9}{search_fail:>13}{compactions:>13}{supported:>11}"
         )

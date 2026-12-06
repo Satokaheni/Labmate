@@ -222,16 +222,16 @@ def test_summary_counts_valid_trials(tmp_path):
     rows[1].update(searches=None, search_failures=None, search_count_error="DatabaseError: x")
     rows[2].update(status="search_down", harness=None, judge=None)
     rows[2]["check"] = {"pass": False, "skipped": "search down"}
-    old = [_row(goal="g1", trial=t) for t in range(1, 3)]  # a pre-S3 run has no search counts
+    # A goal that doesn't search records no search counts: every trial it ran is valid.
+    rows += [_row(goal="g1", trial=t) for t in range(1, 4)]
+    old = [_row(goal="g2", trial=t) for t in range(1, 3)]  # a pre-S3 run has no search counts
     text = summary_text([_write_run(tmp_path / "a", rows), _write_run(tmp_path / "b", old)])
-    lines = text.splitlines()
+    lines = text.split("delta")[0].splitlines()  # the tables, not the two-run delta
     header = next(line for line in lines if line.startswith("goal"))
     end = header.index("valid") + len("valid")
-    g2 = next(line for line in lines if line.startswith("g2"))
-    g1 = next(line for line in lines if line.startswith("g1"))
-    assert g2.split()[1] == "4/4"
-    assert g2[:end].split()[-1] == "2"
-    assert g1[:end].split()[-1] == "-"
+    g2, g1, old_g2 = (line[:end].split() for line in lines if line.startswith(("g1", "g2")))
+    assert g2[1] == "4/4"
+    assert (g2[-1], g1[-1], old_g2[-1]) == ("2", "3", "-")
 
 
 def _g2_row(trial, judge="pass", share=None, search_failures=0, status="done"):

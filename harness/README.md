@@ -139,7 +139,7 @@ The harness features below, except the bug fixes, are set in `harness.toml`, and
 - **Only the model runs on the pod** (decision [013](docs/decisions/013-only-the-model-on-the-pod.md)). SearXNG, the harness, the bench, e1's cargo builds and judging run on the Mac.
 - **In the bench:**
   - a canary search before every search trial: a trial that fails it is `search_down`, never runs, and is left out of every count;
-  - `searches` and `search_failures` per trial, and `summarize`'s `valid` count per goal (trials with `search_failures == 0`);
+  - `searches` and `search_failures` per trial, and `summarize`'s `valid` count per goal (trials with `search_failures == 0`; `-` for a search goal's run from before they were counted);
   - `run.py matrix`, which runs several arms interleaved trial by trial;
   - graded g2 verdicts, blind judging and `run.py effects`;
   - e1's own limits (`sets` in `goals.toml`).
@@ -194,7 +194,7 @@ caffeinate -i bash -c 'python bench/run.py matrix bench/plans/s3-gemma.toml --ru
 
 Each arm gets its own run directory, `bench/runs/<arm>-<date>`. A matrix stops every arm on a trial that exits 2, or after 3 `model_error` trials in a row across arms (context overflows excluded).
 
-Before deleting the pod, count the valid trials in every cell (an arm's goal). A valid trial is not `search_down` and has `search_failures == 0`: its searches all worked, and an unreadable event log (unknown counts) is not valid. `summarize`'s `valid` column counts them per goal; for the g2 2x2, `effects`' `search fail>0` and `unknown` columns are the invalid trials per cell. Check each model's arms after its matrix, while that model is still served:
+Before deleting the pod, count the valid trials in every cell (an arm's goal). A valid trial is not `search_down` and has `search_failures == 0`: its searches all worked, and an unreadable event log (unknown counts) is not valid. `summarize`'s `valid` column counts them per goal (every trial of a goal that doesn't search is valid); for the g2 2x2, `effects`' `search fail>0` and `unknown` columns are the invalid trials per cell. Check each model's arms after its matrix, while that model is still served:
 
 ```bash
 # Add bench/runs/s3-qwen-s2config-<date> if that arm ran.
