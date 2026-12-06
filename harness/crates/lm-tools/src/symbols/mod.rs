@@ -153,9 +153,11 @@ impl SymbolIndex {
         self.find_tiered_from(query, kind, None, 0).0
     }
 
-    /// Like `find`, but only symbols in the workspace-relative file `path` take part in the tiers.
-    pub fn find_in_file(&self, query: &str, path: &str) -> Vec<&Symbol> {
-        self.find_tiered_from(query, None, Some(path), 0).0
+    /// Like `find`, but when `path` (a workspace-relative file) is given, only its symbols take
+    /// part in the tiers. Also says whether the hits are only substring matches.
+    pub fn find_in_file(&self, query: &str, path: Option<&str>) -> (Vec<&Symbol>, bool) {
+        let (hits, tier) = self.find_tiered_from(query, None, path, 0);
+        (hits, tier == Some(2))
     }
 
     /// Like `find`, plus whether the match was exact while looser (substring) matches exist.

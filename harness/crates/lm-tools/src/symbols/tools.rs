@@ -136,7 +136,9 @@ impl Tool for FindSymbol {
                 hits.len() - MAX_LISTED
             ));
         }
-        if looser {
+        // A qualified query can't be narrowed by qualifying it.
+        let qualified = name.contains("::") || name.contains('.');
+        if looser && !qualified {
             lines.push(format!(
                 "(other symbols also contain {name:?}; pass a qualified name to narrow)"
             ));
@@ -171,7 +173,7 @@ impl Tool for ReadSymbol {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Symbol name, or a qualified name such as Game::seat_copy"},
-                    "path": {"type": "string", "description": "File path, relative to the workspace; needed when several symbols share the name"}
+                    "path": {"type": "string", "description": "The file to look in, relative to the workspace or absolute; needed when several symbols share the name"}
                 },
                 "required": ["name"]
             }),
@@ -184,29 +186,32 @@ impl Tool for ReadSymbol {
             Err(e) => return ToolOutput::err(e),
         };
         let path = match opt_str_arg(&args, "path") {
-            Ok(p) => p.map(|p| p.replace('\\', "/").trim_start_matches("./").to_string()),
+            Ok(None) => None,
+            Ok(Some(p)) => match index_path(&ctx.workspace, &p) {
+                Ok(rel) => Some(rel).filter(|r| !r.is_empty()),
+                Err(e) => return ToolOutput::err(e),
+            },
             Err(e) => return ToolOutput::err(e),
         };
         let query = name.clone();
-        let path_filter = path;
+        let path_filter = path.clone();
         let found = with_index(&self.index, &ctx.workspace, move |idx| {
-            match &path_filter {
-                Some(p) => idx.find_in_file(&query, p),
-                None => idx.find(&query, None),
-            }
-            .into_iter()
-            .cloned()
-            .collect::<Vec<Symbol>>()
+            let (hits, substring) = idx.find_in_file(&query, path_filter.as_deref());
+            (
+                hits.into_iter().cloned().collect::<Vec<Symbol>>(),
+                substring,
+            )
         })
         .await;
-        let hits = match found {
+        let (hits, substring) = match found {
             Ok(h) => h,
             Err(e) => return ToolOutput::err(e),
         };
-        let sym = match hits.as_slice() {
-            [] => return ToolOutput::err(format!("no symbol matches {name}")),
-            [one] => one,
-            many => {
+        let sym = match (hits.as_slice(), &path) {
+            ([], Some(p)) => return ToolOutput::err(format!("no symbol named {name} in {p}")),
+            ([], None) => return ToolOutput::err(format!("no symbol matches {name}")),
+            ([one], _) => one,
+            (many, _) => {
                 let list: Vec<String> = many
                     .iter()
                     .take(MAX_LISTED)
@@ -237,10 +242,29 @@ impl Tool for ReadSymbol {
             .take(sym.end_line - sym.start_line + 1)
             .map(|(i, l)| format!("{:>6}\t{l}", i + 1))
             .collect();
-        ToolOutput::ok(cap(&numbered.join("\n"), ctx.max_output_chars)).with_meta(json!({
+        let mut content = numbered.join("\n");
+        if substring {
+            content = format!("closest match: {}\n{content}", sym.name);
+        }
+        ToolOutput::ok(cap(&content, ctx.max_output_chars)).with_meta(json!({
             "path": sym.path,
             "start": sym.start_line,
             "end": sym.end_line,
         }))
     }
+}
+
+/// `p` (relative to the workspace, or absolute inside it) as the index spells paths:
+/// workspace-relative, with `/` separators.
+fn index_path(ws: &Path, p: &str) -> Result<String, String> {
+    let resolved = resolve_in_workspace(ws, p)?;
+    let root = ws
+        .canonicalize()
+        .map_err(|e| format!("workspace {} is not accessible: {e}", ws.display()))?;
+    let rel = resolved.strip_prefix(&root).unwrap_or(&resolved);
+    Ok(rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/"))
 }

@@ -546,3 +546,77 @@ async fn read_symbol_path_filters_before_the_tiers() {
     assert_eq!(out.meta["path"], "b.rs");
     assert_eq!(out.content, "     3\t    pub fn run(&self) {}");
 }
+
+#[tokio::test]
+async fn read_symbol_path_may_be_absolute() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.rs"), "pub fn run() {}\n").unwrap();
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("sub/b.rs"), "\npub fn run() {}\n").unwrap();
+    let c = tool_ctx(dir.path());
+    // As given, and canonical (on macOS a temp dir sits behind the /var symlink).
+    for root in [dir.path().to_path_buf(), dir.path().canonicalize().unwrap()] {
+        let abs = root.join("sub").join("b.rs");
+        let out = run(
+            "read_symbol",
+            json!({"name": "run", "path": abs.to_str().unwrap()}),
+            &c,
+        )
+        .await;
+        assert!(!out.is_error, "{}: {}", abs.display(), out.content);
+        assert_eq!(out.meta["path"], "sub/b.rs");
+        assert_eq!(out.content, "     2\tpub fn run() {}");
+    }
+    let outside = run(
+        "read_symbol",
+        json!({"name": "run", "path": "../elsewhere.rs"}),
+        &c,
+    )
+    .await;
+    assert!(outside.is_error);
+    assert!(
+        outside.content.contains("outside the workspace"),
+        "{}",
+        outside.content
+    );
+    let wrong_file = run("read_symbol", json!({"name": "walk", "path": "a.rs"}), &c).await;
+    assert!(wrong_file.is_error);
+    assert_eq!(wrong_file.content, "no symbol named walk in a.rs");
+}
+
+#[tokio::test]
+async fn read_symbol_names_a_lone_substring_match() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.rs"), "pub fn seat_copy_fast() {}\n").unwrap();
+    let out = run(
+        "read_symbol",
+        json!({"name": "seat_copy"}),
+        &tool_ctx(dir.path()),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert_eq!(
+        out.content,
+        "closest match: seat_copy_fast\n     1\tpub fn seat_copy_fast() {}"
+    );
+}
+
+#[tokio::test]
+async fn find_symbol_has_no_hint_for_a_qualified_query() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.rs"),
+        "pub struct Game;\nimpl Game {\n    pub fn seat_copy(&self) {}\n    pub fn seat_copy_fast(&self) {}\n}\n",
+    )
+    .unwrap();
+    let out = run(
+        "find_symbol",
+        json!({"name": "Game::seat_copy"}),
+        &tool_ctx(dir.path()),
+    )
+    .await;
+    assert_eq!(
+        out.content,
+        "a.rs:3-3  method  Game::seat_copy  pub fn seat_copy(&self) {}"
+    );
+}
