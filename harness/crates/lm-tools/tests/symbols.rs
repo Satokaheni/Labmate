@@ -252,3 +252,67 @@ fn index_builds_on_the_e1_engine_quickly() {
         "Game::seat_copy not found"
     );
 }
+
+fn index_of(file: &str, src: &str) -> (tempfile::TempDir, SymbolIndex) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(file), src).unwrap();
+    let idx = SymbolIndex::build(dir.path());
+    (dir, idx)
+}
+
+#[test]
+fn csharp_attribute_is_not_the_signature() {
+    let (_d, idx) = index_of(
+        "t.cs",
+        "public class T\n{\n    [Fact]\n    public void X()\n    {\n    }\n}\n",
+    );
+    let s = one(&idx, "T.X");
+    assert_eq!(s.signature, "public void X()");
+    assert_eq!((s.start_line, s.end_line), (3, 6));
+}
+
+#[test]
+fn typescript_decorator_is_not_the_signature() {
+    let (_d, idx) = index_of(
+        "t.ts",
+        "export class C {\n    @Input({\n        a: 1,\n    })\n    foo(): void {}\n}\n",
+    );
+    let s = one(&idx, "C.foo");
+    assert_eq!(s.signature, "foo(): void {}");
+    assert_eq!((s.start_line, s.end_line), (2, 5));
+}
+
+#[test]
+fn python_span_includes_decorators() {
+    let (_d, idx) = index_of(
+        "t.py",
+        "class K:\n    @staticmethod\n    def f():\n        pass\n",
+    );
+    let s = one(&idx, "K.f");
+    assert_eq!(s.signature, "def f():");
+    assert_eq!((s.start_line, s.end_line), (2, 4));
+}
+
+#[test]
+fn rust_span_includes_doc_comments_and_attributes() {
+    let (_d, idx) = index_of(
+        "t.rs",
+        "// unrelated\n\n/// First doc line.\n/// Second.\n#[inline]\npub fn documented() {}\n",
+    );
+    let s = one(&idx, "documented");
+    assert_eq!(s.signature, "pub fn documented() {}");
+    assert_eq!((s.start_line, s.end_line), (3, 6));
+}
+
+#[test]
+fn arrow_and_function_expression_bodies_are_opaque() {
+    let (_d, idx) = index_of(
+        "t.ts",
+        "export const App = () => {\n    function handle() {}\n    const o = { render() {} };\n};\n\
+         const g = function () { function inner() {} };\nexport function real() {}\n",
+    );
+    for hidden in ["handle", "render", "inner"] {
+        assert!(idx.find(hidden, None).is_empty(), "{hidden} leaked");
+    }
+    assert_eq!(names(&idx.find("real", None)), ["real"]);
+}

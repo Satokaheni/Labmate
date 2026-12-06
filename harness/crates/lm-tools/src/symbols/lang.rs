@@ -144,3 +144,29 @@ fn rust_impl_type(node: Node, src: &[u8]) -> Option<String> {
         _ => text(node, src).map(|t| t.split('<').next().unwrap_or(t).trim().to_string()),
     }
 }
+
+/// Node kinds whose bodies hold no symbols of their own (closures: names inside them are
+/// local and cannot be qualified).
+pub fn is_opaque(lang: Lang, kind: &str) -> bool {
+    matches!(lang, Lang::TypeScript | Lang::Tsx)
+        && matches!(
+            kind,
+            "arrow_function" | "function_expression" | "generator_function"
+        )
+}
+
+/// Kinds that annotate a declaration and are not part of its signature line.
+pub fn is_prefix_kind(kind: &str) -> bool {
+    matches!(kind, "attribute_list" | "decorator" | "attribute_item")
+}
+
+/// Whether a sibling right before a declaration is part of it: an attribute or decorator, or
+/// a Rust `///` doc comment.
+pub fn is_attached_prefix(lang: Lang, node: Node, src: &[u8]) -> bool {
+    if is_prefix_kind(node.kind()) {
+        return true;
+    }
+    lang == Lang::Rust
+        && node.kind() == "line_comment"
+        && text(node, src).is_some_and(|t| t.starts_with("///") && !t.starts_with("////"))
+}

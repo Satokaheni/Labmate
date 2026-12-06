@@ -186,6 +186,9 @@ fn walk(ctx: &Ctx, node: Node, prefix: &str, holder: Option<Holder>, out: &mut V
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         let Some(rule) = lang::rule(ctx.lang, child.kind()) else {
+            if lang::is_opaque(ctx.lang, child.kind()) {
+                continue;
+            }
             walk(ctx, child, prefix, holder, out);
             continue;
         };
@@ -226,19 +229,39 @@ fn find_body(node: Node) -> Option<Node> {
 }
 
 fn make_symbol(ctx: &Ctx, node: Node, name: String, kind: SymbolKind) -> Symbol {
-    // `export function f` is wrapped in an export statement; report the whole statement.
+    // `export function f` and a decorated Python def are wrapped; report the whole wrapper.
     let outer = match node.parent() {
-        Some(p) if p.kind() == "export_statement" => p,
+        Some(p) if matches!(p.kind(), "export_statement" | "decorated_definition") => p,
         _ => node,
     };
-    let text = outer.utf8_text(ctx.src).unwrap_or("");
+    // Directly preceding attributes, decorators and doc comments belong to the span.
+    let mut start_row = outer.start_position().row;
+    let mut prev = outer.prev_sibling();
+    while let Some(p) = prev {
+        let attached =
+            p.end_position().row + 1 >= start_row && lang::is_attached_prefix(ctx.lang, p, ctx.src);
+        if !attached {
+            break;
+        }
+        start_row = p.start_position().row;
+        prev = p.prev_sibling();
+    }
+    // The signature skips attribute lists and decorators that are children of the declaration.
+    let sig_from = {
+        let mut cursor = outer.walk();
+        outer
+            .children(&mut cursor)
+            .find(|c| !lang::is_prefix_kind(c.kind()))
+            .map_or(outer.start_byte(), |c| c.start_byte())
+    };
+    let text = std::str::from_utf8(&ctx.src[sig_from..outer.end_byte()]).unwrap_or("");
     let first = text.lines().next().unwrap_or("").trim();
     let signature: String = first.chars().take(MAX_SIGNATURE_CHARS).collect();
     Symbol {
         name,
         kind,
         path: ctx.rel.to_string(),
-        start_line: outer.start_position().row + 1,
+        start_line: start_row + 1,
         end_line: outer.end_position().row + 1,
         signature,
     }
