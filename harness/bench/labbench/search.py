@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-DEFAULT_SEARXNG_URL = "http://127.0.0.1:18080"  # the harness's own default (lm-core config)
+DEFAULT_SEARXNG_URL = "http://127.0.0.1:8888"  # the harness's own default (lm-core config)
 
 
 def _results(url: str, query: str, timeout_s: float) -> int:

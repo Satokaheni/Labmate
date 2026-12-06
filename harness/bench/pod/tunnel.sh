@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Mac side: SSH tunnel to the pod. llama-server -> localhost:18000, SearXNG -> localhost:18080.
+# Mac side: SSH tunnel to the pod. llama-server -> localhost:18000
+# (SearXNG runs on the Mac: bench/search/searxng.sh).
 # Usage: tunnel.sh [--print-cmd] <ip> <port>
 set -euo pipefail
 
@@ -19,7 +20,7 @@ fi
 KEY=${RUNPOD_SSH_KEY:-$HOME/.ssh/id_runpod}
 CMD=(ssh -i "$KEY" -p "$PORT" -N
   -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new
-  -L 18000:127.0.0.1:8000 -L 18080:127.0.0.1:8080
+  -L 18000:127.0.0.1:8000
   "root@$IP")
 
 if [ "$PRINT" = 1 ]; then
@@ -38,4 +39,4 @@ if ! kill -0 "$(cat "$STATE/tunnel.pid")" 2>/dev/null; then
   echo "tunnel exited; see $STATE/tunnel.log" >&2
   exit 1
 fi
-echo "tunnel up: localhost:18000 -> pod llama-server, localhost:18080 -> pod SearXNG (pid $(cat "$STATE/tunnel.pid"))"
+echo "tunnel up: localhost:18000 -> pod llama-server (pid $(cat "$STATE/tunnel.pid"))"

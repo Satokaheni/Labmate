@@ -590,11 +590,12 @@ def test_pod_never_removed_exits_nonzero_loudly_and_still_cleans_up(fake):
 # --- tunnel.sh ----------------------------------------------------------------
 
 
-def test_tunnel_print_cmd_forwards_both_ports():
+def test_tunnel_forwards_only_the_model_port():
     result = run([POD / "tunnel.sh", "--print-cmd", "1.2.3.4", "2222"])
     assert result.returncode == 0, result.stderr
     assert "-L 18000:127.0.0.1:8000" in result.stdout
-    assert "-L 18080:127.0.0.1:8080" in result.stdout
+    assert "18080" not in result.stdout and "8080" not in result.stdout
+    assert result.stdout.count("-L ") == 1
     assert "root@1.2.3.4" in result.stdout
     assert "-p 2222" in result.stdout
 
@@ -1250,18 +1251,39 @@ def test_setup_pip_install_survives_an_externally_managed_python(tmp_path):
         "FAKE_PIP_LOG": str(tmp_path / "pip.log"),
         "FAKE_PY_LOG": str(tmp_path / "py.log"),
     }
-    try:
-        result = run([POD / "setup.sh", lock], env=env, timeout=60)
-    finally:
-        # The SearXNG subshell is a background job: let it finish before tmp_path goes away.
-        sx_log = w / "logs" / "searxng-setup.log"
-        end = time.time() + 15
-        while time.time() < end and not (
-            sx_log.exists() and "SEARXNG_STARTED" in sx_log.read_text()
-        ):
-            time.sleep(0.05)
+    result = run([POD / "setup.sh", lock], env=env, timeout=60)
     assert result.returncode == 0, result.stderr
     assert "GGUF_DONE" in (w / "logs" / "setup.log").read_text()
     pip_lines = (tmp_path / "pip.log").read_text().splitlines()
     hf = [line for line in pip_lines if "huggingface-hub==1.16.1" in line]
     assert hf and all(line.endswith("PIP_BREAK_SYSTEM_PACKAGES=1") for line in hf), pip_lines
+
+
+def test_setup_no_longer_starts_searxng(tmp_path):
+    text = (POD / "setup.sh").read_text()
+    for needle in ("git clone", "searx.webapp", "searxng-src", "searx-pyenv", "pybind11"):
+        assert needle not in text
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, body in SETUP_FAKES.items():
+        exe = bindir / name
+        exe.write_text(body)
+        exe.chmod(0o755)
+    w = tmp_path / "w"
+    lock = tmp_path / "models.lock"
+    lock.write_text("org/repo@" + "a" * 40 + " m.gguf\n")
+    env = {
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        "W": str(w),
+        "BACKSTOP_MINUTES": None,
+        "PIP_BREAK_SYSTEM_PACKAGES": None,
+        "FAKE_PIP_LOG": str(tmp_path / "pip.log"),
+        "FAKE_PY_LOG": str(tmp_path / "py.log"),
+    }
+    result = run([POD / "setup.sh", lock], env=env, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "searx" not in result.stdout.lower()
+    assert not (w / "searxng").exists()
+    assert not (w / "logs" / "searxng-setup.log").exists()
+    assert "venv" not in (tmp_path / "py.log").read_text()
+    assert "pybind11" not in (tmp_path / "pip.log").read_text()

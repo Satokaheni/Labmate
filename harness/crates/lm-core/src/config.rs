@@ -142,7 +142,7 @@ fn d_search_retry_ms() -> u64 {
     5000
 }
 fn d_searxng_url() -> String {
-    "http://127.0.0.1:18080".into()
+    "http://127.0.0.1:8888".into()
 }
 
 /// Load `<dir>/harness.toml`.

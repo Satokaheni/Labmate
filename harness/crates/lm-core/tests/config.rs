@@ -19,7 +19,7 @@ fn harness_defaults_apply() {
     let h = load_harness(&minimal_dir()).unwrap();
     assert_eq!((h.max_iterations, h.deadline_s), (40, 600));
     assert_eq!((h.tool_result_chars, h.shell_timeout_s), (16000, 120));
-    assert_eq!(h.searxng_url, "http://127.0.0.1:18080");
+    assert_eq!(h.searxng_url, "http://127.0.0.1:8888");
     assert_eq!((h.search_interval_ms, h.search_retry_ms), (1000, 5000));
 }
 

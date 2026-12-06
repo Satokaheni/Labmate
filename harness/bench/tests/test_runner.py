@@ -776,3 +776,33 @@ def test_e1_trial_runs_with_cargo_env(tmp_path, monkeypatch):
         "CARGO_TARGET_DIR": "/shared/a",
         "CARGO_BUILD_TARGET_DIR": "/shared/b",
     }
+
+
+def test_meta_records_searxng_commit_and_canary(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_canary(url):
+        calls.append(url)
+        return {"ok": True, "attempts": 1, "results": 4, "error": None}
+
+    monkeypatch.setattr(runner, "canary", fake_canary)
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g1", "g2"], trials=1, out=out, searxng_url="http://x")
+    meta = json.loads((out / "meta.json").read_text())
+    lock = (runner.BENCH_DIR / "search" / "searxng.lock").read_text().strip()
+    assert meta["searxng"] == {
+        "commit": lock,
+        "canary": {"ok": True, "attempts": 1, "results": 4, "error": None},
+    }
+    # one canary when the run opens, one before the g2 trial
+    assert calls == ["http://x", "http://x"]
+
+
+def test_meta_has_no_searxng_block_without_a_search_goal_or_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "canary", lambda url: pytest.fail("canary must not run"))
+    no_goal = tmp_path / "a"
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=no_goal, searxng_url="http://x")
+    assert "searxng" not in json.loads((no_goal / "meta.json").read_text())
+    no_url = tmp_path / "b"
+    run_trials(harness=STUB_GOOD, goals=["g2"], trials=1, out=no_url)
+    assert "searxng" not in json.loads((no_url / "meta.json").read_text())

@@ -343,7 +343,7 @@ def test_context_overflow_does_not_count_toward_the_matrix_streak(env, monkeypat
 
 def test_search_down_rows_do_not_count_or_reset_the_streak(env, monkeypatch):
     _seq(env, monkeypatch, ["err"] * 20)
-    calls = iter([True, False, True, True])
+    calls = iter([True, True, False, True, True])  # the first is the run-open canary
     monkeypatch.setattr(
         runner, "canary", lambda url: {"ok": next(calls), "attempts": 1, "results": 0, "error": "x"}
     )

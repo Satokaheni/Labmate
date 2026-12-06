@@ -26,6 +26,7 @@ from labbench.search import searxng_url as _configured_searxng_url
 
 BENCH_DIR = Path(__file__).resolve().parents[1]
 HARNESS_DIR = Path(__file__).resolve().parents[2]
+SEARXNG_LOCK = BENCH_DIR / "search" / "searxng.lock"
 GOALS_PATH = Path(__file__).with_name("goals.toml")
 STUB_PATH = BENCH_DIR / "stub" / "stub_harness.py"
 GRACE_S = 5.0
@@ -468,6 +469,9 @@ def open_run(
         "end": None,
         **(extra_meta or {}),
     }
+    if searxng_url and any("searxng" in cfg[g].get("needs", []) for g in goals):
+        lock = SEARXNG_LOCK.read_text().strip() if SEARXNG_LOCK.is_file() else None
+        meta["searxng"] = {"commit": lock, "canary": canary(searxng_url)}
     run = Run(out, cfg, harness_cmd, extra_args, model, plumbing, run_id, searxng_url, meta)
     run.save_meta()
     write_results(out, [])
