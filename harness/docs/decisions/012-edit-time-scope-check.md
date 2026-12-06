@@ -57,6 +57,8 @@ Fixed before the run, so S3 decides it. The scope check fails if either:
 - Qwen g1 still misses on scope in 2 or more of its 5 S3 trials;
 - it refuses an edit that a goal needed, and that cost a pass.
 
+The 2-of-5 threshold is the plan's: the controller set it, and Zach approved it with the S3 plan on 2026-12-06. The first independent view proposed a different rule: add the prompt rule if 2 or more of the next 10 Qwen g1 trials (the 5 in S3 plus 5 in the same-day baseline) miss on scope. Its rule needs the `s3-qwen-s2config` arm. If that arm is skipped, only the 5 S3 trials exist, so the plan's rule is the one that can be applied either way.
+
 ## Fallback
 
 If the check fails, `prompts/scope.md` goes into `prompt_rules`, per Zach's pick. It ships switched off, and reads:
