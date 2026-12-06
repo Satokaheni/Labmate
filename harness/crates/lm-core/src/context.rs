@@ -312,10 +312,16 @@ pub fn kept_turns_start(
 }
 
 /// The messages of the stage 2 request: `history` unchanged, then `instruction` as the last user
-/// message, so the server can reuse the prompt it cached for the last request.
+/// message, so the server can reuse the prompt it cached for the last request. When history
+/// ends with a user message (a nudge, a refusal), the instruction joins it and starts with
+/// `Before that: `, so the two don't read as competing orders.
 pub fn summary_request(history: &[Message], instruction: &str) -> Vec<Message> {
     let mut messages = history.to_vec();
-    push_user(&mut messages, instruction);
+    if matches!(messages.last(), Some(Message::User { .. })) {
+        push_user(&mut messages, &format!("Before that: {instruction}"));
+    } else {
+        push_user(&mut messages, instruction);
+    }
     messages
 }
 

@@ -7,7 +7,7 @@ use lm_core::agent::{Agent, RunResult, Status};
 use lm_core::config::HarnessConfig;
 use lm_core::context::{
     Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUMMARY_LABEL, SUPERSEDED, place_note,
-    request_chars, trim,
+    request_chars, summary_request, trim,
 };
 use lm_model::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use lm_store::{EventKind, EventRow, Store};
@@ -1133,7 +1133,7 @@ async fn history_after_summary_keeps_goal_and_recent_turns_valid() {
         bases.push(untrimmed);
         // The history the summary was asked about: the request without its instruction. While
         // it fits the room, that is the last request plus its turn; else the trimmed history,
-        // whose note the instruction joins.
+        // whose note the instruction joins, after "Before that: ".
         let mut history = sum.messages.clone();
         let Some(Message::User { text }) = history.last_mut() else {
             panic!("no instruction")
@@ -1143,7 +1143,7 @@ async fn history_after_summary_keeps_goal_and_recent_turns_valid() {
         } else {
             assert!(!untrimmed && text.contains(NOTE_PREFIX), "{text}");
             *text = text
-                .strip_suffix(&format!("\n\n{SUMMARY_PROMPT}"))
+                .strip_suffix(&format!("\n\nBefore that: {SUMMARY_PROMPT}"))
                 .unwrap()
                 .into();
         }
@@ -1244,32 +1244,105 @@ async fn summary_forgets_the_reads_it_removes() {
     );
 }
 
+fn carries_a_summary(req: &ChatRequest) -> bool {
+    req.messages
+        .iter()
+        .any(|m| matches!(m, Message::User { text } if text.contains(SUMMARY_LABEL)))
+}
+
+/// Asserts every stage 2 event is a pass that applied nothing, and that a later attempt waited
+/// for the prompt to grow, as after an applied pass.
+fn assert_unapplied_summaries(tl: &[EventRow]) {
+    let sums = stage(tl, "summary");
+    assert!(!sums.is_empty(), "stage 2 ran");
+    for s in &sums {
+        assert_eq!(s.payload["applied"], false, "{}", s.payload);
+        assert_eq!(
+            s.payload["estimate_after"], s.payload["estimate_before"],
+            "{}",
+            s.payload
+        );
+    }
+    for pair in sums.windows(2) {
+        let loop_requests = tl
+            .iter()
+            .filter(|e| {
+                e.kind == EventKind::ModelRequest
+                    && e.payload.get("purpose").is_none()
+                    && e.seq > pair[0].seq
+                    && e.seq < pair[1].seq
+            })
+            .count();
+        assert!(loop_requests >= 2, "{loop_requests} turns between attempts");
+    }
+}
+
 #[tokio::test]
-async fn empty_summary_ends_blocked() {
+async fn summary_reply_without_text_skips_stage_2_and_the_run_goes_on() {
     let env = Env::new();
     // The reply has a tool call but no text: the call is ignored, and there is no summary.
-    let model = chatty_run(24).with_summary(calls(&[("big_tool", "{}")]));
+    let model = chatty_run(14).with_summary(calls(&[("big_tool", "{}")]));
     let r = summarizing(&env, model.clone(), cfg())
         .run("goal", env.ws(), CancellationToken::new())
         .await;
-    assert_eq!(r.status, Status::Blocked);
-    assert!(
-        r.answer
-            .contains("context window full: the summary call returned no text"),
-        "{}",
-        r.answer
-    );
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
     assert_eq!(r.stats.summaries, 0);
     let reqs = model.requests();
-    assert_eq!(
-        summary_at(&reqs),
-        vec![reqs.len() - 1],
-        "it stops at the summary"
+    let at = summary_at(&reqs);
+    assert!(!at.is_empty() && at[0] + 2 < reqs.len(), "the run went on");
+    assert!(
+        !reqs.iter().any(carries_a_summary),
+        "no summary was applied"
+    );
+    assert_unapplied_summaries(&env.timeline(&r));
+}
+
+#[tokio::test]
+async fn summary_not_shorter_than_what_it_replaces_is_not_applied() {
+    let env = Env::new();
+    let model = chatty_run(14).with_summary(text(&"z".repeat(40_000)));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert_eq!(r.stats.summaries, 0);
+    let reqs = model.requests();
+    assert!(!summary_at(&reqs).is_empty());
+    assert!(
+        !reqs.iter().any(carries_a_summary),
+        "no summary was applied"
     );
     let tl = env.timeline(&r);
-    assert!(stage(&tl, "summary").is_empty());
-    assert!(tl.iter().any(|e| e.kind == EventKind::Budget
-        && e.payload["reason"] == "context window full: the summary call returned no text"));
+    assert_unapplied_summaries(&tl);
+    let first = stage(&tl, "summary")[0];
+    assert_eq!(first.payload["summary_chars"], 40_000);
+}
+
+#[test]
+fn summary_instruction_after_a_user_message_starts_with_before_that() {
+    let nudge = Message::User {
+        text: "Reply with a tool call.".into(),
+    };
+    let turn = [
+        assistant(vec![call("c1", "big_tool", "{}")]),
+        result("c1", "ok"),
+    ];
+    let mut h = vec![Message::User {
+        text: "goal".into(),
+    }];
+    h.extend(turn);
+    // After a tool result, the instruction is a message of its own.
+    let req = summary_request(&h, "Summarize.");
+    assert_eq!(req.len(), h.len() + 1);
+    assert_eq!(user(&req, req.len() - 1), "Summarize.");
+    // After a nudge or a refusal, it joins that message and comes first.
+    h.push(nudge);
+    let req = summary_request(&h, "Summarize.");
+    assert_eq!(req.len(), h.len());
+    assert_eq!(
+        user(&req, req.len() - 1),
+        "Reply with a tool call.\n\nBefore that: Summarize."
+    );
 }
 
 // ---- overflow retry ------------------------------------------------------------------------

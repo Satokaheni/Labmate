@@ -73,6 +73,8 @@ Built (Tasks 5 and 6, plus controller rulings):
   - the template: Goal, Files changed, Tests, Sources (`URL — what it supports`), Done so far, Next step; at most 600 words;
   - the call uses `summary_budget` (0 in `models.toml`) and `context.summary_max_tokens = 2048`;
   - the reply is appended to the goal message and replaces everything up to the kept turns.
+  - a reply with no text, or a summary no shorter (in chars) than the messages it would replace, is not applied: the pass logs `applied: false`, the run goes on, and the next pass waits for growth as after any other;
+  - when the instruction joins a trailing user message (a nudge or a refusal), it starts with `Before that: `.
 - **An overflow error** compacts (stage 1 forced, then stage 2 if needed) and retries the turn once. A second overflow ends `blocked`.
 - **`context.enabled = false`** restores S2 exactly: history is sent unchanged, nothing is estimated, and an overflow is a `model_error`.
 

@@ -918,7 +918,8 @@ impl CtxRun<'_> {
     /// Stage 2: the model summarizes the work so far, and its summary replaces every turn
     /// before the last `keep_recent`. The request is `untrimmed` when given (the history before
     /// this pass's trim, so the server reuses its whole cached prompt), else `history`. Returns
-    /// false, without a model call, when stage 2 is off or no older turn is left to replace.
+    /// false, without a model call, when stage 2 is off or no older turn is left to replace, and
+    /// after the call when the summary is empty or no shorter than the turns it would replace.
     async fn summarize(
         &mut self,
         history: &mut Vec<Message>,
@@ -952,39 +953,43 @@ impl CtxRun<'_> {
         };
         // Only the text counts; any tool calls in the reply are ignored.
         let summary = resp.text.trim();
-        if summary.is_empty() {
-            return Err(Stop::Blocked(
-                "context window full: the summary call returned no text".into(),
-            ));
+        let summary_chars = summary.chars().count();
+        let replaced_chars = request_chars(&history[self.goal_start + 1..keep_from], &[]);
+        // An empty summary, or one no shorter than what it replaces, frees nothing: this pass
+        // skips stage 2. The trim already ran, and `check_fits` still guards the window.
+        let applied = summary_chars > 0 && summary_chars < replaced_chars;
+        if applied {
+            let unread = replace_with_summary(
+                history,
+                self.goal_start,
+                keep_from,
+                summary,
+                &self.read_paths,
+            );
+            for p in &unread {
+                guards.forget_read(p);
+            }
+            place_note(history, &self.facts.summary_note());
+            stats.summaries += 1;
         }
-        let unread = replace_with_summary(
-            history,
-            self.goal_start,
-            keep_from,
-            summary,
-            &self.read_paths,
-        );
-        for p in &unread {
-            guards.forget_read(p);
-        }
-        place_note(history, &self.facts.summary_note());
-        stats.summaries += 1;
         let after = self.estimate(history);
-        // A summary sets the baseline too, or one would run on every turn above the trigger.
+        // Any summary pass sets the baseline, or one would run on every turn above the trigger.
         self.last_pass_end = Some(after);
         caller.log.event(
             EventKind::Compaction,
             json!({
                 "stage": "summary",
+                "applied": applied,
                 "estimate_before": before,
                 "estimate_after": after,
                 "limit": limits.prompt_room(),
                 "replaced_messages": keep_from - self.goal_start - 1,
+                "replaced_chars": replaced_chars,
                 "untrimmed": untrimmed.is_some(),
-                "summary_chars": summary.chars().count(),
+                "summary_chars": summary_chars,
             }),
         );
-        Ok(true)
+        Ok(applied)
     }
 
     /// Ends the run when the prompt is still estimated above the room.
