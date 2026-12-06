@@ -783,3 +783,167 @@ fn command_verifies_rule_directly() {
     assert!(!command_verifies("python3 other.py", &edited));
     assert!(command_verifies("cargo test", &edited));
 }
+
+fn shell_out(g: &mut Guards, command: &str, output: &str) {
+    let out = ToolOutput::ok(output).with_meta(json!({"exit_code": 0, "timed_out": false}));
+    g.observe("shell", &json!({"command": command}), &out);
+}
+
+#[test]
+fn no_op_write_does_not_reset_verification() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "a.py");
+    tests_run(&mut g, true);
+    let noop = ToolOutput::ok("unchanged: a.py already has this content")
+        .with_meta(json!({"changed": false}));
+    g.observe(
+        "write_file",
+        &json!({"path": "a.py", "content": "x"}),
+        &noop,
+    );
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn no_op_write_is_not_an_edit() {
+    let mut g = guards(GuardConfig::default());
+    let noop = ToolOutput::ok("unchanged").with_meta(json!({"changed": false}));
+    g.observe(
+        "write_file",
+        &json!({"path": "a.py", "content": "x"}),
+        &noop,
+    );
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn exit_0_with_test_failed_text_does_not_verify() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "calc.py");
+    shell_out(
+        &mut g,
+        "python3 test_calc.py calc.py",
+        "Test failed: 3 != 4\n",
+    );
+    assert!(refused(&g.check_finish("done")));
+}
+
+#[test]
+fn exit_0_with_zero_failed_still_verifies() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "a.py");
+    shell_out(
+        &mut g,
+        "pytest",
+        "===== 5 passed, 0 failed in 0.1s =====\n0 tests failed\n",
+    );
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn nonzero_count_next_to_zero_count_blocks() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "a.py");
+    shell_out(&mut g, "pytest", "0 failed\n2 failed, 3 passed\n");
+    assert!(refused(&g.check_finish("done")));
+}
+
+#[test]
+fn assertion_error_text_alone_does_not_block() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "a.py");
+    shell_out(
+        &mut g,
+        "python3 a.py",
+        "caught AssertionError as expected\nok\n",
+    );
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn refusal_quotes_the_marker_line() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "calc.py");
+    shell_out(
+        &mut g,
+        "python3 calc.py",
+        "start\n  Test failed: 3 != 4  \nend\n",
+    );
+    let Verdict::Refuse { guard, message } = g.check_finish("done") else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(guard, "verification");
+    assert_eq!(
+        message,
+        "Your last check of calc.py exited 0 but printed: \"Test failed: 3 != 4\". A check must exit non-zero when it fails. Fix the code, or make the check fail loudly, then run it again."
+    );
+}
+
+#[test]
+fn refusal_text_reverts_when_a_later_run_is_not_a_marker_hit() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "calc.py");
+    shell_out(&mut g, "python3 calc.py", "Test failed\n");
+    let out = ToolOutput::ok("boom").with_meta(json!({"exit_code": 1, "timed_out": false}));
+    g.observe("shell", &json!({"command": "python3 calc.py"}), &out);
+    let Verdict::Refuse { message, .. } = g.check_finish("done") else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        message.starts_with("Not finished: you edited calc.py"),
+        "{message}"
+    );
+}
+
+#[test]
+fn marker_hit_is_logged() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "calc.py");
+    assert!(g.drain_events().is_empty());
+    let long = format!("Test failed {}", "x".repeat(300));
+    shell_out(&mut g, "python3 calc.py", &format!("a\n{long}\n"));
+    let ev = g.drain_events();
+    assert_eq!(ev.len(), 1);
+    assert_eq!((ev[0].0, ev[0].1), ("verification", "marker"));
+    assert!(ev[0].2.starts_with("Test failed"));
+    assert_eq!(ev[0].2.chars().count(), 200);
+    assert!(g.drain_events().is_empty());
+}
+
+#[test]
+fn marker_hit_is_not_a_counted_refusal_and_clears_on_new_edit() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "calc.py");
+    shell_out(&mut g, "python3 calc.py", "Test failed\n");
+    write(&mut g, "calc.py");
+    let Verdict::Refuse { message, .. } = g.check_finish("done") else {
+        panic!("expected a refusal");
+    };
+    assert!(message.starts_with("Not finished: you edited"), "{message}");
+}
+
+#[test]
+fn passing_run_after_marker_hit_verifies() {
+    let mut g = guards(GuardConfig::default());
+    write(&mut g, "calc.py");
+    shell_out(&mut g, "python3 calc.py", "Test failed\n");
+    shell_out(&mut g, "python3 calc.py", "all good\n");
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+}
+
+#[test]
+fn empty_marker_list_restores_the_s2_rule() {
+    let cfg = GuardConfig {
+        failure_markers: vec![],
+        ..GuardConfig::default()
+    };
+    let mut g = guards(cfg);
+    write(&mut g, "calc.py");
+    shell_out(
+        &mut g,
+        "python3 calc.py",
+        "Test failed\nTraceback (most recent call last)\n",
+    );
+    assert_eq!(g.check_finish("done"), Verdict::Allow);
+    assert!(g.drain_events().is_empty());
+}

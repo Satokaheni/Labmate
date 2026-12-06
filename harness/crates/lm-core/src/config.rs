@@ -50,6 +50,9 @@ pub struct GuardConfig {
     pub max_refusals: u32,
     pub loop_repeat: u32,
     pub research_patterns: Vec<String>,
+    /// Regexes that, found in the output of a `shell` run that exited 0, stop it counting as a
+    /// verification. A match starting with `0 ` (a zero count) is ignored. Empty turns this off.
+    pub failure_markers: Vec<String>,
 }
 
 impl Default for GuardConfig {
@@ -65,6 +68,14 @@ impl Default for GuardConfig {
             loop_repeat: 3,
             research_patterns: vec![
                 "(?i)\\b(research|literature|papers?|sources?|summari[sz]e|recommend)".into(),
+            ],
+            failure_markers: vec![
+                r"Traceback \(most recent call last\)".into(),
+                r"(?i)\b\d* ?tests? failed\b".into(),
+                r"(?m)^FAILED\b".into(),
+                r"(?i)\b\d+ failed\b".into(),
+                r"test result: FAILED".into(),
+                r"panicked at".into(),
             ],
         }
     }
@@ -128,6 +139,14 @@ pub fn load_harness_with(dir: &Path, sets: &[String]) -> Result<HarnessConfig, C
             return Err(ConfigError::Invalid {
                 file,
                 message: format!("guards.research_patterns: invalid regex {p:?}: {e}"),
+            });
+        }
+    }
+    for p in &cfg.guards.failure_markers {
+        if let Err(e) = regex::Regex::new(p) {
+            return Err(ConfigError::Invalid {
+                file,
+                message: format!("guards.failure_markers: invalid regex {p:?}: {e}"),
             });
         }
     }

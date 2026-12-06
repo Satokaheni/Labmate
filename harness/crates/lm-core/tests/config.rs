@@ -168,3 +168,20 @@ fn loop_repeat_below_two_is_config_error() {
     assert!(e.contains("guards.loop_repeat"), "{e}");
     assert!(load_harness_with(&minimal_dir(), &sets(&["guards.loop_repeat=2"])).is_ok());
 }
+
+#[test]
+fn failure_markers_default_and_override() {
+    let h = load_harness(&minimal_dir()).unwrap();
+    assert_eq!(h.guards.failure_markers.len(), 6);
+    assert!(h.guards.failure_markers[0].contains("Traceback"));
+    let h = load_harness_with(&minimal_dir(), &sets(&["guards.failure_markers=[]"])).unwrap();
+    assert!(h.guards.failure_markers.is_empty());
+}
+
+#[test]
+fn bad_marker_regex_is_a_config_error() {
+    let e = load_harness_with(&minimal_dir(), &sets(&["guards.failure_markers=['(']"]))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("failure_markers") && e.contains("\"(\""), "{e}");
+}

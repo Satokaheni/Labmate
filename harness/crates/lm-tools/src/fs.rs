@@ -99,12 +99,17 @@ impl Tool for WriteFile {
         {
             return ToolOutput::err(format!("cannot create parent directories: {e}"));
         }
+        if std::fs::read(&resolved).is_ok_and(|old| old == content.as_bytes()) {
+            return ToolOutput::ok(format!("unchanged: {path} already has this content"))
+                .with_meta(json!({"changed": false}));
+        }
         if let Err(e) = std::fs::write(&resolved, content.as_bytes()) {
             return ToolOutput::err(format!("cannot write file: {e}"));
         }
         match std::fs::read(&resolved) {
             Ok(back) if back == content.as_bytes() => {
                 ToolOutput::ok(format!("wrote {} bytes to {path}", content.len()))
+                    .with_meta(json!({"changed": true}))
             }
             Ok(_) => {
                 ToolOutput::err("read-back mismatch: file content differs from what was written")
@@ -143,6 +148,9 @@ impl Tool for EditFile {
         if old.is_empty() {
             return ToolOutput::err("invalid argument `old_string`: must not be empty");
         }
+        if old == new {
+            return ToolOutput::err("old_string and new_string are identical; nothing to change");
+        }
         let resolved = try_out!(resolve(ctx, &path));
         let text = try_out!(read_text(&resolved));
         match text.matches(&old).count() {
@@ -157,6 +165,7 @@ impl Tool for EditFile {
                     old.chars().count(),
                     new.chars().count()
                 ))
+                .with_meta(json!({"changed": true}))
             }
             n => ToolOutput::err(format!("old_string matches {n} times; make it unique")),
         }

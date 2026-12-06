@@ -179,3 +179,55 @@ fn registry_orders_and_ignores_unknown() {
     let got: Vec<String> = reg.specs().into_iter().map(|s| s.name).collect();
     assert_eq!(got, ["grep", "read_file"]);
 }
+
+#[tokio::test]
+async fn identical_edit_is_an_error_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello world").unwrap();
+    let c = ctx(dir.path());
+    let r = run(
+        "edit_file",
+        json!({"path": "a.txt", "old_string": "hello", "new_string": "hello"}),
+        &c,
+    )
+    .await;
+    assert!(r.is_error);
+    assert_eq!(
+        r.content,
+        "old_string and new_string are identical; nothing to change"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "hello world"
+    );
+}
+
+#[tokio::test]
+async fn identical_write_reports_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = ctx(dir.path());
+    let first = run(
+        "write_file",
+        json!({"path": "a.txt", "content": "same"}),
+        &c,
+    )
+    .await;
+    assert!(!first.is_error);
+    assert_eq!(first.meta, json!({"changed": true}));
+    let again = run(
+        "write_file",
+        json!({"path": "a.txt", "content": "same"}),
+        &c,
+    )
+    .await;
+    assert!(!again.is_error);
+    assert_eq!(again.content, "unchanged: a.txt already has this content");
+    assert_eq!(again.meta, json!({"changed": false}));
+    let edit = run(
+        "edit_file",
+        json!({"path": "a.txt", "old_string": "same", "new_string": "other"}),
+        &c,
+    )
+    .await;
+    assert_eq!(edit.meta, json!({"changed": true}));
+}

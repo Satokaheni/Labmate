@@ -538,7 +538,11 @@ impl Agent {
                 }
             }
         } else if let Some(args) = &observed {
-            match guards.observe(&tc.name, args, &out) {
+            let signal = guards.observe(&tc.name, args, &out);
+            for (guard, action, message) in guards.drain_events() {
+                log_guard(log, guard, action, &message);
+            }
+            match signal {
                 Some(LoopSignal::Nudge(m)) => {
                     log_guard(log, "loop", "nudge", &m);
                     nudges.push(m);

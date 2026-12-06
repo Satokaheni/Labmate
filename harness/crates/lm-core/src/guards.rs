@@ -174,6 +174,12 @@ pub struct Guards {
     /// the same failing `run_tests` after a new edit is progress, not a loop.
     epoch: u64,
     signatures: HashMap<(String, String, u64, u64), u32>,
+    markers: Vec<Regex>,
+    /// The latest `shell` run that exited 0 and would have verified, but printed failure text:
+    /// the matched line. Cleared by the next verification attempt or an edit that changes a file.
+    last_marker_hit: Option<String>,
+    /// Guard events (guard, action, message) the agent has not logged yet.
+    events: Vec<(&'static str, &'static str, String)>,
 }
 
 impl Guards {
@@ -204,7 +210,19 @@ impl Guards {
             seen_urls: HashSet::new(),
             epoch: 0,
             signatures: HashMap::new(),
+            markers: cfg
+                .failure_markers
+                .iter()
+                .filter_map(|p| Regex::new(p).ok())
+                .collect(),
+            last_marker_hit: None,
+            events: Vec::new(),
         }
+    }
+
+    /// Takes the guard events recorded since the last call, as (guard, action, message).
+    pub fn drain_events(&mut self) -> Vec<(&'static str, &'static str, String)> {
+        std::mem::take(&mut self.events)
     }
 
     /// Records a finished tool call (never `finish`). Returns a loop signal when the run is stuck.
@@ -217,7 +235,7 @@ impl Guards {
         }
         self.observe_web(name, args, out);
         let edit = matches!(name, "write_file" | "edit_file");
-        if edit && !out.is_error {
+        if edit && !out.is_error && changed(out) {
             self.epoch += 1;
         }
         self.observe_loop(name, args, out, edit)
@@ -287,11 +305,15 @@ impl Guards {
         }
         match name {
             "write_file" | "edit_file" => {
+                if !changed(out) {
+                    return;
+                }
                 let Some(path) = args.get("path").and_then(Value::as_str) else {
                     return;
                 };
                 if is_code(path) {
                     self.verified = false;
+                    self.last_marker_hit = None;
                     if !self.edited.iter().any(|p| p == path) {
                         self.edited.push(path.to_string());
                     }
@@ -300,17 +322,30 @@ impl Guards {
             "run_tests" => {
                 if !self.edited.is_empty() && out.meta["passed"] == Value::Bool(true) {
                     self.verified = true;
+                    self.last_marker_hit = None;
                 }
             }
             "shell" => {
-                if self.edited.is_empty() || out.meta["exit_code"].as_i64() != Some(0) {
+                if self.edited.is_empty() {
                     return;
                 }
                 let Some(cmd) = args.get("command").and_then(Value::as_str) else {
                     return;
                 };
-                if command_verifies(cmd, &self.edited) {
-                    self.verified = true;
+                if !command_verifies(cmd, &self.edited) {
+                    return;
+                }
+                // A verifying command is the latest check, whatever it printed.
+                self.last_marker_hit = None;
+                if out.meta["exit_code"].as_i64() != Some(0) {
+                    return;
+                }
+                match find_failure(&self.markers, &out.content) {
+                    Some(line) => {
+                        self.events.push((VERIFICATION, "marker", line.clone()));
+                        self.last_marker_hit = Some(line);
+                    }
+                    None => self.verified = true,
                 }
             }
             _ => {}
@@ -338,6 +373,14 @@ impl Guards {
                 let times = if left == 1 { "time" } else { "times" };
                 format!("it will be refused {left} more {times}, then the run ends as blocked")
             };
+            if let Some(line) = &self.last_marker_hit {
+                return Verdict::Refuse {
+                    guard: VERIFICATION,
+                    message: format!(
+                        "Your last check of {files} exited 0 but printed: \"{line}\". A check must exit non-zero when it fails. Fix the code, or make the check fail loudly, then run it again."
+                    ),
+                };
+            }
             return Verdict::Refuse {
                 guard: VERIFICATION,
                 message: format!(
@@ -389,6 +432,28 @@ impl Guards {
         }
         Verdict::Allow
     }
+}
+
+/// False only for a write or edit result that says it changed nothing.
+fn changed(out: &ToolOutput) -> bool {
+    out.meta["changed"] != Value::Bool(false)
+}
+
+/// The first line of `output` holding a failure marker match, trimmed to 200 chars. A match whose
+/// text starts with `0 ` (a zero count such as "0 failed") is ignored.
+fn find_failure(markers: &[Regex], output: &str) -> Option<String> {
+    markers
+        .iter()
+        .flat_map(|re| re.find_iter(output))
+        .filter(|m| !m.as_str().starts_with("0 "))
+        .min_by_key(|m| m.start())
+        .map(|m| {
+            let start = output[..m.start()].rfind('\n').map_or(0, |i| i + 1);
+            let end = output[m.start()..]
+                .find('\n')
+                .map_or(output.len(), |i| m.start() + i);
+            output[start..end].trim().chars().take(200).collect()
+        })
 }
 
 /// Whether a successful (exit 0) shell command counts as verifying the edited files.
