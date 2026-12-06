@@ -806,3 +806,32 @@ def test_meta_has_no_searxng_block_without_a_search_goal_or_url(tmp_path, monkey
     no_url = tmp_path / "b"
     run_trials(harness=STUB_GOOD, goals=["g2"], trials=1, out=no_url)
     assert "searxng" not in json.loads((no_url / "meta.json").read_text())
+
+
+def test_labmate_open_run_takes_searxng_url_from_its_config_and_sets(tmp_path, monkeypatch):
+    fake = tmp_path / "labmate-fake"
+    fake.write_text("")
+    monkeypatch.setattr(runner, "LABMATE_BIN", fake)
+    monkeypatch.setattr(
+        runner,
+        "binary_info",
+        lambda b, c: {"path": str(b), "sha256": "abc", "mtime": 1, "newer_sources": []},
+    )
+    canaried = []
+    monkeypatch.setattr(
+        runner, "canary", lambda url: canaried.append(url) or {"ok": True, "attempts": 1}
+    )
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "harness.toml").write_text('searxng_url = "http://127.0.0.1:8899"\n')
+    (cfg / "models.toml").write_text('[m]\nprovider = "openai"\nbase_url = "http://x/v1"\n')
+
+    run = runner.open_run("labmate", ["g2"], tmp_path / "a", model="m", harness_config=cfg)
+    assert run.searxng_url == "http://127.0.0.1:8899"
+
+    sets = ['searxng_url="http://127.0.0.1:7777"']
+    run = runner.open_run(
+        "labmate", ["g2"], tmp_path / "b", model="m", harness_config=cfg, sets=sets
+    )
+    assert run.searxng_url == "http://127.0.0.1:7777"
+    assert canaried == ["http://127.0.0.1:8899", "http://127.0.0.1:7777"]
