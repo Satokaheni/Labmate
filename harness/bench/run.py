@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from labbench import judge
+from labbench.matrix import run_matrix
 from labbench.runner import run_trials
 from labbench.stats import summary_text
 
@@ -48,6 +49,22 @@ def main(argv: list[str] | None = None) -> int:
         "--price-per-hour", type=float, default=None, help="hourly price, for cost in summarize"
     )
 
+    mtx = sub.add_parser("matrix", help="run a plan's arms interleaved, trial by trial")
+    mtx.add_argument("plan", type=Path, help="plan TOML: model, seed, and [[arm]] entries")
+    mtx.add_argument("--runs-dir", required=True, type=Path, help="holds <arm>-<date> run dirs")
+    mtx.add_argument("--date", required=True, help="YYYY-MM-DD, part of each run directory name")
+    mtx.add_argument(
+        "--skip-arm",
+        dest="skip_arms",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="repeatable",
+    )
+    mtx.add_argument("--server-info", type=Path, help="JSON file describing the server")
+    mtx.add_argument("--price-per-hour", type=float, default=None)
+    mtx.add_argument("--harness-config", type=Path, default=None)
+
     summ = sub.add_parser("summarize", help="print the per-goal table")
     summ.add_argument("runs", nargs="+", type=Path)
 
@@ -78,6 +95,20 @@ def main(argv: list[str] | None = None) -> int:
             print(summary_text([args.out]), end="")
             if meta["aborted"]:
                 return 1
+        elif args.cmd == "matrix":
+            server_info = json.loads(args.server_info.read_text()) if args.server_info else None
+            metas = run_matrix(
+                args.plan,
+                args.runs_dir,
+                args.date,
+                skip_arms=args.skip_arms,
+                server_info=server_info,
+                price_per_hour=args.price_per_hour,
+                harness_config=args.harness_config,
+            )
+            print(summary_text([args.runs_dir / f"{name}-{args.date}" for name in metas]), end="")
+            if any(m["aborted"] for m in metas.values()):
+                return 1
         elif args.cmd == "summarize":
             print(summary_text(args.runs), end="")
         elif args.cmd == "judge":
@@ -90,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
                 judge.record(args.run, args.goal, args.trial, args.verdict, args.reason)
     except KeyboardInterrupt:
         # run_trials has already recorded "interrupted" in meta.json; show it and exit nonzero.
-        print(summary_text([args.out]), end="")
+        if args.cmd == "run":
+            print(summary_text([args.out]), end="")
         return 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 from labbench import e1
@@ -327,33 +328,33 @@ def _run_trial(
     return row
 
 
-def run_trials(
+@dataclass
+class Run:
+    """An open run directory: what `run_one` needs for each trial, and the meta `close_run` saves."""
+
+    out: Path
+    cfg: dict[str, dict]
+    harness_cmd: str
+    extra_args: list[str]
+    model: str
+    plumbing: bool
+    run_id: str
+    searxng_url: str | None
+    meta: dict
+
+    def save_meta(self) -> None:
+        (self.out / "meta.json").write_text(json.dumps(self.meta, indent=2))
+
+
+def validate_run(
     harness: str,
     goals: list[str],
-    trials: int | None,
     out: Path,
-    model: str | None = None,
-    plumbing: bool = False,
-    server_info: dict | None = None,
-    cap_s: float | None = None,
-    price_per_hour: float | None = None,
-    harness_config: Path | None = None,
-    sets: list[str] | None = None,
-    searxng_url: str | None = None,
-) -> dict:
-    """Run trials of each goal and return the run's meta (its `aborted` says why it stopped early).
-
-    `trials` (None = each goal's goals.toml default) and `cap_s` (None = each goal's cap)
-    override the defaults. `out` is made absolute first: goal prompts embed workspace paths,
-    and the agent's file tools resolve a relative path against the workspace. Refuses an `out`
-    that is a file or a non-empty directory. The run directory records what was measured: a
-    copy of the harness config, the git state, and (for the labmate preset) the binary.
-    `sets` are `KEY=VALUE` config overrides passed to every labmate trial as `--set`.
-    Before each trial of a goal that needs searxng, a canary query checks search is up; when it
-    is not, the trial is skipped (status `search_down`). `searxng_url` names that server; None
-    means the labmate preset's configured one, and no canary for any other harness.
-    """
-    out = Path(out).resolve()
+    model: str | None,
+    sets: list[str],
+    harness_config: Path | None,
+) -> None:
+    """Raise ValueError for anything that would make `open_run` fail; touches nothing on disk."""
     cfg = load_goals()
     for goal in goals:
         if goal not in cfg:
@@ -366,12 +367,39 @@ def run_trials(
         raise ValueError(
             "--model is required with --harness labmate (a model name from models.toml)"
         )
-    sets = list(sets or [])
     if sets and harness != "labmate":
         raise ValueError("--set only works with --harness labmate")
     for item in sets:
         if "=" not in item or item.startswith("="):
             raise ValueError(f"--set needs KEY=VALUE, got {item!r}")
+    resolve_harness(harness, harness_config)
+
+
+def open_run(
+    harness: str,
+    goals: list[str],
+    out: Path,
+    model: str | None = None,
+    plumbing: bool = False,
+    server_info: dict | None = None,
+    price_per_hour: float | None = None,
+    harness_config: Path | None = None,
+    sets: list[str] | None = None,
+    searxng_url: str | None = None,
+    extra_meta: dict | None = None,
+) -> Run:
+    """Validate, then create the run directory with its config copy, meta.json and results.jsonl.
+
+    `out` is made absolute first: goal prompts embed workspace paths, and the agent's file tools
+    resolve a relative path against the workspace. Refuses an `out` that is a file or a non-empty
+    directory. The run directory records what was measured: a copy of the harness config, the git
+    state, and (for the labmate preset) the binary. `sets` are `KEY=VALUE` config overrides passed
+    to every labmate trial as `--set`. `extra_meta` is merged into meta.json.
+    """
+    out = Path(out).resolve()
+    sets = list(sets or [])
+    validate_run(harness, goals, out, model, sets, harness_config)
+    cfg = load_goals()
     model = model or "stub"
     harness_cmd, extra_args = resolve_harness(harness, harness_config)
     for item in sets:
@@ -429,69 +457,130 @@ def run_trials(
         "aborted": None,
         "start": dt.datetime.now(dt.UTC).isoformat(),
         "end": None,
+        **(extra_meta or {}),
     }
-
-    def save_meta() -> None:
-        (out / "meta.json").write_text(json.dumps(meta, indent=2))
-
-    save_meta()
+    run = Run(out, cfg, harness_cmd, extra_args, model, plumbing, run_id, searxng_url, meta)
+    run.save_meta()
     write_results(out, [])
+    return run
 
+
+def close_run(run: Run, aborted: str | None = None) -> None:
+    """Record the end time (and, if given, the reason the run stopped early) in meta.json."""
+    if aborted is not None:
+        run.meta["aborted"] = aborted
+    run.meta["end"] = dt.datetime.now(dt.UTC).isoformat()
+    run.save_meta()
+
+
+def streak_message(streak: int) -> str:
+    return (
+        f"stopping: {streak} consecutive trials ended model_error (the model "
+        "server or tunnel is probably down); fix it and rerun"
+    )
+
+
+def run_one(run: Run, goal: str, trial: int, cap_s: float, streak: int = 0) -> tuple[dict, int]:
+    """Run one trial of `goal`, append its row to results.jsonl, and return (row, new streak).
+
+    `streak` counts consecutive model_error trials so far (context overflows and `search_down`
+    rows do not count). A trial that exits 2 records `aborted` in this run's meta and raises
+    RunAborted; the caller decides what the streak means.
+    """
+    row = _run_trial(
+        run.harness_cmd,
+        run.extra_args,
+        goal,
+        run.cfg[goal],
+        trial,
+        run.out,
+        model=run.model,
+        cap_s=cap_s,
+        plumbing=run.plumbing,
+        run_id=run.run_id,
+        searxng=run.searxng_url,
+    )
+    with (run.out / "results.jsonl").open("a") as fh:
+        fh.write(json.dumps(row) + "\n")
+    if row["status"] == "search_down":
+        return row, streak
+    if row["exit"] == 2:
+        # Exit 2 is a usage or config error (bad model name, unknown tool): every later trial
+        # would fail the same way.
+        tail = _stderr_tail(trial_dir(run.out, goal, trial))
+        run.meta["aborted"] = f"{goal} trial {trial} exit 2: {tail}"
+        raise RunAborted(
+            f"{goal} trial {trial} exit 2 (usage or config error); run aborted. "
+            f"stderr tail:\n{tail}"
+        )
+    if row["status"] == "model_error" and not _is_context_overflow(row):
+        return row, streak + 1
+    return row, 0
+
+
+def e1_available(goal: str) -> bool:
+    """False (with a message) for e1 when its base copy is missing."""
+    if goal == "e1" and not e1.base_dir().is_dir():
+        print(E1_MISSING_MSG.format(path=e1.base_dir()), file=sys.stderr)
+        return False
+    return True
+
+
+def run_trials(
+    harness: str,
+    goals: list[str],
+    trials: int | None,
+    out: Path,
+    model: str | None = None,
+    plumbing: bool = False,
+    server_info: dict | None = None,
+    cap_s: float | None = None,
+    price_per_hour: float | None = None,
+    harness_config: Path | None = None,
+    sets: list[str] | None = None,
+    searxng_url: str | None = None,
+) -> dict:
+    """Run trials of each goal and return the run's meta (its `aborted` says why it stopped early).
+
+    `trials` (None = each goal's goals.toml default) and `cap_s` (None = each goal's cap)
+    override the defaults; see `open_run` for how the run directory is made.
+    Before each trial of a goal that needs searxng, a canary query checks search is up; when it
+    is not, the trial is skipped (status `search_down`). `searxng_url` names that server; None
+    means the labmate preset's configured one, and no canary for any other harness.
+    """
+    run = open_run(
+        harness,
+        goals,
+        out,
+        model=model,
+        plumbing=plumbing,
+        server_info=server_info,
+        price_per_hour=price_per_hour,
+        harness_config=harness_config,
+        sets=sets,
+        searxng_url=searxng_url,
+    )
     streak = 0  # consecutive model_error trials
+    aborted = None
     try:
         for goal in goals:
-            goal_cfg = cfg[goal]
-            if goal == "e1" and not e1.base_dir().is_dir():
-                print(E1_MISSING_MSG.format(path=e1.base_dir()), file=sys.stderr)
+            if not e1_available(goal):
                 continue
+            goal_cfg = run.cfg[goal]
             goal_cap = cap_s if cap_s is not None else goal_cfg["cap_s"]
             goal_trials = trials if trials is not None else goal_cfg["trials"]
             for trial in range(1, goal_trials + 1):
-                row = _run_trial(
-                    harness_cmd,
-                    extra_args,
-                    goal,
-                    goal_cfg,
-                    trial,
-                    out,
-                    model=model,
-                    cap_s=goal_cap,
-                    plumbing=plumbing,
-                    run_id=run_id,
-                    searxng=searxng_url,
-                )
-                with (out / "results.jsonl").open("a") as fh:
-                    fh.write(json.dumps(row) + "\n")
-                if row["status"] == "search_down":
-                    continue
-                if row["exit"] == 2:
-                    # Exit 2 is a usage or config error (bad model name, unknown tool): every
-                    # later trial would fail the same way.
-                    tail = _stderr_tail(trial_dir(out, goal, trial))
-                    meta["aborted"] = f"{goal} trial {trial} exit 2: {tail}"
-                    raise RunAborted(
-                        f"{goal} trial {trial} exit 2 (usage or config error); run aborted. "
-                        f"stderr tail:\n{tail}"
-                    )
-                if row["status"] == "model_error" and not _is_context_overflow(row):
-                    streak += 1
-                else:
-                    streak = 0
+                _, streak = run_one(run, goal, trial, goal_cap, streak)
                 if streak >= MAX_CONSECUTIVE_MODEL_ERRORS:
-                    msg = (
-                        f"stopping: {streak} consecutive trials ended model_error (the model "
-                        "server or tunnel is probably down); fix it and rerun"
-                    )
-                    meta["aborted"] = msg
-                    print(msg, file=sys.stderr)
-                    return meta
+                    aborted = streak_message(streak)
+                    print(aborted, file=sys.stderr)
+                    return run.meta
     except KeyboardInterrupt:
-        meta["aborted"] = "interrupted"
+        aborted = "interrupted"
         raise
     finally:
-        meta["end"] = dt.datetime.now(dt.UTC).isoformat()
-        save_meta()
-    return meta
+        close_run(run, aborted)
+    return run.meta
 
 
 CONTEXT_OVERFLOW_MARKERS = ("context size", "context length", "exceed_context")
