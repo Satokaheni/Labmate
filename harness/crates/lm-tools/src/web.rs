@@ -85,7 +85,7 @@ impl Tool for WebSearch {
         if lines.is_empty() {
             return ToolOutput::ok("no results");
         }
-        ToolOutput::ok(cap(&lines.join("\n"), ctx.result_chars))
+        ToolOutput::ok(cap(&lines.join("\n"), ctx.max_output_chars))
     }
 }
 
@@ -167,7 +167,7 @@ impl Tool for WebFetch {
         }
         tokio::select! {
             r = fetch(&url) => match r {
-                Ok(t) => ToolOutput::ok(cap(&t, ctx.result_chars)),
+                Ok(t) => ToolOutput::ok(cap(&t, ctx.max_output_chars)),
                 Err(e) => ToolOutput::err(e),
             },
             _ = ctx.cancel.cancelled() => ToolOutput::err("cancelled"),

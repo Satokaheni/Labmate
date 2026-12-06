@@ -8,7 +8,7 @@ fn ctx(ws: &std::path::Path) -> ToolCtx {
     ToolCtx {
         workspace: ws.to_path_buf(),
         cancel: CancellationToken::new(),
-        result_chars: 100_000,
+        max_output_chars: 100_000,
         shell_timeout: Duration::from_secs(5),
         searxng_url: String::new(),
     }

@@ -139,7 +139,7 @@ enum End {
 }
 
 /// What a captured run produced. `stdout` and `stderr` are each already limited to half of
-/// `ToolCtx::result_chars`, with a marker naming any omitted bytes.
+/// `ToolCtx::max_output_chars`, with a marker naming any omitted bytes.
 pub(crate) struct Captured {
     /// `None` when the process was killed, terminated by a signal, or never ran.
     pub exit_code: Option<i32>,
@@ -217,7 +217,7 @@ pub(crate) async fn run_captured(mut cmd: Command, ctx: &ToolCtx, timeout: Durat
         }
     }
 
-    let half = ctx.result_chars / 2;
+    let half = ctx.max_output_chars / 2;
     // Take each lock once, outside the struct literal: its temporaries would live to the end of
     // the statement and a second lock of the same mutex would deadlock.
     let (stdout, full_stdout, stdout_truncated) = {

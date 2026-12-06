@@ -23,7 +23,7 @@ pub use paths::resolve_in_workspace;
 pub struct ToolCtx {
     pub workspace: PathBuf,
     pub cancel: CancellationToken,
-    pub result_chars: usize,
+    pub max_output_chars: usize,
     pub shell_timeout: Duration,
     pub searxng_url: String,
 }

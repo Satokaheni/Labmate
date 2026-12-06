@@ -31,6 +31,59 @@ impl Tool for SlowTool {
     }
 }
 
+/// Returns `n` chars of text.
+struct BigTool(usize);
+
+#[async_trait::async_trait]
+impl Tool for BigTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "big_tool".into(),
+            description: "big".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }
+    }
+    async fn call(&self, _args: serde_json::Value, _ctx: &ToolCtx) -> ToolOutput {
+        ToolOutput::ok("x".repeat(self.0))
+    }
+}
+
+#[tokio::test]
+async fn tool_result_event_keeps_full_text() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![calls(&[("big_tool", "{}")]), finish("ok")]);
+    let mut c = cfg(5, 60);
+    c.tool_result_chars = 1000;
+    let agent = env.agent_with(model.clone(), c, |r| r.with_tool(Box::new(BigTool(40_000))));
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    let reqs = model.requests();
+    let (hist, _) = tool_results(&reqs[1]).remove(0);
+    assert!(hist.chars().count() <= 1100, "{}", hist.chars().count());
+    assert!(hist.contains("chars omitted"));
+    let tl = env.timeline(&r);
+    let ev = tl.iter().find(|e| e.kind == EventKind::ToolResult).unwrap();
+    assert_eq!(ev.payload["full_content"].as_str().unwrap().len(), 40_000);
+    assert_eq!(ev.payload["full_chars"], 40_000);
+    assert!(
+        ev.payload["content"]
+            .as_str()
+            .unwrap()
+            .contains("chars omitted")
+    );
+}
+
+#[tokio::test]
+async fn short_result_has_no_full_content() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![calls(&[("big_tool", "{}")]), finish("ok")]);
+    let agent = env.agent_with(model, cfg(5, 60), |r| r.with_tool(Box::new(BigTool(50))));
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    let tl = env.timeline(&r);
+    let ev = tl.iter().find(|e| e.kind == EventKind::ToolResult).unwrap();
+    assert!(ev.payload.get("full_content").is_none());
+    assert!(ev.payload.get("full_chars").is_none());
+}
+
 /// Every assistant tool-call id must have exactly one ToolResult.
 fn assert_all_calls_answered(history: &[Message]) {
     for m in history {
@@ -53,6 +106,7 @@ fn cfg(max_iterations: u32, deadline_s: u64) -> HarnessConfig {
         max_iterations,
         deadline_s,
         tool_result_chars: 16000,
+        tool_output_max_chars: 1_000_000,
         shell_timeout_s: 5,
         searxng_url: "http://127.0.0.1:1".into(),
         tools: vec![],

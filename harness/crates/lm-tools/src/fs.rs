@@ -65,7 +65,7 @@ impl Tool for ReadFile {
             .take(limit)
             .map(|(i, l)| format!("{:>6}\t{l}", i + 1))
             .collect();
-        ToolOutput::ok(cap(&numbered.join("\n"), ctx.result_chars))
+        ToolOutput::ok(cap(&numbered.join("\n"), ctx.max_output_chars))
     }
 }
 
@@ -200,6 +200,6 @@ impl Tool for ListDir {
             })
             .collect();
         names.sort();
-        ToolOutput::ok(cap(&names.join("\n"), ctx.result_chars))
+        ToolOutput::ok(cap(&names.join("\n"), ctx.max_output_chars))
     }
 }

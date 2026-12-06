@@ -63,7 +63,7 @@ impl Tool for Glob {
             Ok(m) => m,
             Err(e) => return ToolOutput::err(e),
         };
-        let chars = ctx.result_chars;
+        let chars = ctx.max_output_chars;
         let out = tokio::task::spawn_blocking(move || {
             let mut paths: Vec<String> = walker(&root)
                 .filter_map(Result::ok)
@@ -141,7 +141,7 @@ impl Tool for Grep {
             Ok(f) => f,
             Err(e) => return ToolOutput::err(e),
         };
-        let chars = ctx.result_chars;
+        let chars = ctx.max_output_chars;
         let out = tokio::task::spawn_blocking(move || {
             let mut lines: Vec<String> = Vec::new();
             let mut truncated = false;

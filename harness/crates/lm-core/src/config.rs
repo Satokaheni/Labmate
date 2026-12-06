@@ -14,6 +14,9 @@ pub struct HarnessConfig {
     pub deadline_s: u64,
     #[serde(default = "d_tool_result_chars")]
     pub tool_result_chars: usize,
+    /// Ceiling each tool caps its own output at; the event log keeps up to this much.
+    #[serde(default = "d_tool_output_max_chars")]
+    pub tool_output_max_chars: usize,
     #[serde(default = "d_shell_timeout_s")]
     pub shell_timeout_s: u64,
     #[serde(default = "d_searxng_url")]
@@ -69,6 +72,9 @@ fn d_deadline_s() -> u64 {
 }
 fn d_tool_result_chars() -> usize {
     16000
+}
+fn d_tool_output_max_chars() -> usize {
+    1_000_000
 }
 fn d_shell_timeout_s() -> u64 {
     120

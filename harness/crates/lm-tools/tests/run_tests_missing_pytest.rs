@@ -24,7 +24,7 @@ async fn missing_pytest_is_reported() {
     let ctx = ToolCtx {
         workspace: ws.path().to_path_buf(),
         cancel: CancellationToken::new(),
-        result_chars: 16_000,
+        max_output_chars: 16_000,
         shell_timeout: Duration::from_secs(30),
         searxng_url: String::new(),
     };

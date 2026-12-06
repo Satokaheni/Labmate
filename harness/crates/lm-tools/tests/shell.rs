@@ -8,7 +8,7 @@ fn ctx(ws: &std::path::Path) -> ToolCtx {
     ToolCtx {
         workspace: ws.to_path_buf(),
         cancel: CancellationToken::new(),
-        result_chars: 100_000,
+        max_output_chars: 100_000,
         shell_timeout: Duration::from_secs(20),
         searxng_url: String::new(),
     }
@@ -70,7 +70,7 @@ async fn timeout_kills_grandchildren() {
 async fn huge_output_keeps_head_and_tail() {
     let ws = tempfile::tempdir().unwrap();
     let mut c = ctx(ws.path());
-    c.result_chars = 2_000;
+    c.max_output_chars = 2_000;
     let r = run(json!({"command": "seq 1 200000"}), &c).await;
     assert!(!r.is_error, "{}", r.content);
     assert!(
@@ -112,7 +112,7 @@ async fn cancel_kills_the_tree() {
 async fn output_past_capture_limit_keeps_real_tail_and_marker() {
     let ws = tempfile::tempdir().unwrap();
     let mut c = ctx(ws.path());
-    c.result_chars = 2_000;
+    c.max_output_chars = 2_000;
     // ~30 MB, well past the capture limit, then a distinctive last line.
     let r = run(
         json!({"command": "head -c 30000000 /dev/zero | tr '\\0' 'a'; echo; echo REAL_LAST_LINE"}),

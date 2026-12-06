@@ -290,7 +290,7 @@ impl Agent {
         let ctx = ToolCtx {
             workspace: ws.to_path_buf(),
             cancel: child.clone(),
-            result_chars: self.cfg.tool_result_chars,
+            max_output_chars: self.cfg.tool_output_max_chars,
             shell_timeout: Duration::from_secs(self.cfg.shell_timeout_s),
             searxng_url: self.cfg.searxng_url.clone(),
         };
@@ -553,17 +553,20 @@ impl Agent {
         if out.is_error && !refused && !matches!(stop, Some(Stop::GuardBlocked { .. })) {
             stats.failed_tool_calls += 1;
         }
-        log.event(
-            EventKind::ToolResult,
-            json!({
-                "id": tc.id,
-                "name": tc.name,
-                "is_error": out.is_error,
-                "content": content,
-                "meta": out.meta,
-                "duration_ms": t0.elapsed().as_millis() as u64,
-            }),
-        );
+        let mut payload = json!({
+            "id": tc.id,
+            "name": tc.name,
+            "is_error": out.is_error,
+            "content": content,
+            "meta": out.meta,
+            "duration_ms": t0.elapsed().as_millis() as u64,
+        });
+        let full_chars = out.content.chars().count();
+        if full_chars > self.cfg.tool_result_chars {
+            payload["full_content"] = json!(out.content);
+            payload["full_chars"] = json!(full_chars);
+        }
+        log.event(EventKind::ToolResult, payload);
         history.push(Message::ToolResult {
             call_id: tc.id.clone(),
             content,

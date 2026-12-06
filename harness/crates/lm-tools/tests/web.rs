@@ -10,7 +10,7 @@ fn ctx(searxng: &str) -> ToolCtx {
     ToolCtx {
         workspace: std::env::temp_dir(),
         cancel: CancellationToken::new(),
-        result_chars: 100_000,
+        max_output_chars: 100_000,
         shell_timeout: Duration::from_secs(5),
         searxng_url: searxng.to_string(),
     }
@@ -75,7 +75,7 @@ async fn web_fetch_strips_html_and_caps() {
         .mount(&server)
         .await;
     let mut c = ctx("");
-    c.result_chars = 500;
+    c.max_output_chars = 500;
     let r = run(
         "web_fetch",
         json!({"url": format!("{}/page", server.uri())}),

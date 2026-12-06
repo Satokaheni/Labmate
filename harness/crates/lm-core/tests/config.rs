@@ -23,6 +23,12 @@ fn harness_defaults_apply() {
 }
 
 #[test]
+fn tool_output_max_chars_defaults_to_one_million() {
+    let h = load_harness(&minimal_dir()).unwrap();
+    assert_eq!(h.tool_output_max_chars, 1_000_000);
+}
+
+#[test]
 fn shipped_harness_toml_loads() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config");
     let h = load_harness(&dir).unwrap();

@@ -204,7 +204,7 @@ fn finish(
         let tail = tail_lines(&text, 20);
         return ToolOutput::err(cap(
             &format!("{name} stopped with {code} without a test result\n{tail}"),
-            ctx.result_chars,
+            ctx.max_output_chars,
         ))
         .with_meta(m);
     } else {
@@ -218,7 +218,7 @@ fn finish(
     if c.stdout_truncated {
         content.push_str("\n(output was too long to keep whole; counts may be incomplete)");
     }
-    ToolOutput::ok(cap(&content, ctx.result_chars)).with_meta(m)
+    ToolOutput::ok(cap(&content, ctx.max_output_chars)).with_meta(m)
 }
 
 fn tail_lines(text: &str, n: usize) -> String {

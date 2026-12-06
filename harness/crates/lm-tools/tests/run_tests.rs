@@ -9,7 +9,7 @@ fn ctx(ws: &Path) -> ToolCtx {
     ToolCtx {
         workspace: ws.to_path_buf(),
         cancel: CancellationToken::new(),
-        result_chars: 16_000,
+        max_output_chars: 16_000,
         shell_timeout: Duration::from_secs(300),
         searxng_url: String::new(),
     }
