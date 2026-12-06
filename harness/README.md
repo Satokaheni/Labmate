@@ -121,7 +121,7 @@ python bench/run.py run --harness labmate --model gemma4-26b-a4b --goals g1,g2,g
 
 ### What S3 adds
 
-The harness features below, except the bug fixes, are set in `harness.toml`, and `--set` changes them for one run. `bench/plans/s2-config.sets` holds the `--set` lines that switch S3's context budget, guards, markers and symbol tools off, for an S2 baseline arm.
+The harness features below, except the bug fixes, are set in `harness.toml`, and `--set` changes them for one run. `bench/plans/s2-config.sets` holds the `--set` lines that switch S3's context budget, guards, markers and symbol tools off and cap tool output at 16,000 chars as S2 did, for an S2 baseline arm.
 
 - **A context budget** (`[context]`, decision [010](docs/decisions/010-context-trim-then-summary.md)). The prompt room is `context_window - max_tokens`.
   - Above `compact_at` (0.70) of it, old tool results become stubs until the estimate is down to `compact_to` (0.45). The last `keep_recent` (3) stay whole, and a `[context note]` lists the files changed, the last test run and the sources seen.

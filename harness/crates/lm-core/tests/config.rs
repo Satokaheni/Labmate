@@ -193,6 +193,10 @@ fn s2_config_sets_restore_the_s2_config() {
     assert!(!h.context.enabled);
     assert!(!h.guards.read_before_edit && !h.guards.scope);
     assert!(h.guards.failure_markers.is_empty());
+    // S2's tools capped their own output at the history cap, so `shell` kept the head and
+    // tail of each stream instead of the head and tail of both together.
+    assert_eq!(h.tool_output_max_chars, 16_000);
+    assert_eq!(h.tool_output_max_chars, h.tool_result_chars);
     assert_eq!(
         h.tools,
         [

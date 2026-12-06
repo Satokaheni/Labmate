@@ -1,7 +1,9 @@
 # The S2 configuration, as `--set` lines: S3's context budget, read-before-edit, scope check,
-# failure markers and symbol tools all off. The S2 bug fixes (no-op edits, web_search errors)
-# stay in: they are not switchable.
+# failure markers and symbol tools all off. The bug fixes (no-op edits, web_search errors,
+# run_tests's `package`) stay in: they are not switchable. Tools cap their own output at the
+# history cap, as in S2, so `shell` keeps the head and tail of each stream.
 context.enabled=false
+tool_output_max_chars=16000
 guards.read_before_edit=false
 guards.scope=false
 guards.failure_markers=[]
