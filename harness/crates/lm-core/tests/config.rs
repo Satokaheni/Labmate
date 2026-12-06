@@ -185,3 +185,38 @@ fn bad_marker_regex_is_a_config_error() {
         .to_string();
     assert!(e.contains("failure_markers") && e.contains("\"(\""), "{e}");
 }
+
+#[test]
+fn context_defaults_and_set_overrides() {
+    let d = minimal_dir();
+    let h = load_harness(&d).unwrap();
+    let c = &h.context;
+    assert!(c.enabled);
+    assert_eq!((c.compact_at, c.compact_to, c.keep_recent), (0.70, 0.45, 3));
+    assert_eq!(c.summary_max_tokens, 2048);
+    assert_eq!(c.summary_prompt, PathBuf::from("prompts/summary.md"));
+    let sets = [
+        "context.enabled=false".to_string(),
+        "context.keep_recent=5".to_string(),
+    ];
+    let h = load_harness_with(&d, &sets).unwrap();
+    assert!(!h.context.enabled);
+    assert_eq!(h.context.keep_recent, 5);
+}
+
+#[test]
+fn context_thresholds_must_satisfy_0_lt_to_lt_at_lt_1() {
+    let d = minimal_dir();
+    for bad in [
+        ["context.compact_to=0.8"],
+        ["context.compact_at=1.0"],
+        ["context.compact_to=0.0"],
+        ["context.compact_at=0.45"],
+    ] {
+        let e = load_harness_with(&d, &bad.map(String::from)).unwrap_err();
+        assert!(
+            e.to_string().contains("0 < compact_to < compact_at < 1"),
+            "{bad:?}: {e}"
+        );
+    }
+}

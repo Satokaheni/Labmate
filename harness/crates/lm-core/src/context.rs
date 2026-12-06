@@ -1,0 +1,410 @@
+//! Keeping the prompt under the model's context window: a size estimate, a trim of old tool
+//! results that needs no model call, and the facts the harness note carries forward.
+
+use std::collections::HashMap;
+
+use lm_model::{Message, ToolSpec};
+use lm_tools::ToolOutput;
+use serde_json::Value;
+
+use crate::guards::normalize_url;
+
+/// Starts the text that replaces a dropped tool result or tool-call argument.
+pub const STUB_PREFIX: &str = "[dropped to save context:";
+/// Starts every harness note.
+pub const NOTE_PREFIX: &str = "[context note]";
+/// What an earlier note's text becomes once a later note replaces it.
+pub const SUPERSEDED: &str = "[superseded by a later context note]";
+/// Placeholder results (see the agent) start with this and are never masked.
+const NOT_RUN: &str = "not run:";
+/// Tokens per char before the first response says otherwise: conservative for JSON and code.
+const DEFAULT_RATIO: f64 = 0.34;
+/// Tool-call argument strings longer than this are dropped from older assistant messages.
+const BIG_ARG_CHARS: usize = 500;
+/// Characters of the arguments shown in a stub.
+const STUB_ARG_CHARS: usize = 80;
+/// Sources listed in a note, so the note itself stays small.
+const MAX_NOTE_SOURCES: usize = 20;
+
+/// The model's room, as the agent gets it from `models.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub context_window: u32,
+    pub max_tokens: u32,
+    /// Token budget for the stage 2 summary call.
+    pub summary_budget: u32,
+}
+
+impl Limits {
+    /// Prompt room: the window minus the space kept for the reply.
+    pub fn prompt_room(&self) -> u64 {
+        u64::from(self.context_window.saturating_sub(self.max_tokens))
+    }
+}
+
+/// Characters of the request the model will see: every message and the tool specs, as JSON.
+pub fn request_chars(messages: &[Message], tools: &[ToolSpec]) -> usize {
+    let json_chars = |s: Result<String, serde_json::Error>| s.map_or(0, |s| s.chars().count());
+    json_chars(serde_json::to_string(messages)) + json_chars(serde_json::to_string(tools))
+}
+
+/// Turns request size into prompt tokens, calibrated by what the server last reported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Estimator {
+    /// Tokens per char of the last calibrating request.
+    ratio: f64,
+    last: Option<(usize, u64)>,
+}
+
+impl Default for Estimator {
+    fn default() -> Self {
+        Estimator {
+            ratio: DEFAULT_RATIO,
+            last: None,
+        }
+    }
+}
+
+impl Estimator {
+    pub fn new() -> Estimator {
+        Estimator::default()
+    }
+
+    /// Records that a request of `request_chars` cost `prompt_tokens`. A report of 0 tokens
+    /// (a server that sends no usage) changes nothing.
+    pub fn calibrate(&mut self, request_chars: usize, prompt_tokens: u64) {
+        if prompt_tokens == 0 || request_chars == 0 {
+            return;
+        }
+        self.ratio = prompt_tokens as f64 / request_chars as f64;
+        self.last = Some((request_chars, prompt_tokens));
+    }
+
+    /// The last reported tokens plus the growth since, at the last ratio. After a request that
+    /// got smaller, or before any report, the whole request at the ratio.
+    pub fn estimate(&self, request_chars: usize) -> u64 {
+        match self.last {
+            Some((chars, tokens)) if request_chars >= chars => {
+                tokens + ((request_chars - chars) as f64 * self.ratio).round() as u64
+            }
+            _ => (request_chars as f64 * self.ratio).round() as u64,
+        }
+    }
+}
+
+/// What `trim` did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrimReport {
+    pub masked_results: usize,
+    pub masked_args: usize,
+    /// Paths (from the `read_paths` map) of the masked `read_file` and `read_symbol` results.
+    pub unread_paths: Vec<String>,
+    pub estimate_after: u64,
+}
+
+fn is_stub(content: &str) -> bool {
+    content.starts_with(STUB_PREFIX)
+}
+
+fn stub_for(name: &str, arguments: &str, returned_chars: usize) -> String {
+    let args: String = arguments.chars().take(STUB_ARG_CHARS).collect();
+    format!(
+        "{STUB_PREFIX} {name}({args}) returned {returned_chars} chars; call it again if you need it]"
+    )
+}
+
+/// Replaces every string over `BIG_ARG_CHARS` chars, at any depth. Returns how many.
+fn shrink_strings(v: &mut Value) -> usize {
+    match v {
+        Value::String(s) => {
+            let n = s.chars().count();
+            if n > BIG_ARG_CHARS {
+                *s = format!("{STUB_PREFIX} {n} chars]");
+                1
+            } else {
+                0
+            }
+        }
+        Value::Array(a) => a.iter_mut().map(shrink_strings).sum(),
+        Value::Object(o) => o.values_mut().map(shrink_strings).sum(),
+        _ => 0,
+    }
+}
+
+/// Masks old tool results, oldest first, until `estimate` is at or under `target`; then shrinks
+/// big arguments of old tool calls the same way. Walks only messages from `goal_start`, spares
+/// the last `keep_recent` tool results, and never removes or reorders a message.
+/// `read_paths` maps a call id to the workspace path of a successful read.
+pub fn trim(
+    history: &mut [Message],
+    goal_start: usize,
+    keep_recent: usize,
+    target: u64,
+    estimate: &dyn Fn(&[Message]) -> u64,
+    read_paths: &HashMap<String, String>,
+) -> TrimReport {
+    let result_at: Vec<usize> = history
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| matches!(m, Message::ToolResult { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    let keep_from = result_at.len().saturating_sub(keep_recent);
+
+    // Call id -> (tool name, raw arguments), as the assistant wrote them.
+    let mut calls: HashMap<String, (String, String)> = HashMap::new();
+    for m in history.iter() {
+        if let Message::Assistant { tool_calls, .. } = m {
+            for tc in tool_calls {
+                calls.insert(tc.id.clone(), (tc.name.clone(), tc.arguments.clone()));
+            }
+        }
+    }
+
+    let mut report = TrimReport {
+        masked_results: 0,
+        masked_args: 0,
+        unread_paths: Vec::new(),
+        estimate_after: 0,
+    };
+
+    for &i in &result_at[..keep_from] {
+        if i < goal_start {
+            continue;
+        }
+        if estimate(history) <= target {
+            break;
+        }
+        let Message::ToolResult {
+            call_id, content, ..
+        } = &mut history[i]
+        else {
+            continue;
+        };
+        if is_stub(content) || content.starts_with(NOT_RUN) {
+            continue;
+        }
+        let (name, args) = calls
+            .get(call_id)
+            .map_or(("?", ""), |(n, a)| (n.as_str(), a.as_str()));
+        let chars = content.chars().count();
+        let stub = stub_for(name, args, chars);
+        // A stub longer than what it replaces would only grow the prompt.
+        if stub.chars().count() >= chars {
+            continue;
+        }
+        if let Some(p) = read_paths.get(call_id.as_str())
+            && !report.unread_paths.contains(p)
+        {
+            report.unread_paths.push(p.clone());
+        }
+        *content = stub;
+        report.masked_results += 1;
+    }
+
+    // Arguments of calls made before the first kept result's turn.
+    let older_end = match result_at.get(keep_from) {
+        Some(&i) => {
+            let Message::ToolResult { call_id, .. } = &history[i] else {
+                unreachable!("result_at holds tool results")
+            };
+            history[..i]
+                .iter()
+                .rposition(|m| {
+                    matches!(m, Message::Assistant { tool_calls, .. }
+                        if tool_calls.iter().any(|tc| &tc.id == call_id))
+                })
+                .unwrap_or(0)
+        }
+        None => history.len(),
+    };
+    'args: for i in goal_start..older_end.min(history.len()) {
+        let Message::Assistant { tool_calls, .. } = &history[i] else {
+            continue;
+        };
+        for j in 0..tool_calls.len() {
+            if estimate(history) <= target {
+                break 'args;
+            }
+            let Message::Assistant { tool_calls, .. } = &mut history[i] else {
+                continue 'args;
+            };
+            let Ok(mut v) = serde_json::from_str::<Value>(&tool_calls[j].arguments) else {
+                continue;
+            };
+            let n = shrink_strings(&mut v);
+            if n > 0 {
+                tool_calls[j].arguments = v.to_string();
+                report.masked_args += n;
+            }
+        }
+    }
+
+    report.estimate_after = estimate(history);
+    report
+}
+
+/// How many tool results in `history` are stubs.
+pub fn count_masked(history: &[Message]) -> usize {
+    history
+        .iter()
+        .filter(|m| matches!(m, Message::ToolResult { content, .. } if is_stub(content)))
+        .count()
+}
+
+/// Puts `note` in front of the model: it replaces the text of an earlier note, then goes at the
+/// end of the last message if that is a user message, or in a new user message after it. (Two
+/// user messages in a row break some chat templates.)
+pub fn place_note(history: &mut Vec<Message>, note: &str) {
+    for m in history.iter_mut() {
+        if let Message::User { text } = m {
+            let at = if text.starts_with(NOTE_PREFIX) {
+                Some(0)
+            } else {
+                text.find(&format!("\n\n{NOTE_PREFIX}")).map(|i| i + 2)
+            };
+            if let Some(at) = at {
+                text.truncate(at);
+                text.push_str(SUPERSEDED);
+            }
+        }
+    }
+    match history.last_mut() {
+        Some(Message::User { text }) => {
+            text.push_str("\n\n");
+            text.push_str(note);
+        }
+        _ => history.push(Message::User { text: note.into() }),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Source {
+    url: String,
+    key: String,
+    title: Option<String>,
+}
+
+/// What the run has done so far, kept by the harness so a note can restate it after old tool
+/// results are gone. Updated after every tool result, whatever the guard settings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facts {
+    changed: Vec<String>,
+    last_test: Option<(bool, String)>,
+    sources: Vec<Source>,
+}
+
+impl Facts {
+    pub fn new() -> Facts {
+        Facts::default()
+    }
+
+    /// Records one finished tool call (never `finish`).
+    pub fn observe(&mut self, name: &str, args: &Value, out: &ToolOutput) {
+        match name {
+            "write_file" | "edit_file" => {
+                if out.is_error || out.meta["changed"] != Value::Bool(true) {
+                    return;
+                }
+                if let Some(p) = args.get("path").and_then(Value::as_str)
+                    && !self.changed.iter().any(|c| c == p)
+                {
+                    self.changed.push(p.to_string());
+                }
+            }
+            "run_tests" => {
+                if let Some(passed) = out.meta["passed"].as_bool() {
+                    let line = out.content.lines().next().unwrap_or("").trim();
+                    let line: String = line.chars().take(200).collect();
+                    self.last_test = Some((passed, line));
+                }
+            }
+            "web_search" if !out.is_error => {
+                for line in out.content.lines() {
+                    if let Some((title, url)) = search_line(line) {
+                        self.add_source(url, Some(title));
+                    }
+                }
+            }
+            "web_fetch" if !out.is_error => {
+                if let Some(url) = args.get("url").and_then(Value::as_str) {
+                    self.add_source(url, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_source(&mut self, url: &str, title: Option<&str>) {
+        let key = normalize_url(url);
+        match self.sources.iter_mut().find(|s| s.key == key) {
+            Some(s) => {
+                if s.title.is_none() {
+                    s.title = title.map(str::to_string);
+                }
+            }
+            None => self.sources.push(Source {
+                url: url.to_string(),
+                key,
+                title: title.map(str::to_string),
+            }),
+        }
+    }
+
+    /// The harness note: `masked` is how many tool results are stubs now.
+    pub fn note(&self, masked: usize) -> String {
+        let files = if self.changed.is_empty() {
+            "none".to_string()
+        } else {
+            self.changed.join(", ")
+        };
+        let test = match &self.last_test {
+            None => "none".to_string(),
+            Some((passed, line)) => {
+                let word = if *passed { "passed" } else { "failed" };
+                if line.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{word} ({})", line.trim_end_matches('.'))
+                }
+            }
+        };
+        let mut shown: Vec<String> = self
+            .sources
+            .iter()
+            .take(MAX_NOTE_SOURCES)
+            .map(|s| match &s.title {
+                Some(t) if !t.is_empty() => format!("{} — {t}", s.url),
+                _ => s.url.clone(),
+            })
+            .collect();
+        if self.sources.len() > MAX_NOTE_SOURCES {
+            shown.push(format!(
+                "and {} more",
+                self.sources.len() - MAX_NOTE_SOURCES
+            ));
+        }
+        let sources = if shown.is_empty() {
+            "none".to_string()
+        } else {
+            shown.join(", ")
+        };
+        format!(
+            "{NOTE_PREFIX} To stay under the context window, the harness replaced {masked} \
+             earlier tool results with stubs (the calls are still listed). \
+             Files changed: {files}. Last test run: {test}. Sources seen: {sources}."
+        )
+    }
+}
+
+/// `3. Some title — https://example.org/page` -> (title, url).
+fn search_line(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == line.len() {
+        return None;
+    }
+    let rest = rest.strip_prefix(". ")?;
+    let (title, url) = rest.rsplit_once(" — ")?;
+    let url = url.trim();
+    (url.starts_with("http://") || url.starts_with("https://")).then_some((title.trim(), url))
+}

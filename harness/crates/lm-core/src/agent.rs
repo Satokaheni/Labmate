@@ -1,5 +1,6 @@
 //! The agent loop: one goal as a series of model calls and tool calls, every step logged.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::config::HarnessConfig;
+use crate::context::{Estimator, Facts, Limits, count_masked, place_note, request_chars, trim};
 use crate::finish;
 use crate::guards::{Guards, LoopSignal, Verdict};
 
@@ -44,6 +46,10 @@ pub struct RunStats {
     pub failed_tool_calls: u32,
     /// Final answers a guard sent back (`refuse` actions only; nudges and stops are logged, not counted).
     pub guard_refusals: u32,
+    /// Times the harness trimmed old tool results to make room.
+    pub compactions: u32,
+    /// Times the harness had the model summarize older history.
+    pub summaries: u32,
     pub usage: Usage,
     pub elapsed_s: f64,
 }
@@ -64,6 +70,17 @@ pub struct Agent {
     system_prompt: String,
     model_name: String,
     model_fingerprint: String,
+    limits: Option<Limits>,
+}
+
+/// What the context budget keeps across the turns of one run.
+struct CtxRun {
+    est: Estimator,
+    facts: Facts,
+    /// Call id -> workspace path, for each successful `read_file` and `read_symbol`.
+    read_paths: HashMap<String, String>,
+    /// The estimate when the last pass ended.
+    last_pass_end: Option<u64>,
 }
 
 /// Event logging that never fails the run: the first store error warns on stderr, later ones are silent.
@@ -130,7 +147,25 @@ impl Agent {
             system_prompt,
             model_name,
             model_fingerprint: String::new(),
+            limits: None,
         }
+    }
+
+    /// Turns on context management for a model with this window. `max_tokens` is the reply room
+    /// kept free; `summary_budget` is the thinking budget of the stage 2 summary call. Without
+    /// this, history is sent unchanged.
+    pub fn with_context_limits(
+        mut self,
+        context_window: u32,
+        max_tokens: u32,
+        summary_budget: u32,
+    ) -> Agent {
+        self.limits = Some(Limits {
+            context_window,
+            max_tokens,
+            summary_budget,
+        });
+        self
     }
 
     /// Records the selected model's full settings (see `ModelConfig::fingerprint`, which leaves
@@ -213,12 +248,30 @@ impl Agent {
             tool_calls: 0,
             failed_tool_calls: 0,
             guard_refusals: 0,
+            compactions: 0,
+            summaries: 0,
             usage: Usage::default(),
             elapsed_s: 0.0,
         };
         let mut guards = Guards::new(&self.cfg.guards, goal, ws);
+        let mut cx = CtxRun {
+            est: Estimator::new(),
+            facts: Facts::new(),
+            read_paths: HashMap::new(),
+            last_pass_end: None,
+        };
         let outcome = self
-            .drive(history, ws, &cancel, started, &log, &mut stats, &mut guards)
+            .drive(
+                history,
+                goal_start,
+                ws,
+                &cancel,
+                started,
+                &log,
+                &mut stats,
+                &mut guards,
+                &mut cx,
+            )
             .await;
         let (status, answer) = match outcome {
             Ok(answer) => (Status::Done, answer),
@@ -257,6 +310,8 @@ impl Agent {
                     "tool_calls": stats.tool_calls,
                     "failed_tool_calls": stats.failed_tool_calls,
                     "guard_refusals": stats.guard_refusals,
+                    "compactions": stats.compactions,
+                    "summaries": stats.summaries,
                     "usage": stats.usage,
                     "elapsed_s": stats.elapsed_s,
                 },
@@ -277,12 +332,14 @@ impl Agent {
     async fn drive(
         &self,
         history: &mut Vec<Message>,
+        goal_start: usize,
         ws: &Path,
         cancel: &CancellationToken,
         started: Instant,
         log: &Log<'_>,
         stats: &mut RunStats,
         guards: &mut Guards,
+        cx: &mut CtxRun,
     ) -> Result<String, Stop> {
         let deadline = Duration::from_secs(self.cfg.deadline_s);
         // Cancelled by the parent, or by us when the deadline expires mid-call.
@@ -317,10 +374,13 @@ impl Agent {
                 return Err(Stop::Blocked("deadline".into()));
             };
 
+            self.manage_context(history, goal_start, &specs, log, stats, guards, cx)?;
+
             let req = ChatRequest {
                 messages: history.clone(),
                 tools: specs.clone(),
             };
+            let req_chars = request_chars(&req.messages, &req.tools);
             log.event(
                 EventKind::ModelRequest,
                 json!({ "messages": req.messages, "tools": req.tools }),
@@ -338,6 +398,9 @@ impl Agent {
                 Ok(Err(e)) => return Err(Stop::ModelError(e.to_string())),
                 Ok(Ok(r)) => r,
             };
+            if self.context_limits().is_some() {
+                cx.est.calibrate(req_chars, resp.usage.prompt);
+            }
             stats.usage.prompt += resp.usage.prompt;
             stats.usage.completion += resp.usage.completion;
             stats.usage.cached += resp.usage.cached;
@@ -418,6 +481,7 @@ impl Agent {
                         stats,
                         history,
                         guards,
+                        cx,
                         &mut nudges,
                     )
                     .await;
@@ -445,6 +509,79 @@ impl Agent {
         }
     }
 
+    /// The model's limits when context management is on for this run.
+    fn context_limits(&self) -> Option<Limits> {
+        self.limits
+            .filter(|l| self.cfg.context.enabled && l.prompt_room() > 0)
+    }
+
+    /// Stage 1 of the context budget: when the prompt is estimated above `compact_at` of the room,
+    /// replaces old tool results with stubs (no model call) and adds a note of what was done.
+    #[allow(clippy::too_many_arguments)]
+    fn manage_context(
+        &self,
+        history: &mut Vec<Message>,
+        goal_start: usize,
+        specs: &[ToolSpec],
+        log: &Log<'_>,
+        stats: &mut RunStats,
+        guards: &mut Guards,
+        cx: &mut CtxRun,
+    ) -> Result<(), Stop> {
+        let Some(limits) = self.context_limits() else {
+            return Ok(());
+        };
+        let c = &self.cfg.context;
+        let limit = limits.prompt_room();
+        let trigger = (c.compact_at * limit as f64) as u64;
+        let target = (c.compact_to * limit as f64) as u64;
+        let before = cx.est.estimate(request_chars(history, specs));
+        // A new pass waits until the prompt has grown by what the last one freed, unless the
+        // prompt no longer fits.
+        let grown = cx
+            .last_pass_end
+            .is_none_or(|end| before >= end + (trigger - target));
+        if before > trigger && (grown || before > limit) {
+            let estimate = |m: &[Message]| cx.est.estimate(request_chars(m, specs));
+            let report = trim(
+                history,
+                goal_start,
+                c.keep_recent,
+                target,
+                &estimate,
+                &cx.read_paths,
+            );
+            if report.masked_results + report.masked_args > 0 {
+                for p in &report.unread_paths {
+                    guards.forget_read(p);
+                }
+                let note = cx.facts.note(count_masked(history));
+                place_note(history, &note);
+                stats.compactions += 1;
+                let after = cx.est.estimate(request_chars(history, specs));
+                log.event(
+                    EventKind::Compaction,
+                    json!({
+                        "stage": "trim",
+                        "estimate_before": before,
+                        "estimate_after": after,
+                        "limit": limit,
+                        "masked_results": report.masked_results,
+                        "masked_args": report.masked_args,
+                    }),
+                );
+                cx.last_pass_end = Some(after);
+            }
+        }
+        let now = cx.est.estimate(request_chars(history, specs));
+        if now > limit {
+            return Err(Stop::Blocked(format!(
+                "context window full: about {now} tokens of {limit} after compaction"
+            )));
+        }
+        Ok(())
+    }
+
     /// Runs one tool call and records its result. Returns `Some(answer)` when it was a valid `finish`.
     #[allow(clippy::too_many_arguments)]
     async fn run_call(
@@ -458,6 +595,7 @@ impl Agent {
         stats: &mut RunStats,
         history: &mut Vec<Message>,
         guards: &mut Guards,
+        cx: &mut CtxRun,
         nudges: &mut Vec<String>,
     ) -> Result<Option<String>, Stop> {
         log.event(
@@ -558,6 +696,20 @@ impl Agent {
                     stop = Some(Stop::Loop(reason));
                 }
                 None => {}
+            }
+        }
+
+        if let Some(args) = &observed {
+            cx.facts.observe(&tc.name, args, &out);
+            if !out.is_error {
+                let path = match tc.name.as_str() {
+                    "read_file" => args.get("path").and_then(Value::as_str),
+                    "read_symbol" => out.meta.get("path").and_then(Value::as_str),
+                    _ => None,
+                };
+                if let Some(p) = path {
+                    cx.read_paths.insert(tc.id.clone(), p.to_string());
+                }
             }
         }
 

@@ -100,7 +100,12 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
 
     Ok(Setup {
         agent: Agent::new(client, registry, store, cfg, system_prompt, name)
-            .with_model_fingerprint(model_cfg.fingerprint()),
+            .with_model_fingerprint(model_cfg.fingerprint())
+            .with_context_limits(
+                model_cfg.context_window,
+                model_cfg.max_tokens,
+                model_cfg.effective_budget(),
+            ),
         workspace,
     })
 }
@@ -124,6 +129,8 @@ fn result_json(r: &RunResult) -> Value {
         "tool_calls": r.stats.tool_calls,
         "failed_tool_calls": r.stats.failed_tool_calls,
         "guard_refusals": r.stats.guard_refusals,
+        "compactions": r.stats.compactions,
+        "summaries": r.stats.summaries,
         "usage": {
             "prompt": r.stats.usage.prompt,
             "completion": r.stats.usage.completion,

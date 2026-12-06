@@ -32,6 +32,8 @@ pub struct HarnessConfig {
     pub default_model: String,
     #[serde(default)]
     pub guards: GuardConfig,
+    #[serde(default)]
+    pub context: ContextConfig,
     /// Extra system-prompt files (relative to the config dir), appended in order.
     #[serde(default)]
     pub prompt_rules: Vec<PathBuf>,
@@ -80,6 +82,37 @@ impl Default for GuardConfig {
                 r"test result: FAILED".into(),
                 r"panicked at".into(),
             ],
+        }
+    }
+}
+
+/// Keeping the prompt under the model's context window (see `context.rs`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContextConfig {
+    /// `false` sends history unchanged and never estimates its size.
+    pub enabled: bool,
+    /// Fraction of the prompt room (`context_window - max_tokens`) at which compaction starts.
+    pub compact_at: f64,
+    /// Fraction of the prompt room that compaction aims for.
+    pub compact_to: f64,
+    /// The last this-many tool results are never masked.
+    pub keep_recent: usize,
+    /// Token cap of the stage 2 summary call.
+    pub summary_max_tokens: u32,
+    /// Prompt file for the stage 2 summary call (relative to the config dir).
+    pub summary_prompt: PathBuf,
+}
+
+impl Default for ContextConfig {
+    fn default() -> Self {
+        ContextConfig {
+            enabled: true,
+            compact_at: 0.70,
+            compact_to: 0.45,
+            keep_recent: 3,
+            summary_max_tokens: 2048,
+            summary_prompt: PathBuf::from("prompts/summary.md"),
         }
     }
 }
@@ -159,6 +192,16 @@ pub fn load_harness_with(dir: &Path, sets: &[String]) -> Result<HarnessConfig, C
             message: format!(
                 "guards.loop_repeat must be at least 2, got {}",
                 cfg.guards.loop_repeat
+            ),
+        });
+    }
+    let c = &cfg.context;
+    if !(0.0 < c.compact_to && c.compact_to < c.compact_at && c.compact_at < 1.0) {
+        return Err(ConfigError::Invalid {
+            file,
+            message: format!(
+                "context: need 0 < compact_to < compact_at < 1, got compact_to = {} and compact_at = {}",
+                c.compact_to, c.compact_at
             ),
         });
     }

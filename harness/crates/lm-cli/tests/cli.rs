@@ -37,6 +37,15 @@ fn tool(id: &str, name: &str, args: Value) -> ResponseTemplate {
     ])
 }
 
+/// Like `tool`, with the prompt tokens the server reports for this request.
+fn tool_usage(id: &str, name: &str, args: Value, prompt: u64) -> ResponseTemplate {
+    sse(&[
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"type":"function",
+            "function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":"tool_calls"}],
+            "usage":{"prompt_tokens":prompt,"completion_tokens":3}}),
+    ])
+}
+
 struct Seq(AtomicUsize, Vec<ResponseTemplate>);
 impl Respond for Seq {
     fn respond(&self, _: &Request) -> ResponseTemplate {
@@ -159,6 +168,56 @@ fn trace(env: &Env) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn run_json_reports_compactions() {
+    let big = "x".repeat(2000);
+    let write = |n: u32| json!({"path": format!("f{n}.txt"), "content": big});
+    let env = Env::new(
+        10,
+        vec![
+            tool_usage("c1", "write_file", write(1), 1500),
+            tool_usage("c2", "write_file", write(2), 2700),
+            tool_usage("c3", "write_file", write(3), 5200),
+            tool("c4", "finish", json!({"answer":"ok"})),
+        ],
+    );
+    // 8,192 tokens of window with 1,000 kept for the reply: compaction starts above about 5,000.
+    std::fs::write(
+        env.config().join("models.toml"),
+        format!(
+            "[mock]\nprovider = \"openai\"\nbase_url = \"{}/v1\"\ncontext_window = 8192\nmax_tokens = 1000\nmax_attempts = 1\nrequest_timeout_s = 60\n",
+            env.server.uri()
+        ),
+    )
+    .unwrap();
+    let out = env
+        .run_cmd("make files")
+        .args(["--set", "context.keep_recent=1"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = stdout_json(&out);
+    assert_eq!(v["status"], "done");
+    assert_eq!(v["compactions"], 1);
+    assert_eq!(v["summaries"], 0);
+    let t = trace(&env);
+    assert!(t.contains("compaction  trim: about"), "{t}");
+    assert!(t.contains("masked 0 results, 2 arguments"), "{t}");
+    // The fourth request carries the trimmed arguments and the note.
+    let reqs = env.requests();
+    let body = reqs[3].to_string();
+    assert!(
+        body.contains("[dropped to save context: 2000 chars]"),
+        "{body}"
+    );
+    assert!(body.contains("[context note]"), "{body}");
 }
 
 #[test]

@@ -13,6 +13,8 @@ struct State {
     script: VecDeque<ChatResponse>,
     fallback: Option<ChatResponse>,
     delay: Option<Duration>,
+    /// When set, every response reports `prompt = request chars / divisor`.
+    chars_per_token: Option<usize>,
     requests: Vec<ChatRequest>,
 }
 
@@ -36,6 +38,12 @@ impl FakeModel {
         self.0.lock().unwrap().delay = Some(d);
         self
     }
+    /// Reports `request chars / chars_per_token` as each response's prompt tokens, so the
+    /// context estimate equals the true size (in this fake's tokens) of every request.
+    pub fn with_chars_per_token(self, n: usize) -> Self {
+        self.0.lock().unwrap().chars_per_token = Some(n);
+        self
+    }
     pub fn requests(&self) -> Vec<ChatRequest> {
         self.0.lock().unwrap().requests.clone()
     }
@@ -52,7 +60,11 @@ impl ModelClient for FakeModel {
         let (delay, next) = {
             let mut s = self.0.lock().unwrap();
             s.requests.push(req.clone());
-            let next = s.script.pop_front().or_else(|| s.fallback.clone());
+            let mut next = s.script.pop_front().or_else(|| s.fallback.clone());
+            if let (Some(n), Some(r)) = (s.chars_per_token, next.as_mut()) {
+                let chars = lm_core::context::request_chars(&req.messages, &req.tools);
+                r.usage.prompt = (chars / n) as u64;
+            }
             (s.delay, next)
         };
         if let Some(d) = delay {
@@ -111,5 +123,16 @@ pub fn with_finish(mut r: ChatResponse, f: Finish) -> ChatResponse {
 
 pub fn with_reasoning(mut r: ChatResponse, reasoning: &str) -> ChatResponse {
     r.reasoning = Some(reasoning.into());
+    r
+}
+
+/// Gives the first tool call of `r` the id `id` (`calls` numbers them c0, c1, ...).
+pub fn with_call_id(mut r: ChatResponse, id: &str) -> ChatResponse {
+    r.tool_calls[0].id = id.into();
+    r
+}
+
+pub fn with_prompt_tokens(mut r: ChatResponse, n: u64) -> ChatResponse {
+    r.usage.prompt = n;
     r
 }

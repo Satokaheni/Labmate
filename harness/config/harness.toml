@@ -20,3 +20,11 @@ loop_detection = true
 read_before_edit = true
 max_refusals = 2
 loop_repeat = 3
+
+[context]
+enabled = true
+compact_at = 0.70
+compact_to = 0.45
+keep_recent = 3
+summary_max_tokens = 2048
+summary_prompt = "prompts/summary.md"

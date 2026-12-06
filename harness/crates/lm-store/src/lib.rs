@@ -76,6 +76,7 @@ pub enum EventKind {
     Budget,
     Cancel,
     Guard,
+    Compaction,
     End,
 }
 
@@ -90,6 +91,7 @@ impl EventKind {
             EventKind::Budget => "budget",
             EventKind::Cancel => "cancel",
             EventKind::Guard => "guard",
+            EventKind::Compaction => "compaction",
             EventKind::End => "end",
         }
     }
@@ -104,6 +106,7 @@ impl EventKind {
             "budget" => EventKind::Budget,
             "cancel" => EventKind::Cancel,
             "guard" => EventKind::Guard,
+            "compaction" => EventKind::Compaction,
             "end" => EventKind::End,
             other => return Err(StoreError::UnknownKind(other.to_string())),
         })

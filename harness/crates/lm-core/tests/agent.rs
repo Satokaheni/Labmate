@@ -115,6 +115,7 @@ fn cfg(max_iterations: u32, deadline_s: u64) -> HarnessConfig {
         system_prompt: "unused".into(),
         default_model: "fake".into(),
         guards: Default::default(),
+        context: Default::default(),
         prompt_rules: vec![],
     }
 }

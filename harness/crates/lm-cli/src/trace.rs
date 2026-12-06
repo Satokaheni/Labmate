@@ -56,6 +56,15 @@ fn summary(e: &EventRow) -> String {
             s(&p["action"]),
             truncate(&s(&p["message"]), 100)
         ),
+        EventKind::Compaction => format!(
+            "{}: about {} -> {} tokens of {} (masked {} results, {} arguments)",
+            s(&p["stage"]),
+            p["estimate_before"].as_u64().unwrap_or(0),
+            p["estimate_after"].as_u64().unwrap_or(0),
+            p["limit"].as_u64().unwrap_or(0),
+            p["masked_results"].as_u64().unwrap_or(0),
+            p["masked_args"].as_u64().unwrap_or(0)
+        ),
         EventKind::End => {
             let st = &p["stats"];
             format!(

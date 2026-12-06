@@ -1,0 +1,722 @@
+mod common;
+
+use std::collections::HashMap;
+
+use common::*;
+use lm_core::agent::{Agent, RunResult, Status};
+use lm_core::config::HarnessConfig;
+use lm_core::context::{
+    Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUPERSEDED, place_note, request_chars, trim,
+};
+use lm_model::{Message, ToolCall, ToolSpec};
+use lm_store::{EventKind, EventRow, Store};
+use lm_tools::{Registry, Tool, ToolCtx, ToolOutput};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+// ---- pure: trim --------------------------------------------------------------------------
+
+fn call(id: &str, name: &str, args: &str) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments: args.into(),
+    }
+}
+
+fn assistant(calls: Vec<ToolCall>) -> Message {
+    Message::Assistant {
+        text: String::new(),
+        reasoning: None,
+        tool_calls: calls,
+    }
+}
+
+fn result(id: &str, content: &str) -> Message {
+    Message::ToolResult {
+        call_id: id.into(),
+        content: content.into(),
+        is_error: false,
+    }
+}
+
+/// system, user goal, then `n` turns of one `read_file` call with a 1000-char result each.
+fn history_of(n: usize) -> Vec<Message> {
+    let mut h = vec![
+        Message::System { text: "sys".into() },
+        Message::User {
+            text: "goal".into(),
+        },
+    ];
+    for i in 0..n {
+        h.push(assistant(vec![call(
+            &format!("c{i}"),
+            "read_file",
+            &format!("{{\"path\":\"f{i}.txt\"}}"),
+        )]));
+        h.push(result(&format!("c{i}"), &"x".repeat(1000)));
+    }
+    h
+}
+
+/// Tokens = result and argument chars / 4.
+fn size(m: &[Message]) -> u64 {
+    m.iter()
+        .map(|m| match m {
+            Message::ToolResult { content, .. } => content.chars().count() as u64,
+            Message::Assistant { tool_calls, .. } => tool_calls
+                .iter()
+                .map(|t| t.arguments.chars().count() as u64)
+                .sum(),
+            _ => 0,
+        })
+        .sum::<u64>()
+        / 4
+}
+
+fn contents(h: &[Message]) -> Vec<String> {
+    h.iter()
+        .filter_map(|m| match m {
+            Message::ToolResult { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn trim_masks_oldest_results_and_keeps_recent() {
+    let mut h = history_of(6);
+    // 6 results of 250 "tokens" each (1,500 in all); masking two leaves about 1,090.
+    let report = trim(&mut h, 2, 2, 1100, &size, &HashMap::new());
+    let c = contents(&h);
+    assert_eq!(report.masked_results, 2);
+    assert_eq!(
+        c[0],
+        "[dropped to save context: read_file({\"path\":\"f0.txt\"}) returned 1000 chars; call it again if you need it]"
+    );
+    assert!(c[1].starts_with("[dropped to save context: read_file({\"path\":\"f1.txt\"})"));
+    for kept in &c[2..] {
+        assert_eq!(kept.len(), 1000);
+    }
+    assert!(report.estimate_after <= 1100);
+
+    // Even with a target of zero, the last `keep_recent` stay whole.
+    let mut h = history_of(6);
+    let report = trim(&mut h, 2, 2, 0, &size, &HashMap::new());
+    let c = contents(&h);
+    assert_eq!(report.masked_results, 4);
+    assert!(c[..4].iter().all(|s| s.starts_with(STUB_PREFIX)));
+    assert!(c[4..].iter().all(|s| s.len() == 1000));
+
+    // A second pass does not mask a stub again.
+    let again = trim(&mut h, 2, 2, 0, &size, &HashMap::new());
+    assert_eq!(again.masked_results, 0);
+}
+
+#[test]
+fn trim_stops_at_goal_start_and_skips_placeholders_and_short_results() {
+    let mut h = history_of(4);
+    // Result 0 belongs to an earlier goal; result 1 is a placeholder; result 2 is shorter than
+    // its own stub would be.
+    h[5] = result("c1", "not run: the run stopped");
+    h[7] = result("c2", "ok");
+    let before = h.clone();
+    let report = trim(&mut h, 4, 1, 0, &size, &HashMap::new());
+    assert_eq!(report.masked_results, 0);
+    assert_eq!(h, before);
+}
+
+#[test]
+fn trim_reports_the_paths_of_masked_reads() {
+    let mut h = history_of(4);
+    let reads: HashMap<String, String> = [("c0", "f0.txt"), ("c1", "f1.txt"), ("c3", "f3.txt")]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    let report = trim(&mut h, 2, 1, 0, &size, &reads);
+    assert_eq!(report.unread_paths, vec!["f0.txt", "f1.txt"]);
+}
+
+#[test]
+fn trimmed_history_keeps_every_tool_call_answered() {
+    let mut h = history_of(8);
+    let before_len = h.len();
+    let ids_before: Vec<String> = h
+        .iter()
+        .filter_map(|m| match m {
+            Message::ToolResult { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect();
+    trim(&mut h, 2, 3, 0, &size, &HashMap::new());
+    assert_eq!(h.len(), before_len);
+    // Same order, same ids, and each assistant call is answered by the next message.
+    let ids_after: Vec<String> = h
+        .iter()
+        .filter_map(|m| match m {
+            Message::ToolResult { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids_before, ids_after);
+    for pair in h[2..].chunks(2) {
+        match pair {
+            [
+                Message::Assistant { tool_calls, .. },
+                Message::ToolResult { call_id, .. },
+            ] => assert_eq!(&tool_calls[0].id, call_id),
+            other => panic!("unexpected pair {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn trim_shrinks_large_old_tool_call_arguments_to_valid_json() {
+    let big = "y".repeat(3000);
+    let args =
+        json!({"path": "a.py", "content": big, "nested": {"list": ["short", "z".repeat(900)]}})
+            .to_string();
+    let mut h = vec![
+        Message::System { text: "sys".into() },
+        Message::User {
+            text: "goal".into(),
+        },
+        assistant(vec![call("w0", "write_file", &args)]),
+        result("w0", "created a.py"),
+        assistant(vec![call("w1", "write_file", &args)]),
+        result("w1", "created b.py"),
+        assistant(vec![call("w2", "write_file", &args)]),
+        result("w2", "created c.py"),
+    ];
+    // Weighs argument chars only, so only shrinking the arguments can reach the target.
+    let report = trim(&mut h, 2, 1, 200, &size, &HashMap::new());
+    assert_eq!(report.masked_results, 0, "short results are not masked");
+    assert_eq!(report.masked_args, 4);
+    let arg = |i: usize| match &h[i] {
+        Message::Assistant { tool_calls, .. } => tool_calls[0].arguments.clone(),
+        _ => unreachable!(),
+    };
+    for i in [2, 4] {
+        let v: Value = serde_json::from_str(&arg(i)).unwrap();
+        assert_eq!(v["path"], "a.py");
+        assert_eq!(v["content"], "[dropped to save context: 3000 chars]");
+        assert_eq!(v["nested"]["list"][0], "short");
+        assert_eq!(
+            v["nested"]["list"][1],
+            "[dropped to save context: 900 chars]"
+        );
+    }
+    // The newest call's turn is the last kept result's, so its arguments stay whole.
+    assert_eq!(arg(6), args);
+}
+
+// ---- pure: estimator, facts, note placement ----------------------------------------------
+
+#[test]
+fn estimate_calibrates_from_reported_usage() {
+    let mut e = Estimator::new();
+    // Before any report: 0.34 tokens per char.
+    assert_eq!(e.estimate(1000), 340);
+    e.calibrate(1000, 500);
+    assert_eq!(e.estimate(1000), 500);
+    // Growth since the report is priced at the reported ratio.
+    assert_eq!(e.estimate(1400), 700);
+    // A smaller request (after a trim) is priced whole at the ratio.
+    assert_eq!(e.estimate(600), 300);
+    // A report of 0 tokens (no usage sent) changes nothing.
+    e.calibrate(2000, 0);
+    assert_eq!(e.estimate(1400), 700);
+    // A later report replaces the ratio and the anchor.
+    e.calibrate(2000, 2000);
+    assert_eq!(e.estimate(2100), 2100);
+}
+
+fn out(content: &str, meta: Value) -> ToolOutput {
+    ToolOutput::ok(content).with_meta(meta)
+}
+
+#[test]
+fn note_lists_changed_files_last_test_and_sources() {
+    let mut f = Facts::new();
+    assert_eq!(
+        f.note(0),
+        "[context note] To stay under the context window, the harness replaced 0 earlier tool \
+         results with stubs (the calls are still listed). Files changed: none. Last test run: \
+         none. Sources seen: none."
+    );
+
+    f.observe(
+        "write_file",
+        &json!({"path": "a.py"}),
+        &out("created", json!({"changed": true})),
+    );
+    f.observe(
+        "edit_file",
+        &json!({"path": "b.py"}),
+        &out("edited", json!({"changed": true})),
+    );
+    f.observe(
+        "edit_file",
+        &json!({"path": "a.py"}),
+        &out("edited", json!({"changed": true})),
+    );
+    // Not changes: a no-op write, a failed edit, and a read.
+    f.observe(
+        "write_file",
+        &json!({"path": "noop.py"}),
+        &out("unchanged", json!({"changed": false})),
+    );
+    f.observe(
+        "edit_file",
+        &json!({"path": "bad.py"}),
+        &ToolOutput::err("no match"),
+    );
+    f.observe(
+        "read_file",
+        &json!({"path": "r.py"}),
+        &out("text", Value::Null),
+    );
+
+    f.observe(
+        "run_tests",
+        &json!({"path": "."}),
+        &out(
+            "FAILED: 2 of 9 tests (pytest)\n- test_a",
+            json!({"passed": false}),
+        ),
+    );
+    f.observe(
+        "run_tests",
+        &json!({"path": "."}),
+        &out("PASSED: 9 tests (pytest)", json!({"passed": true})),
+    );
+
+    f.observe(
+        "web_search",
+        &json!({"query": "q"}),
+        &out(
+            "1. First — result — https://example.org/a\n   snippet one\n2. Second — https://www.example.org/b/\n   snippet two",
+            Value::Null,
+        ),
+    );
+    f.observe(
+        "web_fetch",
+        &json!({"url": "https://example.org/a"}),
+        &out("page", Value::Null),
+    );
+    f.observe(
+        "web_fetch",
+        &json!({"url": "https://other.net/x"}),
+        &out("page", Value::Null),
+    );
+    f.observe(
+        "web_fetch",
+        &json!({"url": "https://broken.net/"}),
+        &ToolOutput::err("404"),
+    );
+
+    assert_eq!(
+        f.note(5),
+        "[context note] To stay under the context window, the harness replaced 5 earlier tool \
+         results with stubs (the calls are still listed). Files changed: a.py, b.py. Last test \
+         run: passed (PASSED: 9 tests (pytest)). Sources seen: https://example.org/a — First — \
+         result, https://www.example.org/b/ — Second, https://other.net/x."
+    );
+
+    // A later failing run replaces the passing one.
+    f.observe(
+        "run_tests",
+        &json!({"path": "."}),
+        &out("FAILED: 1 of 9 tests (pytest)", json!({"passed": false})),
+    );
+    assert!(
+        f.note(1)
+            .contains("Last test run: failed (FAILED: 1 of 9 tests (pytest)).")
+    );
+}
+
+fn user(h: &[Message], i: usize) -> &str {
+    match &h[i] {
+        Message::User { text } => text,
+        m => panic!("not a user message: {m:?}"),
+    }
+}
+
+#[test]
+fn place_note_appends_to_a_trailing_user_message_else_adds_one() {
+    let note = format!("{NOTE_PREFIX} one");
+    let mut h = vec![
+        Message::User {
+            text: "goal".into(),
+        },
+        result("c0", "r"),
+    ];
+    place_note(&mut h, &note);
+    assert_eq!(h.len(), 3);
+    assert_eq!(user(&h, 2), note);
+
+    let mut h = vec![
+        Message::User {
+            text: "goal".into(),
+        },
+        Message::User {
+            text: "Reply with a tool call.".into(),
+        },
+    ];
+    place_note(&mut h, &note);
+    assert_eq!(h.len(), 2);
+    assert_eq!(user(&h, 1), format!("Reply with a tool call.\n\n{note}"));
+
+    // A later note replaces an earlier one, wherever it sits.
+    let second = format!("{NOTE_PREFIX} two");
+    h.push(result("c1", "r"));
+    place_note(&mut h, &second);
+    assert_eq!(
+        user(&h, 1),
+        format!("Reply with a tool call.\n\n{SUPERSEDED}")
+    );
+    assert_eq!(user(&h, 3), second);
+    // When the last message is the old note's own, the new one joins it.
+    place_note(&mut h, &format!("{NOTE_PREFIX} three"));
+    assert_eq!(user(&h, 3), format!("{SUPERSEDED}\n\n{NOTE_PREFIX} three"));
+    assert_eq!(user(&h, 0), "goal");
+}
+
+// ---- agent -------------------------------------------------------------------------------
+
+/// Returns 2000 chars.
+struct BigTool;
+
+#[async_trait::async_trait]
+impl Tool for BigTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "big_tool".into(),
+            description: "big".into(),
+            parameters: json!({"type": "object", "properties": {}}),
+        }
+    }
+    async fn call(&self, _args: Value, _ctx: &ToolCtx) -> ToolOutput {
+        ToolOutput::ok("x".repeat(2000))
+    }
+}
+
+fn cfg() -> HarnessConfig {
+    let mut c = HarnessConfig {
+        max_iterations: 60,
+        deadline_s: 60,
+        tool_result_chars: 16000,
+        tool_output_max_chars: 1_000_000,
+        shell_timeout_s: 5,
+        searxng_url: "http://127.0.0.1:1".into(),
+        search_interval_ms: 1000,
+        search_retry_ms: 5000,
+        tools: vec![],
+        system_prompt: "unused".into(),
+        default_model: "fake".into(),
+        guards: Default::default(),
+        context: Default::default(),
+        prompt_rules: vec![],
+    };
+    c.context.keep_recent = 1;
+    c
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+}
+
+impl Env {
+    fn new() -> Env {
+        Env {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+    fn ws(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+    fn db(&self) -> std::path::PathBuf {
+        self.dir.path().join("events.db")
+    }
+    /// A 12,000-token window with 2,000 kept for the reply: 10,000 of prompt room, so the
+    /// defaults trigger at 7,000 tokens and aim for 4,500.
+    fn agent(&self, model: FakeModel, c: HarnessConfig) -> Agent {
+        let names: Vec<String> = ["list_dir", "write_file", "read_file", "edit_file"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        Agent::new(
+            Box::new(model),
+            Registry::standard(&names).with_tool(Box::new(BigTool)),
+            Store::open(&self.db()).unwrap(),
+            c,
+            "You work in {workspace}.".into(),
+            "fake-model".into(),
+        )
+    }
+    fn timeline(&self, r: &RunResult) -> Vec<EventRow> {
+        Store::open(&self.db())
+            .unwrap()
+            .timeline(&r.session)
+            .unwrap()
+    }
+}
+
+/// `n` big_tool calls with distinct arguments and ids, then finish. Token usage is the true
+/// request size at 2 chars per token.
+fn big_run(n: usize) -> FakeModel {
+    let mut script: Vec<_> = (0..n)
+        .map(|i| {
+            with_call_id(
+                calls(&[("big_tool", &format!("{{\"n\":{i}}}"))]),
+                &format!("t{i}"),
+            )
+        })
+        .collect();
+    script.push(finish("done"));
+    FakeModel::new(script).with_chars_per_token(2)
+}
+
+fn compactions(tl: &[EventRow]) -> Vec<&EventRow> {
+    tl.iter()
+        .filter(|e| e.kind == EventKind::Compaction)
+        .collect()
+}
+
+#[tokio::test]
+async fn compaction_waits_until_the_estimate_grows_again() {
+    let env = Env::new();
+    let model = big_run(13);
+    // Five kept results hold about 6,500 tokens, so a pass cannot reach the 4,500 target and
+    // the prompt stays close to the 7,000 trigger: only the growth rule spaces the passes.
+    let mut c = cfg();
+    c.context.keep_recent = 5;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let tl = env.timeline(&r);
+    let passes = compactions(&tl);
+    assert!(passes.len() >= 2, "{} passes", passes.len());
+    assert_eq!(r.stats.compactions as usize, passes.len());
+    let first = &passes[0].payload;
+    assert_eq!(first["stage"], "trim");
+    assert_eq!(first["limit"], 10_000);
+    assert!(first["estimate_before"].as_u64().unwrap() > 7000);
+    assert!(first["masked_results"].as_u64().unwrap() >= 1);
+
+    // Each later pass starts only above the trigger and a full gap (2,500) past where the
+    // last one ended, so never on the very next turn.
+    for pair in passes.windows(2) {
+        let end = pair[0].payload["estimate_after"].as_u64().unwrap();
+        let next = pair[1].payload["estimate_before"].as_u64().unwrap();
+        assert!(next > 7000 && next >= end + 2500, "{end} -> {next}");
+        let between = tl
+            .iter()
+            .filter(|e| {
+                e.kind == EventKind::ModelRequest && e.seq > pair[0].seq && e.seq < pair[1].seq
+            })
+            .count();
+        assert!(between >= 2, "{between} requests between passes");
+    }
+    // No request ever goes out above the room.
+    for req in model.requests() {
+        assert!(request_chars(&req.messages, &req.tools) / 2 <= 10_000);
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_over_the_room_gets_a_pass_even_inside_the_gap() {
+    let env = Env::new();
+    let model = big_run(20);
+    let mut c = cfg();
+    c.context.keep_recent = 5;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    // Some pass started within a gap of the previous one's end, because the prompt no longer fit.
+    let tl = env.timeline(&r);
+    let passes = compactions(&tl);
+    assert!(passes.windows(2).any(|p| {
+        let end = p[0].payload["estimate_after"].as_u64().unwrap();
+        let next = p[1].payload["estimate_before"].as_u64().unwrap();
+        next > 10_000 && next < end + 2500
+    }));
+}
+
+#[tokio::test]
+async fn a_pass_aims_for_the_target() {
+    let env = Env::new();
+    let model = big_run(12);
+    let agent = env
+        .agent(model, cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    let tl = env.timeline(&r);
+    let first = &compactions(&tl)[0].payload;
+    assert!(first["estimate_before"].as_u64().unwrap() > 7000);
+    // The target is 4,500; the note adds a little on top.
+    assert!(
+        first["estimate_after"].as_u64().unwrap() <= 4500 + 300,
+        "{first}"
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_over_the_room_after_compaction_blocks_the_run() {
+    let env = Env::new();
+    let model = big_run(3);
+    // 300 tokens of room is less than the system prompt and tool specs alone.
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(2_300, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Blocked);
+    assert!(
+        r.answer.contains("context window full: about")
+            && r.answer.contains("of 300 after compaction"),
+        "{}",
+        r.answer
+    );
+    assert!(model.requests().is_empty());
+}
+
+#[tokio::test]
+async fn earlier_note_is_superseded() {
+    let env = Env::new();
+    let model = big_run(16);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert!(r.stats.compactions >= 2);
+    let reqs = model.requests();
+    let last = reqs.last().unwrap();
+    let users: Vec<&str> = last
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let live = users.iter().filter(|t| t.contains(NOTE_PREFIX)).count();
+    let old = users.iter().filter(|t| t.contains(SUPERSEDED)).count();
+    assert_eq!(live, 1, "{users:?}");
+    assert_eq!(old as u32, r.stats.compactions - 1, "{users:?}");
+    // The live note counts the stubs in this very request.
+    let stubs = last
+        .messages
+        .iter()
+        .filter(|m| matches!(m, Message::ToolResult { content, .. } if content.starts_with(STUB_PREFIX)))
+        .count();
+    let note = users.iter().find(|t| t.contains(NOTE_PREFIX)).unwrap();
+    assert!(
+        note.contains(&format!("replaced {stubs} earlier tool results")),
+        "{note}"
+    );
+    // Nothing was dropped from the history: every call is still listed and answered.
+    let calls_made = last
+        .messages
+        .iter()
+        .filter(|m| matches!(m, Message::Assistant { tool_calls, .. } if !tool_calls.is_empty()))
+        .count();
+    let answered = last
+        .messages
+        .iter()
+        .filter(|m| matches!(m, Message::ToolResult { .. }))
+        .count();
+    assert_eq!(calls_made, answered);
+}
+
+#[tokio::test]
+async fn context_disabled_sends_history_unchanged() {
+    // Off in the config, with limits known...
+    let mut off = cfg();
+    off.context.enabled = false;
+    // ...and on in the config, but the agent was never told the model's limits.
+    for (c, limits) in [(off, true), (cfg(), false)] {
+        let env = Env::new();
+        let model = big_run(16);
+        let mut agent = env.agent(model.clone(), c);
+        if limits {
+            agent = agent.with_context_limits(12_000, 2_000, 0);
+        }
+        let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+        assert_eq!(r.status, Status::Done, "{}", r.answer);
+        assert_eq!(r.stats.compactions, 0);
+        assert!(compactions(&env.timeline(&r)).is_empty());
+        let reqs = model.requests();
+        assert_eq!(reqs.len(), 17);
+        for pair in reqs.windows(2) {
+            assert_eq!(
+                pair[1].messages[..pair[0].messages.len()],
+                pair[0].messages[..],
+                "history changed between requests"
+            );
+        }
+        // The last request is far above the room that would have triggered a pass.
+        let last = reqs.last().unwrap();
+        assert!(request_chars(&last.messages, &last.tools) / 2 > 10_000);
+    }
+}
+
+#[tokio::test]
+async fn masked_read_is_forgotten_by_read_before_edit() {
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "line\n".repeat(1200)).unwrap();
+    let mut script = vec![with_call_id(
+        calls(&[("read_file", "{\"path\":\"a.txt\"}")]),
+        "rd",
+    )];
+    for i in 0..5 {
+        script.push(with_call_id(
+            calls(&[("big_tool", &format!("{{\"n\":{i}}}"))]),
+            &format!("t{i}"),
+        ));
+    }
+    script.push(with_call_id(
+        calls(&[(
+            "edit_file",
+            "{\"path\":\"a.txt\",\"old_string\":\"line\",\"new_string\":\"LINE\"}",
+        )]),
+        "ed",
+    ));
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let reqs = model.requests();
+    let last = reqs.last().unwrap();
+    let find = |id: &str| {
+        last.messages
+            .iter()
+            .find_map(|m| match m {
+                Message::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                } if call_id == id => Some((content.clone(), *is_error)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (read, _) = find("rd");
+    assert!(read.starts_with(STUB_PREFIX), "{read}");
+    assert!(read.contains("read_file({\"path\":\"a.txt\"})"));
+    let (edit, is_error) = find("ed");
+    assert!(is_error);
+    assert!(edit.contains("Read a.txt before editing it"), "{edit}");
+    // The edit did not run.
+    assert!(
+        std::fs::read_to_string(env.ws().join("a.txt"))
+            .unwrap()
+            .starts_with("line\n")
+    );
+}
