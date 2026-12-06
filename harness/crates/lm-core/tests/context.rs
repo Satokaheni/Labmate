@@ -778,7 +778,10 @@ async fn masked_read_is_forgotten_by_read_before_edit() {
     assert!(read.contains("read_file({\"path\":\"a.txt\"})"));
     let (edit, is_error) = find("ed");
     assert!(is_error);
-    assert!(edit.contains("Read a.txt before editing it"), "{edit}");
+    assert_eq!(
+        edit,
+        "a.txt: your earlier read was dropped to save context; read it again before editing."
+    );
     // The edit did not run.
     assert!(
         std::fs::read_to_string(env.ws().join("a.txt"))
@@ -1235,7 +1238,10 @@ async fn summary_forgets_the_reads_it_removes() {
         })
         .unwrap();
     assert!(
-        edit.1 && edit.0.contains("Read a.txt before editing it"),
+        edit.1
+            && edit.0
+                == "a.txt: your earlier read was dropped to save context; read it again before \
+                    editing.",
         "{edit:?}"
     );
     assert_eq!(

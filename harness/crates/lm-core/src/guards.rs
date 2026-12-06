@@ -190,6 +190,8 @@ pub struct Guards {
     scope_refused: HashSet<PathBuf>,
     /// Content hash of each file as of the model's last read or own write of it, by resolved path.
     read: HashMap<PathBuf, u64>,
+    /// Files whose read compaction took out of view (`forget_read`), so a refusal can say why.
+    forgotten: HashSet<PathBuf>,
     /// Guard events (guard, action, message) the agent has not logged yet.
     events: Vec<(&'static str, &'static str, String)>,
 }
@@ -240,6 +242,7 @@ impl Guards {
             created: HashSet::new(),
             scope_refused: HashSet::new(),
             read: HashMap::new(),
+            forgotten: HashSet::new(),
             events: Vec::new(),
         }
     }
@@ -288,8 +291,10 @@ impl Guards {
 
     /// Makes the model read `path` again before it edits it (its earlier read was masked).
     pub fn forget_read(&mut self, path: &str) {
-        if let Some(p) = resolve_in_workspace(&self.workspace, path) {
-            self.read.remove(&p);
+        if let Some(p) = resolve_in_workspace(&self.workspace, path)
+            && self.read.remove(&p).is_some()
+        {
+            self.forgotten.insert(p);
         }
     }
 
@@ -303,6 +308,10 @@ impl Guards {
         let resolved = resolve_in_workspace(&self.workspace, path)?;
         let now = file_hash(&resolved)?;
         let message = match self.read.get(&resolved) {
+            None if self.forgotten.contains(&resolved) => format!(
+                "{path}: your earlier read was dropped to save context; read it again before \
+                 editing."
+            ),
             None => format!("Read {path} before editing it."),
             Some(&h) if h != now => {
                 format!("{path} changed since you last read it; read it again before editing.")

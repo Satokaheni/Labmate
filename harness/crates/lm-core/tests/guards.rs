@@ -1095,11 +1095,21 @@ mod read_before_edit {
         read_file(&mut g, "a.py");
         g.forget_read("./a.py");
         let denied = edit_through(&mut g, dir.path(), "a.py", "new");
-        assert_eq!(denied.as_deref(), Some("Read a.py before editing it."));
+        assert_eq!(
+            denied.as_deref(),
+            Some(
+                "a.py: your earlier read was dropped to save context; read it again before editing."
+            )
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
             "old"
         );
+        // Forgetting a file never read changes nothing about the first refusal's text.
+        g.forget_read("b.py");
+        std::fs::write(dir.path().join("b.py"), "old").unwrap();
+        let unread = edit_through(&mut g, dir.path(), "b.py", "new");
+        assert_eq!(unread.as_deref(), Some("Read b.py before editing it."));
     }
 
     #[test]
