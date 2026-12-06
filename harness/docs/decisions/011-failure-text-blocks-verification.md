@@ -15,6 +15,8 @@ Under S2's rule (decision 006), a code edit is verified by a passing `run_tests`
 
 ## What the three harnesses do
 
+The harness study: Sonnet 5.5 read the DeepSeek harness and prime-agent, and a docs reader covered Claude Code from its public docs.
+
 - **DeepSeek harness:** nothing blocks the end of a turn. `bash` reports a non-zero exit as `[exit code: N]` text (`shell/tool-bash/README.md:57, 92`). Its one prompt rule says to check that marker on every result (`shell/tool-bash/src/index.ts:294`). Nothing reads the output text.
 - **prime-agent:** no check by default. Autonomous mode's opt-in gates are user-supplied shell commands, judged on exit code alone (`autonomous/gates.rs:86-134`).
 - **Claude Code:** no built-in gate. An opt-in Stop hook blocks on exit code 2 only, and is overridden after eight blocks in a row with no tool call between (https://code.claude.com/docs/en/hooks.md). The docs advise asking for "evidence: the command it ran and its output" (https://code.claude.com/docs/en/best-practices.md).
@@ -25,12 +27,12 @@ All three treat the exit code as the contract, and none would have caught Gemma'
 
 "lets try the exit 0 option and if it fails we will do the same, prompt rule", by Zach, 2026-12-06: B now, and D as a prompt rule if B fails. The controller picked B both before and after the harness study.
 
-The first independent view (before the study, blind to the controller's pick) chose B, with the "exit non-zero" advice in the refusal message rather than the system prompt, so D is given only when needed. Markers should be narrow, and every match logged so the false-refusal rate is measured. Its counter-argument:
+The first independent view (Fable 5.2, before the study, blind to the controller's pick) chose B, with the "exit non-zero" advice in the refusal message rather than the system prompt, so D is given only when needed. Markers should be narrow, and every match logged so the false-refusal rate is measured. Its counter-argument:
 - one observation in 30 guarded trials, and it changed no outcome;
 - a denylist misses `print("FAIL: got 3")`;
 - it can refuse a correct run that prints an expected exception, pushing a weak model toward `blocked`.
 
-The second independent view (after the study, also blind) chose B plus D:
+The second independent view (Opus 5.5, after the study, also blind) chose B plus D:
 - markers: a Python traceback, "tests failed", pytest's "N failed", cargo's `test result: FAILED`, and `panicked at`;
 - a bare `AssertionError` is left out, because an edge-case check prints it on purpose;
 - the refusal quotes the matched line, and every hit is logged;

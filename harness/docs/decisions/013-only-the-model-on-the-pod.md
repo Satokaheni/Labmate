@@ -14,12 +14,14 @@ In S2, the pod's SearXNG stopped returning results about 40 minutes in, probably
 
 ## What the three harnesses do
 
+The harness study: Sonnet 5.5 read the DeepSeek harness and prime-agent, and a docs reader covered Claude Code from its public docs.
+
 - **All three pay a vendor for search,** so none meets the IP problem: DeepSeek's own hosted search (`web/web-deepseek-api`, `web/web-search-deepseek`), Serper or You.com in prime-agent (`skills/websearch/SKILL.md`), and Anthropic's server-side backend in Claude Code (https://code.claude.com/docs/en/tools-reference.md).
 - **A failure is not an empty result:**
   - DeepSeek throws an error with a code and the HTTP status on a provider failure (`web/web-deepseek-api/src/transport.ts:160-185`), and renders "No results found." only for a real empty result (`web/tool-web/src/search.ts:103`);
   - prime-agent returns an HTTP error as an error string, distinct from its "No results returned" (`skills/websearch/src/websearch/websearch.py`);
   - Claude Code retries overloads with backoff and returns an error result when a call still fails.
-- **Rate limiting:** DeepSeek keeps a client-side sliding window of 5 requests per second (`web/web-deepseek-api/src/search.ts:22, 119-135`). No harness caches search results, and none runs a health check.
+- **Rate limiting:** DeepSeek keeps a client-side sliding window of 5 requests per second (`web/web-deepseek-api/src/search.ts:22, 119-135`). No harness caches search results, and the study found no health check in any of them (the prime-agent report is silent on one).
 
 ## Pick
 
@@ -27,7 +29,7 @@ In S2, the pod's SearXNG stopped returning results about 40 minutes in, probably
 
 The controller's pick was to keep SearXNG on the pod (with error reporting and a canary) before the harness study, and to move it to the Mac after it, with a hosted search API as the fallback if the home IP gets limited too.
 
-The first independent view (before the study, blind to the controller's pick) moved SearXNG to the Mac:
+The first independent view (Fable 5.2, before the study, blind to the controller's pick) moved SearXNG to the Mac:
 - `web_fetch` already leaves from the Mac, so search is the only piece on the data-centre IP;
 - a Mac install outlives the pod, so an outage can be diagnosed afterwards;
 - keep the error reporting and the health check, and add API-backed engines (arXiv, Semantic Scholar);
@@ -35,7 +37,7 @@ The first independent view (before the study, blind to the controller's pick) mo
 
 Its counter-argument: a home IP can be rate-limited too, by 100 or more queries in an hour.
 
-The second independent view (after the study, also blind) also moved it to the Mac, adding:
+The second independent view (Opus 5.5, after the study, also blind) also moved it to the Mac, adding:
 - DeepSeek's client-side rate limit, set slower;
 - one retry with backoff, as Claude Code does;
 - a cache of successful queries;

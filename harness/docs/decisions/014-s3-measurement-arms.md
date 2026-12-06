@@ -29,6 +29,8 @@ With both optional arms, the run is about 4.5-7.95 pod hours: $3.11-5.49 at $0.6
 
 ## What the three harnesses do
 
+The harness study: Sonnet 5.5 read the DeepSeek harness and prime-agent, and a docs reader covered Claude Code from its public docs.
+
 None has an agent-quality evaluation setup: DeepSeek's `BENCHMARK.md` points to an SDK doc and its `benchmarks/` folder holds UI and performance benchmarks; prime-agent has no evals folder. The harness study doesn't bear on this call.
 
 ## Pick
@@ -37,14 +39,14 @@ The base arms above, as Zach's "Plan S3 with g2 fixes". Which optional arms run 
 
 The controller's pick, before and after the harness study: the base plus e1 with S3 off and a same-day S2 baseline, not Gemma's g2 2x2.
 
-The first independent view (before the study, blind to the controller's pick) chose the base plus e1 with S3 off plus a same-day baseline, and no Gemma g2 2x2:
+The first independent view (Fable 5.2, before the study, blind to the controller's pick) chose the base plus e1 with S3 off plus a same-day baseline, and no Gemma g2 2x2:
 - e1 off, because S3 exists for e1; run the on arm first, and if all three on trials fail at the cap, skip the off arm (0/3 against 0/3 says nothing) and save up to 2.25 h;
 - the baseline, because about $0.15-0.25 removes the day-to-day confound and doubles the g1 scope evidence;
 - no Gemma 2x2: its "both on" cell is already in the base, and 15 more judged answers stretch a judging process whose first two judges agreed on 6 of 9.
 
 Its counter-argument: e1 at 3 trials per arm only reads 0/3 against 3/3, and the off arm bundles three features. A home IP can be rate-limited too.
 
-The second independent view (after the study, also blind) chose:
+The second independent view (Opus 5.5, after the study, also blind) chose:
 - e1 with S3 off, alternating with the on trials: 3 against 3 is weak, but a floor or ceiling result still says something;
 - the same-day baseline, at $0.25 at most, whose g1 is the scope-check-off control;
 - Gemma's g2 2x2 last in the queue, only if search stayed healthy, and the first thing dropped if time runs short.

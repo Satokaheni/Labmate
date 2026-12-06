@@ -9,7 +9,7 @@ In S2, four Qwen g2 trials with broken search ended `model_error`, with requests
 What shapes the answer:
 - tool results are capped at 16,000 chars before they enter history, and reasoning is not sent back, so history is mostly tool results;
 - llama.cpp reuses the KV cache for an unchanged prompt prefix, and rewriting an early message forces a re-prefill from that point;
-- with search working, no S1 or S2 trial went past about 22k tokens.
+- the largest request in the 2026-12-04 round was about 22k tokens, and with search working no S1 or S2 trial overflowed.
 
 ## Options
 
@@ -20,6 +20,8 @@ What shapes the answer:
 Published evidence: Lindenbauer et al., "The Complexity Trap" (JetBrains Research, NeurIPS 2025 DL4C workshop, arXiv 2508.21433). On SWE-bench Verified, masking old observations roughly halved cost against the raw agent and matched or slightly beat LLM summarization on solve rate; a hybrid cut cost a further 7-11%. Coding tasks only.
 
 ## What the three harnesses do
+
+The harness study: Sonnet 5.5 read the DeepSeek harness and prime-agent, and a docs reader covered Claude Code from its public docs.
 
 - **DeepSeek harness: C, in that order.**
   - Results over 12,500 tokens are cut to head and tail on entry (`bundle/base/cordis.patch.yml:436-440`).
@@ -43,14 +45,14 @@ Published evidence: Lindenbauer et al., "The Complexity Trap" (JetBrains Researc
 
 The controller's pick was A before the harness study and C after it, because every working harness keeps a summary stage as its backstop.
 
-The first independent view (before the study, blind to the controller's pick) chose A:
+The first independent view (Fable 5.2, before the study, blind to the controller's pick) chose A:
 - mask in batches (trigger about 45k, down to about 30k), so the cache is rebuilt once or twice per run, not every turn;
 - the note carries files changed, the last test result and each fetched URL's title;
 - if the prompt still can't fit, end `blocked` with an honest reason.
 
 Its counter-argument: g2 fails on claim-level support. The masked pages are the evidence, and a summary could keep claim-to-source notes that a stub can't. The paper covers coding only.
 
-The second independent view (after the study, also blind) chose C in DeepSeek's order:
+The second independent view (Opus 5.5, after the study, also blind) chose C in DeepSeek's order:
 - stage 1 at about 40k, down to about 25k, keeping the last 3 results;
 - a note with a source list taken from the citation guard's seen URLs;
 - a masked read counts as unread (Claude Code re-reads files after compacting);

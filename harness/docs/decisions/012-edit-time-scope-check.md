@@ -18,6 +18,8 @@ Both S2 misses went the same way: read `ab_buggy.py`, list the directory, read t
 
 ## What the three harnesses do
 
+The harness study: Sonnet 5.5 read the DeepSeek harness and prime-agent, and a docs reader covered Claude Code from its public docs.
+
 None has a scope rule or a scope mechanism.
 - **DeepSeek harness:** its edit tool requires a prior read and rejects an edit to a file changed since that read (`fs/fs-observation-policy/README.md:10`). That stops blind edits, not extra ones.
 - **prime-agent:** `opinionated.md` warns against over-engineering, but there is no "do only what was asked" rule. Its edit guard also only requires a read (`prime-agent-runtime/src/rlm/file_guard.py:1-12`). Its per-model prompt snippets (`prompts/layers/model_prompts.toml:7-9`) are where a Qwen-only rule would go.
@@ -31,9 +33,9 @@ All three rely on the model reading the request narrowly. Qwen at 4-bit didn't, 
 
 The controller's pick was B before the harness study and E after it. The Claude Code reader had also proposed a guard at edit time, and acting before the edit answers the first view's objection to C.
 
-The first independent view (before the study, blind to the controller's pick) chose A for S3, deciding on evidence: S3 plus a same-day baseline give 10 more Qwen g1 trials, and if 2 or more miss on scope, B goes in. It ruled out C: there is no undo, so a refusal at `finish` leaves the siblings changed and the check still fails. Its counter-argument against its own pick: g1's drop from 5 to 3 already trips the spec's regression rule ("no goal drops by 2 or more passes"), and scope matters for e1, whose prompt says "Do not change any other file". B is cheap and switchable.
+The first independent view (Fable 5.2, before the study, blind to the controller's pick) chose A for S3, deciding on evidence: S3 plus a same-day baseline give 10 more Qwen g1 trials, and if 2 or more miss on scope, B goes in. It ruled out C: there is no undo, so a refusal at `finish` leaves the siblings changed and the check still fails. Its counter-argument against its own pick: g1's drop from 5 to 3 already trips the spec's regression rule ("no goal drops by 2 or more passes"), and scope matters for e1, whose prompt says "Do not change any other file". B is cheap and switchable.
 
-The second independent view (after the study, also blind) proposed E:
+The second independent view (Opus 5.5, after the study, also blind) proposed E:
 - when the goal names a file, the first edit to each existing file that the goal doesn't name and the run didn't create is refused once; a repeat goes through;
 - new files are exempt, since g4 legitimately creates a test file;
 - switchable;

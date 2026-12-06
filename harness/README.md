@@ -127,7 +127,7 @@ The harness features below, except the bug fixes, are set in `harness.toml`, and
   - Above `compact_at` (0.70) of it, old tool results become stubs until the estimate is down to `compact_to` (0.45). The last `keep_recent` (3) stay whole, and a `[context note]` lists the files changed, the last test run and the sources seen.
   - If that isn't enough, one model call writes a summary from `prompts/summary.md`, using `summary_budget` and `summary_max_tokens`. A reply with no text, or a summary no shorter than the turns it would replace, is not applied (`applied: false` in its `compaction` event), and the run goes on.
   - A server overflow error compacts once and retries the turn.
-  - Each pass is a `compaction` event, and `labmate run --json` reports `compactions` and `summaries`. `context.enabled = false` sends history unchanged, as in S2.
+  - Each pass is a `compaction` event, and `labmate run --json` reports `compactions` and `summaries`. A summary call is a model call: it counts toward `max_iterations`. `context.enabled = false` sends history unchanged, as in S2.
 - **The full tool output in the event log** (`full_content`, up to `tool_output_max_chars`). History keeps the 16,000-char cap.
 - **`find_symbol` and `read_symbol`:** a tree-sitter index of Rust, Python, C# and TypeScript definitions, built on first use and refreshed by file time. Drop both from `tools` to remove them.
 - **Two pre-call guards,** read-before-edit and the scope check (decision [012](docs/decisions/012-edit-time-scope-check.md)), and **failure markers** for shell verification (decision [011](docs/decisions/011-failure-text-blocks-verification.md)). See the guards table above.
