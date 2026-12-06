@@ -14,6 +14,7 @@ from labbench.runner import load_results
 COUNTABLE_STATUSES = ("done", "blocked")
 # Infrastructure failures (a dropped tunnel, a bad config), not the model getting it wrong.
 ERROR_STATUSES = ("model_error", "error")
+SEARCH_DOWN = "search_down"
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -73,6 +74,12 @@ def _refusals(row: dict) -> int:
     return int((row.get("harness") or {}).get("guard_refusals", 0) or 0)
 
 
+def _compactions(row: dict) -> int:
+    """Compactions plus summaries in one trial; a missing harness result or key counts as 0."""
+    h = row.get("harness") or {}
+    return int(h.get("compactions", 0) or 0) + int(h.get("summaries", 0) or 0)
+
+
 def _goals(rows: list[dict]) -> list[str]:
     seen: list[str] = []
     for row in rows:
@@ -82,7 +89,8 @@ def _goals(rows: list[dict]) -> list[str]:
 
 
 def _goal_rows(rows: list[dict], goal: str) -> list[dict]:
-    return [r for r in rows if r["goal"] == goal]
+    """Rows that count: trials skipped because search was down are left out."""
+    return [r for r in rows if r["goal"] == goal and r["status"] != SEARCH_DOWN]
 
 
 def _passing(rows: list[dict], goal: str) -> list[dict]:
@@ -126,6 +134,7 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
     lines.append(
         f"{'goal':<6}{'passes/n':>10}{'wilson 95%':>18}{'median s':>10}{'median tok':>12}"
         f"{'timeouts':>10}{'errors':>8}{'blocked':>9}{'pending':>9}{'refusals':>10}"
+        f"{'skipped':>9}{'search fail':>13}{'compactions':>13}"
     )
     for goal in _goals(rows):
         goal_rows = _goal_rows(rows, goal)
@@ -138,9 +147,13 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
         blocked = sum(1 for r in ok if r["status"] == "blocked")
         pending = sum(1 for r in goal_rows if r["judge"] == "pending")
         refusals = sum(_refusals(r) for r in goal_rows)
+        skipped = sum(1 for r in rows if r["goal"] == goal and r["status"] == SEARCH_DOWN)
+        search_fail = sum(int(r.get("search_failures", 0) or 0) for r in goal_rows)
+        compactions = sum(_compactions(r) for r in goal_rows)
         lines.append(
             f"{goal:<6}{count:>10}{interval:>18}{med_s:>10}{med_tok:>12}"
             f"{timeouts:>10}{errors:>8}{blocked:>9}{pending:>9}{refusals:>10}"
+            f"{skipped:>9}{search_fail:>13}{compactions:>13}"
         )
     return lines + [""]
 
@@ -155,6 +168,8 @@ def _delta_lines(name_a: str, ra: list[dict], name_b: str, rb: list[dict]) -> li
             continue
         na = len(_goal_rows(ra, goal))
         nb = len(_goal_rows(rb, goal))
+        if not na or not nb:
+            continue
         ok_a = _passing(ra, goal)
         ok_b = _passing(rb, goal)
         lo_a, hi_a = wilson(len(ok_a), na)

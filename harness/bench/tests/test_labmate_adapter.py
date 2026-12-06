@@ -41,7 +41,7 @@ def _tool_call_stream(call_id: str, name: str, arguments: dict) -> str:
 
 
 class _MockModel(ThreadingHTTPServer):
-    """Answers /v1/chat/completions: a write_file of the g1 fix, a shell run of it, then finish."""
+    """Answers /v1/chat/completions: read the file, write the g1 fix, run it in a shell, finish."""
 
     def __init__(self) -> None:
         self.requests: list[dict] = []
@@ -61,19 +61,22 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         if n == 1:
-            payload = _tool_call_stream(
-                "call_1", "write_file", {"path": "ab_buggy.py", "content": FIXED_BUGGY}
-            )
+            # The read-before-edit guard denies a write to a file the model has not read.
+            payload = _tool_call_stream("call_1", "read_file", {"path": "ab_buggy.py"})
         elif n == 2:
             payload = _tool_call_stream(
-                "call_2",
+                "call_2", "write_file", {"path": "ab_buggy.py", "content": FIXED_BUGGY}
+            )
+        elif n == 3:
+            payload = _tool_call_stream(
+                "call_3",
                 "shell",
                 {
                     "command": 'python3 -c "from ab_buggy import average; assert average([1,2,3]) == 2"'
                 },
             )
         else:
-            payload = _tool_call_stream("call_3", "finish", {"answer": "Removed the stray + 1."})
+            payload = _tool_call_stream("call_4", "finish", {"answer": "Removed the stray + 1."})
         data = payload.encode()
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
@@ -132,10 +135,10 @@ def test_labmate_adapter_against_mock(tmp_path, mock_model):
     assert len(rows) == 1
     row = rows[0]
     assert row["check"]["pass"] is True
-    assert row["harness"]["model_calls"] == 3
+    assert row["harness"]["model_calls"] == 4
     assert row["status"] == "done"
     # The thinking budget is sent on every request (decision 004).
-    assert len(mock_model.requests) == 3
+    assert len(mock_model.requests) == 4
     assert all("thinking_budget_tokens" in r for r in mock_model.requests)
 
 

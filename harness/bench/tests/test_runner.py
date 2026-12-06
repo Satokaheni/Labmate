@@ -550,3 +550,104 @@ def test_keyboard_interrupt_marks_the_run_interrupted(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
     assert json.loads((out / "meta.json").read_text())["aborted"] == "interrupted"
+
+
+def _events_db(path: Path, results: list[tuple[str, bool]]) -> None:
+    """Write an events.db with one tool_result per (tool name, backend_failure) pair."""
+    import sqlite3
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY, kind TEXT, payload TEXT)")
+    for i, (name, failed) in enumerate(results):
+        payload = {
+            "name": name,
+            "is_error": failed,
+            "content": "x",
+            "meta": {"backend_failure": failed},
+        }
+        conn.execute("INSERT INTO events VALUES (?, 'tool_result', ?)", (i, json.dumps(payload)))
+    conn.commit()
+    conn.close()
+
+
+def test_search_down_trial_is_skipped_and_not_counted(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        runner,
+        "canary",
+        lambda url: {"ok": False, "attempts": 3, "results": 0, "error": "no results"},
+    )
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g2"], trials=2, out=out, searxng_url="http://x")
+    rows = load_results(out)
+    assert len(rows) == 2
+    for row in rows:
+        assert row["status"] == "search_down"
+        assert row["check"] == {"pass": False, "skipped": "search down"}
+        assert row["judge"] is None
+        assert row["canary"]["ok"] is False
+        assert row["harness"] is None
+        # the stub harness was never started
+        assert not (trial_dir(out, "g2", row["trial"]) / "stub_argv.json").exists()
+    text = summary_text([out])
+    line = next(ln for ln in text.splitlines() if ln.startswith("g2"))
+    assert line.split()[1] == "0/0"
+
+
+def test_search_failures_are_counted_from_events(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        runner, "canary", lambda url: {"ok": True, "attempts": 1, "results": 3, "error": None}
+    )
+    real_popen = subprocess.Popen
+
+    def popen(argv, **kw):
+        if "--store" not in argv:  # not the trial: pass through (e.g. git)
+            return real_popen(argv, **kw)
+        store = Path(argv[argv.index("--store") + 1])
+        _events_db(
+            store,
+            [
+                ("web_search", False),
+                ("web_search", True),
+                ("read_file", True),
+                ("web_search", True),
+            ],
+        )
+        return real_popen(argv, **kw)
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g2"], trials=1, out=out, searxng_url="http://x")
+    (row,) = load_results(out)
+    assert row["searches"] == 3 and row["search_failures"] == 2
+    assert row["canary"]["ok"] is True
+    assert row["status"] == "done"
+
+
+def test_search_counts_are_zero_without_events_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        runner, "canary", lambda url: {"ok": True, "attempts": 1, "results": 1, "error": None}
+    )
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g2"], trials=1, out=out, searxng_url="http://x")
+    (row,) = load_results(out)
+    assert row["searches"] == 0 and row["search_failures"] == 0
+
+
+def test_goals_without_searxng_skip_the_canary(tmp_path, monkeypatch):
+    def boom(url):
+        raise AssertionError("canary must not run")
+
+    monkeypatch.setattr(runner, "canary", boom)
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out, searxng_url="http://x")
+    (row,) = load_results(out)
+    assert "canary" not in row and "searches" not in row
+
+
+def test_no_canary_for_a_custom_harness_without_searxng_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "canary", lambda url: pytest.fail("canary must not run"))
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g2"], trials=1, out=out)
+    (row,) = load_results(out)
+    assert row["status"] == "done" and row["canary"] is None

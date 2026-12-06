@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -19,6 +20,8 @@ from pathlib import Path
 from labbench import e1
 from labbench.checks import check
 from labbench.fixtures import reset
+from labbench.search import canary
+from labbench.search import searxng_url as _configured_searxng_url
 
 BENCH_DIR = Path(__file__).resolve().parents[1]
 HARNESS_DIR = Path(__file__).resolve().parents[2]
@@ -176,6 +179,27 @@ def _model_provider(config_dir: Path | None, model: str) -> str | None:
     return entry.get("provider") if isinstance(entry, dict) else None
 
 
+def _search_counts(store: Path) -> dict:
+    """`web_search` results in a trial's events.db, and how many had `meta.backend_failure`."""
+    searches = failures = 0
+    if Path(store).is_file():
+        conn = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+        try:
+            for (payload,) in conn.execute("SELECT payload FROM events WHERE kind = 'tool_result'"):
+                event = json.loads(payload)
+                if event.get("name") != "web_search":
+                    continue
+                searches += 1
+                if (event.get("meta") or {}).get("backend_failure"):
+                    failures += 1
+        except sqlite3.OperationalError as e:
+            if "no such table" not in str(e):  # a store with no events (the stub's) counts as 0
+                raise
+        finally:
+            conn.close()
+    return {"searches": searches, "search_failures": failures}
+
+
 class RunAborted(ValueError):
     """The run stopped on a trial that exited 2; the run directory keeps what was recorded."""
 
@@ -192,10 +216,31 @@ def _run_trial(
     cap_s: float,
     plumbing: bool,
     run_id: str,
+    searxng: str | None = None,
 ) -> dict:
     tdir = trial_dir(out, goal, trial)
     ws = tdir / "ws"
     store = tdir / "events.db"
+    needs_search = "searxng" in goal_cfg.get("needs", [])
+    health = None
+    if needs_search and searxng:
+        health = canary(searxng)
+        if not health["ok"]:
+            return {
+                "run_id": run_id,
+                "model": model,
+                "goal": goal,
+                "trial": trial,
+                "exit": None,
+                "status": "search_down",
+                "elapsed_s": 0.0,
+                "timed_out": False,
+                "harness": None,
+                "check": {"pass": False, "skipped": "search down"},
+                "judge": None,
+                "plumbing": plumbing,
+                "canary": health,
+            }
     if goal == "e1":
         e1.prepare(ws)
     else:
@@ -245,7 +290,7 @@ def _run_trial(
     else:
         status = "error"
 
-    return {
+    row = {
         "run_id": run_id,
         "model": model,
         "goal": goal,
@@ -259,6 +304,10 @@ def _run_trial(
         "judge": "pending" if goal_cfg.get("judge") else None,
         "plumbing": plumbing,
     }
+    if needs_search:
+        row["canary"] = health
+        row.update(_search_counts(store))
+    return row
 
 
 def run_trials(
@@ -273,6 +322,7 @@ def run_trials(
     price_per_hour: float | None = None,
     harness_config: Path | None = None,
     sets: list[str] | None = None,
+    searxng_url: str | None = None,
 ) -> dict:
     """Run trials of each goal and return the run's meta (its `aborted` says why it stopped early).
 
@@ -282,6 +332,9 @@ def run_trials(
     that is a file or a non-empty directory. The run directory records what was measured: a
     copy of the harness config, the git state, and (for the labmate preset) the binary.
     `sets` are `KEY=VALUE` config overrides passed to every labmate trial as `--set`.
+    Before each trial of a goal that needs searxng, a canary query checks search is up; when it
+    is not, the trial is skipped (status `search_down`). `searxng_url` names that server; None
+    means the labmate preset's configured one, and no canary for any other harness.
     """
     out = Path(out).resolve()
     cfg = load_goals()
@@ -311,6 +364,8 @@ def run_trials(
         if harness_config
         else (DEFAULT_HARNESS_CONFIG if harness == "labmate" else None)
     )
+    if searxng_url is None and harness == "labmate" and config_dir is not None:
+        searxng_url = _configured_searxng_url(config_dir, sets)
     warnings: list[str] = []
     if _model_provider(config_dir, model) == "claude_cli":
         plumbing = True  # a Claude-backed run is never a benchmark result
@@ -386,9 +441,12 @@ def run_trials(
                     cap_s=goal_cap,
                     plumbing=plumbing,
                     run_id=run_id,
+                    searxng=searxng_url,
                 )
                 with (out / "results.jsonl").open("a") as fh:
                     fh.write(json.dumps(row) + "\n")
+                if row["status"] == "search_down":
+                    continue
                 if row["exit"] == 2:
                     # Exit 2 is a usage or config error (bad model name, unknown tool): every
                     # later trial would fail the same way.

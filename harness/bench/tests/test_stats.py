@@ -143,8 +143,8 @@ def test_errors_column_counts_infrastructure_failures(tmp_path):
     header = next(line for line in text.splitlines() if line.startswith("goal"))
     assert "errors" in header
     line = next(ln for ln in text.splitlines() if ln.startswith("g1"))
-    timeouts, errors, blocked, pending, refusals = line.split()[-5:]
-    assert header.split()[-5:] == ["timeouts", "errors", "blocked", "pending", "refusals"]
+    timeouts, errors, blocked, pending, refusals = line.split()[-8:-3]
+    assert header.split()[-9:-4] == ["timeouts", "errors", "blocked", "pending", "refusals"]
     assert (timeouts, errors, blocked, pending, refusals) == ("0", "2", "1", "0", "0")
 
 
@@ -176,3 +176,26 @@ def test_summarize_has_refusals_column(tmp_path):
     cell = header.index("refusals") + len("refusals")
     goal_line = next(line for line in lines if line.startswith("g1"))
     assert goal_line[:cell].split()[-1] == "5"
+
+
+def test_summary_shows_skipped_search_fail_and_compactions(tmp_path):
+    rows = [_row(goal="g2", trial=1), _row(goal="g2", trial=2), _row(goal="g2", trial=3)]
+    rows[0]["search_failures"] = 2
+    rows[1]["search_failures"] = 1
+    rows[0]["harness"].update(compactions=2, summaries=1)
+    rows[1]["harness"]["compactions"] = 4
+    rows[2].update(status="search_down", harness=None, judge=None)
+    rows[2]["check"] = {"pass": False, "skipped": "search down"}
+    run = _write_run(tmp_path / "a", rows)
+    lines = summary_text([run]).splitlines()
+    header = next(line for line in lines if line.startswith("goal"))
+    line = next(line for line in lines if line.startswith("g2"))
+
+    def cell(col):
+        end = header.index(col) + len(col)
+        return line[:end].split()[-1]
+
+    assert line.split()[1] == "2/2"  # the skipped trial is in no n
+    assert cell("skipped") == "1"
+    assert cell("search fail") == "3"
+    assert cell("compactions") == "7"
