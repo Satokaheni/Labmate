@@ -56,15 +56,7 @@ fn summary(e: &EventRow) -> String {
             s(&p["action"]),
             truncate(&s(&p["message"]), 100)
         ),
-        EventKind::Compaction => format!(
-            "{}: about {} -> {} tokens of {} (masked {} results, {} arguments)",
-            s(&p["stage"]),
-            p["estimate_before"].as_u64().unwrap_or(0),
-            p["estimate_after"].as_u64().unwrap_or(0),
-            p["limit"].as_u64().unwrap_or(0),
-            p["masked_results"].as_u64().unwrap_or(0),
-            p["masked_args"].as_u64().unwrap_or(0)
-        ),
+        EventKind::Compaction => compaction(p),
         EventKind::End => {
             let st = &p["stats"];
             format!(
@@ -77,6 +69,45 @@ fn summary(e: &EventRow) -> String {
                 st["elapsed_s"].as_f64().unwrap_or(0.0)
             )
         }
+    }
+}
+
+/// One line per compaction stage: trim, summary (applied or not) and overflow recovery.
+fn compaction(p: &Value) -> String {
+    let n = |key: &str| p[key].as_u64().unwrap_or(0);
+    let (before, after, limit) = (n("estimate_before"), n("estimate_after"), n("limit"));
+    let masked = format!(
+        "masked {} results, {} arguments",
+        n("masked_results"),
+        n("masked_args")
+    );
+    match p["stage"].as_str() {
+        // Summary events logged before `applied` existed were always applied.
+        Some("summary") if p["applied"].as_bool().unwrap_or(true) => format!(
+            "summary: about {before} -> {after} tokens of {limit} (replaced {} messages with a \
+             {}-char summary)",
+            n("replaced_messages"),
+            n("summary_chars")
+        ),
+        Some("summary") => format!(
+            "summary: about {before} tokens of {limit} (not applied: a {}-char summary for {} \
+             messages)",
+            n("summary_chars"),
+            n("replaced_messages")
+        ),
+        Some("overflow") => format!(
+            "overflow: about {before} -> {after} tokens of {limit} ({masked}, {}) after: {}",
+            if p["summarized"].as_bool().unwrap_or(false) {
+                "summarized"
+            } else {
+                "no summary"
+            },
+            truncate(&s(&p["error"]), 100)
+        ),
+        _ => format!(
+            "{}: about {before} -> {after} tokens of {limit} ({masked})",
+            s(&p["stage"])
+        ),
     }
 }
 
@@ -120,4 +151,61 @@ fn try_trace(session: Option<String>, store: Option<PathBuf>) -> Result<(), Stri
         println!("{}", line.trim_end());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn compaction(payload: Value) -> String {
+        summary(&EventRow {
+            seq: 1,
+            ts: 0.0,
+            kind: EventKind::Compaction,
+            payload,
+        })
+    }
+
+    #[test]
+    fn compaction_stages_have_their_own_format() {
+        let trim = json!({"stage": "trim", "estimate_before": 7100, "estimate_after": 4400,
+            "limit": 10000, "masked_results": 5, "masked_args": 1});
+        assert_eq!(
+            compaction(trim),
+            "trim: about 7100 -> 4400 tokens of 10000 (masked 5 results, 1 arguments)"
+        );
+        let applied = json!({"stage": "summary", "applied": true, "estimate_before": 7600,
+            "estimate_after": 2300, "limit": 10000, "replaced_messages": 12,
+            "replaced_chars": 13000, "untrimmed": true, "summary_chars": 56});
+        assert_eq!(
+            compaction(applied),
+            "summary: about 7600 -> 2300 tokens of 10000 (replaced 12 messages with a 56-char summary)"
+        );
+        let skipped = json!({"stage": "summary", "applied": false, "estimate_before": 7600,
+            "estimate_after": 7600, "limit": 10000, "replaced_messages": 12,
+            "replaced_chars": 13000, "untrimmed": true, "summary_chars": 0});
+        assert_eq!(
+            compaction(skipped),
+            "summary: about 7600 tokens of 10000 (not applied: a 0-char summary for 12 messages)"
+        );
+        let overflow = json!({"stage": "overflow", "error": "server error 400: exceeds the \
+            available context size", "estimate_before": 5700, "estimate_after": 4300,
+            "limit": 10000, "masked_results": 2, "masked_args": 0, "summarized": false});
+        assert_eq!(
+            compaction(overflow),
+            "overflow: about 5700 -> 4300 tokens of 10000 (masked 2 results, 0 arguments, no \
+             summary) after: server error 400: exceeds the available context size"
+        );
+    }
+
+    #[test]
+    fn summary_events_from_before_applied_was_logged_read_as_applied() {
+        let old = json!({"stage": "summary", "estimate_before": 7600, "estimate_after": 2300,
+            "limit": 10000, "replaced_messages": 12, "untrimmed": true, "summary_chars": 56});
+        assert_eq!(
+            compaction(old),
+            "summary: about 7600 -> 2300 tokens of 10000 (replaced 12 messages with a 56-char summary)"
+        );
+    }
 }

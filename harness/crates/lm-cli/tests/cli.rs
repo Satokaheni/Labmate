@@ -283,7 +283,11 @@ fn run_json_reports_summaries() {
         "make files\n\n[summary of earlier work, written by the model]\n## Goal\nmake files"
     );
     assert_eq!(reqs[3]["max_tokens"], 1000);
-    assert!(trace(&env).contains("compaction  summary: about"));
+    let t = trace(&env);
+    assert!(
+        t.contains("compaction  summary: about") && t.contains("messages with a 18-char summary)"),
+        "{t}"
+    );
 }
 
 #[test]
