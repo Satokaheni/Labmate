@@ -231,3 +231,47 @@ async fn cargo_counts_survive_output_longer_than_the_display_cap() {
         r.content
     );
 }
+
+#[tokio::test]
+async fn cargo_package_tests_one_workspace_member() {
+    if !have("cargo") {
+        eprintln!("skipping: cargo is not installed");
+        return;
+    }
+    let ws = fixture("cargo_workspace");
+    let r = run(json!({"path": ".", "package": "a"}), &ctx(ws.path())).await;
+    assert!(!r.is_error, "{}", r.content);
+    assert_eq!(r.meta["passed"], true, "{}", r.content);
+    assert_eq!(r.content.trim(), "PASSED: 2 tests (cargo)");
+}
+
+#[tokio::test]
+async fn cargo_crashed_test_binary_after_passing_tests_says_so() {
+    if !have("cargo") {
+        eprintln!("skipping: cargo is not installed");
+        return;
+    }
+    let ws = fixture("cargo_workspace");
+    let r = run(json!({"path": "."}), &ctx(ws.path())).await;
+    assert!(r.is_error, "{}", r.content);
+    assert_eq!(r.meta["passed"], false, "{}", r.content);
+    assert_eq!(r.meta["total"], 2, "{}", r.content);
+    assert!(
+        r.content.starts_with(
+            "cargo exited with code 101 after 2 tests ran and none failed: \
+             a test binary crashed or could not start"
+        ),
+        "{}",
+        r.content
+    );
+    // The stderr tail names the binary that died, so the model can act on it.
+    assert!(r.content.contains("-p b"), "{}", r.content);
+}
+
+#[tokio::test]
+async fn package_is_refused_for_pytest() {
+    let ws = fixture("pytest_proj");
+    let r = run(json!({"package": "a"}), &ctx(ws.path())).await;
+    assert!(r.is_error, "{}", r.content);
+    assert!(r.content.contains("cargo-only"), "{}", r.content);
+}

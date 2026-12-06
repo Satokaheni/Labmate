@@ -51,7 +51,7 @@ Other keys: `guards.max_refusals` (default 2). The citation prompt rule has its 
 
 ### `run_tests`
 
-A tool that runs the project's tests (pytest, or `cargo test` for Rust) and returns pass/fail/skip counts plus the first failures with `file:line`. It is in the default `tools` list. Prefer it over `shell` for running tests.
+A tool that runs the project's tests (pytest, or `cargo test` for Rust) and returns pass/fail/skip counts plus the first failures with `file:line`. It is in the default `tools` list. Prefer it over `shell` for running tests. In a Cargo workspace, `package` tests one crate (`cargo test -p <package>`); without it every crate in the workspace is built and tested.
 
 ## Benchmark
 
@@ -121,7 +121,7 @@ python bench/run.py run --harness labmate --model gemma4-26b-a4b --goals g1,g2,g
 
 ### What S3 adds
 
-The harness features below, except the two bug fixes, are set in `harness.toml`, and `--set` changes them for one run. `bench/plans/s2-config.sets` holds the `--set` lines that switch S3's context budget, guards, markers and symbol tools off, for an S2 baseline arm.
+The harness features below, except the bug fixes, are set in `harness.toml`, and `--set` changes them for one run. `bench/plans/s2-config.sets` holds the `--set` lines that switch S3's context budget, guards, markers and symbol tools off, for an S2 baseline arm.
 
 - **A context budget** (`[context]`, decision [010](docs/decisions/010-context-trim-then-summary.md)). The prompt room is `context_window - max_tokens`.
   - Above `compact_at` (0.70) of it, old tool results become stubs until the estimate is down to `compact_to` (0.45). The last `keep_recent` (3) stay whole, and a `[context note]` lists the files changed, the last test run and the sources seen.
@@ -131,7 +131,11 @@ The harness features below, except the two bug fixes, are set in `harness.toml`,
 - **The full tool output in the event log** (`full_content`, up to `tool_output_max_chars`). History keeps the 16,000-char cap.
 - **`find_symbol` and `read_symbol`:** a tree-sitter index of Rust, Python, C# and TypeScript definitions, built on first use and refreshed by file time. Drop both from `tools` to remove them.
 - **Two pre-call guards,** read-before-edit and the scope check (decision [012](docs/decisions/012-edit-time-scope-check.md)), and **failure markers** for shell verification (decision [011](docs/decisions/011-failure-text-blocks-verification.md)). See the guards table above.
-- **Two bug fixes, always on:** a no-op edit is not an edit, and `web_search` reports a backend failure (no results with engines down, an HTTP 429 or 5xx, a connection error) as an error after one retry `search_retry_ms` later. It also spaces requests `search_interval_ms` apart.
+- **Bug fixes, always on:**
+  - A no-op edit is not an edit.
+  - `web_search` reports a backend failure (no results with engines down, an HTTP 429 or 5xx, a connection error) as an error after one retry `search_retry_ms` later. It also spaces requests `search_interval_ms` apart.
+  - `run_tests` takes a cargo-only `package` argument (`cargo test -p <package>`), so one crate of a Cargo workspace can be tested without building the others. e1's `cargo test -p optcg_core copy::` is `run_tests {path: "engine", package: "optcg_core", filter: "copy::"}`.
+  - When cargo exits non-zero after tests ran and none failed, `run_tests` says `cargo exited with code N after M tests ran and none failed: a test binary crashed or could not start`, with cargo's stderr tail. It is still an error with `passed: false`.
 - **Only the model runs on the pod** (decision [013](docs/decisions/013-only-the-model-on-the-pod.md)). SearXNG, the harness, the bench, e1's cargo builds and judging run on the Mac.
 - **In the bench:**
   - a canary search before every search trial: a trial that fails it is `search_down`, never runs, and is left out of every count;

@@ -55,7 +55,9 @@ impl Tool for RunTests {
             name: "run_tests".into(),
             description: "Run the project's tests (pytest, or cargo test for Rust) and get a \
                           short structured summary: pass/fail counts and each failure with \
-                          file:line. Prefer this over shell for running tests."
+                          file:line. For a Cargo workspace, `package` tests one crate (cargo \
+                          test -p); without it every crate in the workspace is built and tested. \
+                          Prefer this over shell for running tests."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -63,6 +65,7 @@ impl Tool for RunTests {
                     "path": {"type": "string", "description": "A directory or test file inside the workspace (default \".\")"},
                     "runner": {"type": "string", "enum": ["auto", "pytest", "cargo"], "description": "auto picks cargo when path or a parent directory has a Cargo.toml, else pytest"},
                     "filter": {"type": "string", "description": "A pytest -k expression, or a cargo test name filter"},
+                    "package": {"type": "string", "description": "Cargo only: the workspace crate to test (cargo test -p <package>)"},
                     "timeout_s": {"type": "integer", "description": "Timeout in seconds (1-1800); defaults to the configured shell timeout"}
                 }
             }),
@@ -80,6 +83,10 @@ impl Tool for RunTests {
         };
         let filter = match opt_str_arg(&args, "filter") {
             Ok(f) => f.filter(|f| !f.is_empty()),
+            Err(e) => return ToolOutput::err(e),
+        };
+        let package = match opt_str_arg(&args, "package") {
+            Ok(p) => p.filter(|p| !p.is_empty()),
             Err(e) => return ToolOutput::err(e),
         };
         let timeout = match opt_uint_arg(&args, "timeout_s") {
@@ -113,9 +120,12 @@ impl Tool for RunTests {
         };
 
         match runner {
+            Runner::Pytest if package.is_some() => ToolOutput::err(
+                "`package` is cargo-only (cargo test -p); pytest has no packages to pick",
+            ),
             Runner::Pytest => run_pytest(&path, &resolved, filter, ctx, timeout).await,
             Runner::Cargo => match manifest {
-                Some(m) => run_cargo(&path, &m, filter, ctx, timeout).await,
+                Some(m) => run_cargo(&path, &m, package, filter, ctx, timeout).await,
                 None => ToolOutput::err(format!("no Cargo.toml at or above `{path}`")),
             },
         }
@@ -192,9 +202,6 @@ fn finish(
         format!("NO TESTS: {name} found no tests in {path}")
     } else if c.exit_code != Some(0) {
         // The runner failed without a test failing: usage error, bad manifest, crash.
-        let code = c
-            .exit_code
-            .map_or_else(|| "a signal".to_string(), |c| format!("exit code {c}"));
         // cargo's stdout is JSON build records; its stderr holds the real diagnosis. For
         // pytest, stderr goes last so it is what survives the line limit.
         let text = match runner {
@@ -202,11 +209,25 @@ fn finish(
             Runner::Pytest => format!("{}\n{}", c.stdout, c.stderr),
         };
         let tail = tail_lines(&text, 20);
-        return ToolOutput::err(cap(
-            &format!("{name} stopped with {code} without a test result\n{tail}"),
-            ctx.max_output_chars,
-        ))
-        .with_meta(m);
+        // When tests ran and none failed, something else died: in cargo, a test binary that
+        // crashed or could not load. Still not a pass.
+        let cause = match runner {
+            Runner::Cargo => ": a test binary crashed or could not start",
+            Runner::Pytest => "",
+        };
+        let head = match (ran > 0, c.exit_code) {
+            (true, Some(n)) => {
+                format!("{name} exited with code {n} after {ran} tests ran and none failed{cause}")
+            }
+            (true, None) => {
+                format!(
+                    "{name} was stopped by a signal after {ran} tests ran and none failed{cause}"
+                )
+            }
+            (false, Some(n)) => format!("{name} stopped with exit code {n} without a test result"),
+            (false, None) => format!("{name} stopped with a signal without a test result"),
+        };
+        return ToolOutput::err(cap(&format!("{head}\n{tail}"), ctx.max_output_chars)).with_meta(m);
     } else {
         format!("PASSED: {} tests ({name})", results.total)
     };
@@ -381,6 +402,7 @@ fn describe_case(c: &Case, traceback: &Regex) -> String {
 async fn run_cargo(
     path: &str,
     manifest: &Path,
+    package: Option<String>,
     filter: Option<String>,
     ctx: &ToolCtx,
     timeout: Duration,
@@ -393,6 +415,9 @@ async fn run_cargo(
         "--manifest-path",
     ])
     .arg(manifest);
+    if let Some(p) = &package {
+        cmd.arg("-p").arg(p);
+    }
     if let Some(f) = &filter {
         cmd.arg(f);
     }
