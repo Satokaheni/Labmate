@@ -33,4 +33,16 @@ Built (task 5, plus controller rulings; task 8 built the widened bench check):
 
 ## Measurement
 
-Pending the S2 run.
+S2 run, 2026-12-05. g2 answers were graded blind by Opus judges using `bench/rubrics/g2.md` and S1's reading of it. Two judges each graded a random half. A cross-check had each grade some of the other's; disputed trials went to a third judge, and the majority decided.
+
+- **Prompt rule + guard** (`s2-qwen-on`):
+  - 0/5. Every answer cited 5 to 15 full URLs. S1's answers cited none; one listed three bare links and another five arXiv ids. The guard refused once in the 5 trials.
+  - Two of the five failed narrowly, each on one uncited premise inside the recommendation. One of the three judges passed both.
+  - Every other failure was rubric item 2: a claim with no source, or a source that does not say it.
+  - No answer made up a source.
+- **Prompt rule only** (`s2-qwen-g2-rule-only`): 0/5, with search working in t1-t3 and nearly working in t4-t5.
+- **Guard only and neither:** invalid. The pod's search backend stopped returning results partway through the run (decision 008).
+
+So this run cannot separate the rule from the guard. What it does show:
+- Together, the two moved Qwen from whole uncited sections (S1) to near misses, without a single pass.
+- Every rule-plus-guard answer satisfied the guard's "cites 2 or more seen URLs" check, and the judges still failed them all. This is the independent view's point: the guard checks how many sources are cited, while the rubric checks whether each claim is supported.

@@ -28,3 +28,5 @@ Built (task 9):
 ## Measurement
 
 The S1 evidence: the pod's own runpodctl answered "Unauthorized" even to a read of its own pod (2026-12-05), and the Mac-side hard stop deleted that pod cleanly.
+
+S2 run, 2026-12-05 (pod ge0wwzp6yzgwt6): `setup.sh` with `BACKSTOP_MINUTES=195` refused to arm and said so: "BACKSTOP NOT ARMED: runpodctl on this pod cannot read pod ge0wwzp6yzgwt6 (Error: API key not found). The Mac-side hard stop is the only timer." Setup carried on. The Mac-side hard stop was armed for 180 min. The pod was deleted at the end of the run with `hard_stop.sh --now`, which confirmed it was gone, after 2 h 22 min.

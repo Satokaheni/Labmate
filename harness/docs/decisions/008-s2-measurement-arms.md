@@ -27,4 +27,31 @@ The six arms are listed in the README. The fourth cell of the g2 2x2 is the g2 r
 
 ## Measurement
 
-Pending the S2 run.
+S2 run, 2026-12-05: all six arms ran one after another on one pod (RTX A6000, $0.69/h) from 18:21 to 20:06 CST. The pod was up for 2 h 22 min and cost $1.63, inside the $1.40-2.20 projection. Code goals (g1, g3, g4, g5) are valid in every arm; results are in the README and decision 006.
+
+**The g2 measurement broke.** The pod's SearXNG stopped returning results about 40 minutes in, probably because its upstream engines rate-limited the pod's IP. This could not be checked once the pod was gone.
+
+Empty `web_search` results per g2 trial:
+
+| Arm | Empty results |
+|---|---|
+| `s2-qwen-on` | none (0 of 27 searches) |
+| `s2-qwen-g2-rule-only` | 1 of 6 searches each, in t4 and t5 |
+| `s2-qwen-g2-guard-only` | all, or nearly all, in every trial |
+| `s2-qwen-g2-neither` | all |
+| both Gemma arms | all |
+
+`web_search` returned the empty result as a normal "no results", so neither the model nor the bench could tell the backend was down. The guard-only, neither and Gemma g2 cells measure the outage, not the model. Gemma's g2 trials were not judged.
+
+**A context overflow.** Four of the broken-search Qwen g2 trials ended `model_error` with a request of 65.9k-73.8k tokens against the 65,536-token slot. The harness does not keep a research run under the model's context window. The runner's context-overflow exception kept those arms going.
+
+**Judging.** Agreement between the first two judges was 6 of 9 on the trials both read. All 3 disagreements were near misses that one judge passed and the other failed, and a third judge settled each one as a fail.
+
+**Before g2 is measured again:**
+- `web_search` reports a backend failure (no results plus unresponsive engines) as an error.
+- A search health check runs before each g2 trial.
+- Arms run interleaved, trial by trial, so a mid-run failure hits every arm alike.
+- The harness keeps a research run under the context window.
+- g2 gets a graded measure next to pass/fail: per-item results and the share of claims with a supporting citation. At n=5, 0/5 against 0/5 cannot show the change from whole uncited sections to one uncited premise.
+
+When and how to re-measure is Zach's call.

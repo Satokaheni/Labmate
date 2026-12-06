@@ -32,4 +32,18 @@ Built (tasks 2 and 4, plus controller rulings):
 
 ## Measurement
 
-Pending the S2 run.
+S2 run, 2026-12-05 (runs `s2-qwen-on`, `s2-gemma-off` and `s2-gemma-on` at 9e4afd3; one RTX A6000; 5 trials per goal).
+
+- **Qwen3.8-27B, guards on:** 0 verification refusals in the 15 code trials (g1, g4, g5). 13 of 15 passed. The two g1 misses were scope creep: it also fixed the three sibling files, which each carry a `# bug:` comment. Verification played no part. S1 was 15/15, and the intervals overlap.
+- **Gemma 4 26B-A4B:**
+  - Guards off: 15/15.
+  - Guards on: 15/15, with 1 verification refusal. In g1-t1 its last edit was a no-op `edit_file` (old and new text identical) after a passing run. The guard refused, Gemma ran its script again, and finished.
+- **No code trial ended `blocked`** in any arm.
+
+Reading: at n=5 the guard changes no pass rate on either model. It cost one extra turn in 30 guarded code trials.
+
+What the run showed about the rule:
+- In g1-t1, Gemma's ad-hoc test script caught `AssertionError`, printed "Test failed" and still exited 0. Under this rule such a run counts as verified: had Gemma finished after either of its two failing runs, the guard would have allowed it. The run that finally counted did pass. This confirms the independent view's counter-argument: exit 0 proves the code ran, not that it is right.
+- A no-op edit counts as an edit.
+
+Both are S3 questions.

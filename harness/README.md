@@ -78,7 +78,7 @@ An e1 trial is skipped (no result row) when `$LABMATE_BENCH_DIR/e1-base` hasn't 
 
 ### S2 pod run
 
-All six arms run on one pod with both GGUFs from `models.lock` (about 2 pod-hours, about $1.40-2.20, with a 3 h hard stop). It is not run without Zach's go. `<date>` is the run date and `<price>` the pod's hourly price. Each command is run from `harness/`. The fourth cell of the g2 2x2 is the g2 row of `s2-qwen-on`.
+All six arms run on one pod with both GGUFs from `models.lock` (about 2 pod-hours, about $1.40-2.20, with a 3 h hard stop). It ran on 2026-12-05: 2 h 22 min, $1.63 (results below; the g2 cells of four arms are invalid, decision 008). `<date>` is the run date and `<price>` the pod's hourly price. Each command is run from `harness/`. The fourth cell of the g2 2x2 is the g2 row of `s2-qwen-on`.
 
 ```bash
 # Qwen, defaults (all on)
@@ -122,6 +122,11 @@ Each cell is passes out of 5 with the Wilson 95% interval. Run output (answers, 
 | Stage | Model | g1 | g2 | g3 | g4 | g5 | e1 | notes |
 |---|---|---|---|---|---|---|---|---|
 | S1 | Qwen3.8-27B UD-Q4_K_M | 5/5 [0.57, 1.00] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s1-qwen-2026-12-05` at c58c845: llama.cpp b12942, 65,536-token slot, RTX A6000, 19 min. 0 of 168 tool calls failed. g2: every answer leaves some claims uncited (rubric item 2); no source was fabricated. |
+| S2, guards on | Qwen3.8-27B UD-Q4_K_M | 3/5 [0.23, 0.88] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-qwen-on-2026-12-05` at 9e4afd3: llama.cpp b12942, 65,536-token slot, RTX A6000, 29 min. The g1 misses are scope creep (it also fixed the sibling files); no guard was involved. 0 verification refusals, 1 citations refusal. g2 by majority of three blind judges; 2 of 5 failed narrowly. |
+| S2, guards off | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-off-2026-12-05` (`guards.enabled=false`, no prompt rule), 14 min. g2 is invalid: the pod's search backend returned nothing (decision 008). |
+| S2, guards on | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-on-2026-12-05`, 25 min. 1 verification refusal (g1-t1; it ran its check again and passed). g2 is invalid, as above. |
+
+S2's g2 2x2 on Qwen: prompt rule + guard 0/5 (the S2 Qwen row), prompt rule only 0/5, guard only and neither invalid (search was down). See decisions [007](docs/decisions/007-citations-prompt-rule-and-guard.md) and [008](docs/decisions/008-s2-measurement-arms.md).
 
 A difference is claimed only where the intervals separate.
 
