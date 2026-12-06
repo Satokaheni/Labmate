@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 import time
@@ -554,8 +555,6 @@ def test_keyboard_interrupt_marks_the_run_interrupted(tmp_path, monkeypatch):
 
 def _events_db(path: Path, results: list[tuple[str, bool]]) -> None:
     """Write an events.db with one tool_result per (tool name, backend_failure) pair."""
-    import sqlite3
-
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY, kind TEXT, payload TEXT)")
@@ -651,3 +650,48 @@ def test_no_canary_for_a_custom_harness_without_searxng_url(tmp_path, monkeypatc
     run_trials(harness=STUB_GOOD, goals=["g2"], trials=1, out=out)
     (row,) = load_results(out)
     assert row["status"] == "done" and row["canary"] is None
+
+
+def _run_with_store(tmp_path, monkeypatch, make_store):
+    monkeypatch.setattr(
+        runner, "canary", lambda url: {"ok": True, "attempts": 1, "results": 1, "error": None}
+    )
+    real_popen = subprocess.Popen
+
+    def popen(argv, **kw):
+        if "--store" in argv:
+            make_store(Path(argv[argv.index("--store") + 1]))
+        return real_popen(argv, **kw)
+
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    out = tmp_path / "r"
+    run_trials(harness=STUB_GOOD, goals=["g2"], trials=1, out=out, searxng_url="http://x")
+    (row,) = load_results(out)
+    return out, row
+
+
+def test_corrupt_events_db_gives_unknown_counts_not_zero(tmp_path, monkeypatch):
+    def garbage(store):
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_bytes(b"this is not a sqlite database" * 100)
+
+    out, row = _run_with_store(tmp_path, monkeypatch, garbage)
+    assert row["searches"] is None and row["search_failures"] is None
+    assert 0 < len(row["search_count_error"]) <= 200
+    assert row["status"] == "done"
+    assert "1 trial(s) had unreadable event logs; their search counts are unknown" in (
+        summary_text([out])
+    )
+
+
+def test_invalid_json_payload_is_skipped_and_flagged(tmp_path, monkeypatch):
+    def half_bad(store):
+        _events_db(store, [("web_search", True)])
+        conn = sqlite3.connect(store)
+        conn.execute("INSERT INTO events VALUES (9, 'tool_result', '{\"name\": \"web_se')")
+        conn.commit()
+        conn.close()
+
+    _, row = _run_with_store(tmp_path, monkeypatch, half_bad)
+    assert row["searches"] == 1 and row["search_failures"] == 1
+    assert "not valid JSON" in row["search_count_error"]

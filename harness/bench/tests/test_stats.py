@@ -199,3 +199,15 @@ def test_summary_shows_skipped_search_fail_and_compactions(tmp_path):
     assert cell("skipped") == "1"
     assert cell("search fail") == "3"
     assert cell("compactions") == "7"
+
+
+def test_unknown_search_counts_sum_as_zero(tmp_path):
+    rows = [_row(goal="g2", trial=1), _row(goal="g2", trial=2)]
+    rows[0].update(searches=None, search_failures=None, search_count_error="DatabaseError: x")
+    rows[1]["search_failures"] = 2
+    text = summary_text([_write_run(tmp_path / "a", rows)])
+    assert "1 trial(s) had unreadable event logs; their search counts are unknown" in text
+    header = next(ln for ln in text.splitlines() if ln.startswith("goal"))
+    line = next(ln for ln in text.splitlines() if ln.startswith("g2"))
+    end = header.index("search fail") + len("search fail")
+    assert line[:end].split()[-1] == "2"

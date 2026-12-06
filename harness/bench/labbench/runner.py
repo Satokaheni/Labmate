@@ -180,24 +180,41 @@ def _model_provider(config_dir: Path | None, model: str) -> str | None:
 
 
 def _search_counts(store: Path) -> dict:
-    """`web_search` results in a trial's events.db, and how many had `meta.backend_failure`."""
-    searches = failures = 0
+    """`web_search` results in a trial's events.db, and how many had `meta.backend_failure`.
+
+    A db that cannot be read at all (a stale WAL or a mid-write kill after a timeout) gives None
+    counts plus `search_count_error`, never 0: unknown must not read as "no failures". A payload
+    that is not valid JSON is skipped, and the row still gets `search_count_error`.
+    """
+    searches = failures = bad = 0
     if Path(store).is_file():
-        conn = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
         try:
-            for (payload,) in conn.execute("SELECT payload FROM events WHERE kind = 'tool_result'"):
-                event = json.loads(payload)
-                if event.get("name") != "web_search":
-                    continue
-                searches += 1
-                if (event.get("meta") or {}).get("backend_failure"):
-                    failures += 1
-        except sqlite3.OperationalError as e:
+            conn = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+            try:
+                rows = conn.execute("SELECT payload FROM events WHERE kind = 'tool_result'")
+                for (payload,) in rows:
+                    try:
+                        event = json.loads(payload)
+                        name = event.get("name")
+                        failed = (event.get("meta") or {}).get("backend_failure")
+                    except (TypeError, ValueError, AttributeError):
+                        bad += 1
+                        continue
+                    if name == "web_search":
+                        searches += 1
+                        failures += bool(failed)
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
             if "no such table" not in str(e):  # a store with no events (the stub's) counts as 0
-                raise
-        finally:
-            conn.close()
-    return {"searches": searches, "search_failures": failures}
+                error = f"{type(e).__name__}: {e}"[:200]
+                return {"searches": None, "search_failures": None, "search_count_error": error}
+    counts = {"searches": searches, "search_failures": failures}
+    if bad:
+        counts["search_count_error"] = (
+            f"{bad} event payload(s) were not valid JSON and were skipped"
+        )
+    return counts
 
 
 class RunAborted(ValueError):

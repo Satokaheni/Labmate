@@ -155,6 +155,11 @@ def _single_run(path: Path, rows: list[dict]) -> list[str]:
             f"{timeouts:>10}{errors:>8}{blocked:>9}{pending:>9}{refusals:>10}"
             f"{skipped:>9}{search_fail:>13}{compactions:>13}"
         )
+    unreadable = sum(1 for r in rows if r.get("search_count_error"))
+    if unreadable:
+        lines.append(
+            f"{unreadable} trial(s) had unreadable event logs; their search counts are unknown"
+        )
     return lines + [""]
 
 
