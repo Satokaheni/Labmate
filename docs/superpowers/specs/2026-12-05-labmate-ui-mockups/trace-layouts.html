@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Labmate trace layouts mockup</title>
+<style>
+body{margin:0;padding:24px;background:#eef0f3;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:#101215}
+h2{font-size:20px;margin:0 0 6px} .subtitle{color:#5f646b;margin:0 0 16px;font-size:14px}
+.mockup{border-radius:12px;overflow:hidden;background:#fff;border:1px solid #d9dce1}
+.mockup-header{font-size:12px;color:#5f646b;padding:8px 12px;background:#f6f7f8;border-bottom:1px solid #e3e5e8}
+.options{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.option{display:flex;gap:10px;background:#fff;border:1px solid #d9dce1;border-radius:12px;padding:12px;cursor:pointer}
+.option .letter{font-weight:700;color:#6d5df5}.option h3{margin:0 0 4px;font-size:14px}.option p{margin:0;font-size:13px;color:#5f646b}
+</style>
+<script>function toggleSelect(){}</script>
+</head><body>
+<p style="font-size:12px;color:#868a91;margin:0 0 12px">Brainstorm mockup for 2026-12-05-labmate-ui-design.md. Reference only, not product code.</p>
+<h2>Trace tab: which layout answers "why did it fail" and "where did the time go" faster?</h2>
+<p class="subtitle">Same run in both: an e1 engine task on qwen38-27b that ended blocked at its deadline. Click a layout below.</p>
+
+<style>
+.tr{--bg:#fff;--side:#f8f9fa;--surf:#fff;--code:#f6f7f8;--ink:#101215;--ink2:#5f646b;--ink3:#868a91;--line:rgba(0,0,0,.09);--line2:rgba(0,0,0,.14);--hover:rgba(30,40,60,.06);--ok:#22a55a;--warn:#d98a06;--err:#d93636;--acc:#6d5df5;--acc-soft:#efedfe;--tool:#9aa3ad;
+ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--bg);border:.5px solid var(--line2);border-radius:14px;overflow:hidden;font-size:13px}
+.tr .head{height:44px;border-bottom:.5px solid var(--line);display:flex;align-items:center;padding:0 16px;gap:10px}
+.tr .crumb{color:var(--ink3)} .tr .crumb b{color:var(--ink);font-weight:500}
+.tr .tabs{margin-left:auto;display:flex;gap:2px;background:var(--hover);padding:3px;border-radius:9px;font-size:12px}
+.tr .tabs span{padding:3px 9px;border-radius:7px;color:var(--ink2)} .tr .tabs span.on{background:var(--surf);color:var(--ink);box-shadow:0 0 0 .5px var(--line2)}
+.tr .sum{display:flex;flex-wrap:wrap;gap:6px;padding:12px 16px 6px;align-items:center}
+.tr .chip{padding:3px 9px;border-radius:999px;background:var(--hover);color:var(--ink2);font-size:12px}
+.tr .chip.bad{background:color-mix(in srgb,var(--warn) 14%,transparent);color:#9a5d00;font-weight:600}
+
+.tr .mix{margin:6px 16px 10px;height:10px;border-radius:5px;overflow:hidden;display:flex}
+.tr .mix i{display:block;height:100%}
+.tr .legend{display:flex;gap:12px;padding:0 16px 10px;font-size:11.5px;color:var(--ink3)}
+.tr .legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.tr mono,.tr code{font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink2)}
+/* ledger */
+.led .r{display:grid;grid-template-columns:52px 14px 1fr 120px 52px;gap:8px;align-items:center;height:26px;padding:0 16px;color:var(--ink2)}
+.led .r:hover{background:var(--hover)}
+.led .r.sel{background:var(--acc-soft);color:var(--ink)}
+.led .t{font:11px ui-monospace,Menlo,monospace;color:var(--ink3)}
+.led .d{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+.led .d.m{background:var(--acc)} .led .d.e{background:var(--err)} .led .d.w{background:var(--warn)}
+.led .bar{height:6px;border-radius:3px;background:var(--hover);position:relative}
+.led .bar i{position:absolute;left:0;top:0;height:6px;border-radius:3px}
+.led .k{font-size:11px;color:var(--ink3);text-align:right}
+.led .exp{margin:2px 16px 6px 90px;padding:10px 12px;border-radius:12px;background:var(--code);border:.5px solid var(--line);font-size:12.5px;line-height:19px;color:var(--ink2)}
+.led .exp b{color:var(--ink);font-weight:600}
+/* waterfall */
+.wf{display:grid;grid-template-columns:1fr 250px;border-top:.5px solid var(--line)}
+.wf .lanes{padding:10px 12px 14px 16px}
+.wf .axis{display:flex;justify-content:space-between;font:10.5px ui-monospace,Menlo,monospace;color:var(--ink3);margin:0 0 6px 64px}
+.wf .lane{display:grid;grid-template-columns:56px 1fr;gap:8px;align-items:center;height:28px}
+.wf .lane .n{font-size:11.5px;color:var(--ink3)}
+.wf .track{position:relative;height:16px;background:repeating-linear-gradient(90deg,transparent 0 calc(20% - 1px),var(--line) calc(20% - 1px) 20%)}
+.wf .track i{position:absolute;top:2px;height:12px;border-radius:3px}
+.wf .track i.sel{outline:2px solid var(--ink);outline-offset:1px}
+.wf .track b{position:absolute;top:-1px;width:2px;height:18px;background:var(--warn)}
+.wf .insp{border-left:.5px solid var(--line);padding:12px 14px;background:var(--side);font-size:12.5px;line-height:19px;color:var(--ink2)}
+.wf .insp h4{margin:0 0 6px;font-size:13px;color:var(--ink)}
+.wf .insp .box{background:var(--surf);border:.5px solid var(--line);border-radius:10px;padding:8px 10px;margin:6px 0}
+</style>
+
+<div class="stack">
+<div class="mockup">
+<div class="mockup-header">A. Step ledger: every step in order, with inline time and token bars; click a step to unfold it</div>
+<div class="mockup-body" style="padding:0">
+<div class="tr led">
+  <div class="head"><span class="crumb">optcg-ai engine / <b>e1 trial 2: re-implement apply_damage</b></span><div class="tabs"><span>Chat</span><span class="on">Trace</span></div></div>
+  <div class="sum"><span class="chip bad">Blocked: deadline (45 min)</span><span class="chip">44:58</span><span class="chip">23 model calls</span><span class="chip">61 tool calls · 7 failed</span><span class="chip">2 guard refusals</span><span class="chip">412k in · 38k out · 21k thinking</span></div>
+  <div class="mix"><i style="width:58%;background:var(--acc)"></i><i style="width:34%;background:var(--tool)"></i><i style="width:8%;background:var(--warn)"></i></div>
+  <div class="legend"><span><i style="background:var(--acc)"></i>model 26m</span><span><i style="background:var(--tool)"></i>tools 15m (cargo test 11m)</span><span><i style="background:var(--warn)"></i>retries &amp; stalls 3.6m</span></div>
+  <div class="r"><span class="t">+0:04</span><span class="d m"></span><span>Model call 1 · planned the change</span><span class="bar"><i style="width:22%;background:var(--acc)"></i></span><span class="k">14k</span></div>
+  <div class="r"><span class="t">+0:41</span><span class="d"></span><span>find_symbol <code>apply_damage</code></span><span class="bar"><i style="width:3%;background:var(--tool)"></i></span><span class="k">—</span></div>
+  <div class="r"><span class="t">+0:44</span><span class="d"></span><span>read_file <code>crates/core/src/combat.rs</code></span><span class="bar"><i style="width:2%;background:var(--tool)"></i></span><span class="k">—</span></div>
+  <div class="r"><span class="t">+6:10</span><span class="d"></span><span>edit_file <code>combat.rs</code> +38 −0</span><span class="bar"><i style="width:2%;background:var(--tool)"></i></span><span class="k">—</span></div>
+  <div class="r sel"><span class="t">+6:12</span><span class="d e"></span><span>run_tests <code>cargo test -p core</code> · 2 failed</span><span class="bar"><i style="width:70%;background:var(--err)"></i></span><span class="k">—</span></div>
+  <div class="exp"><b>combat::tests::damage_over_life</b> left: 3, right: 2 at combat.rs:412<br><b>combat::tests::counter_blocks</b> panicked: index out of bounds at combat.rs:388<br><span style="color:var(--ink3)">Model's next thought:</span> "the counter step must run before damage…"</div>
+  <div class="r"><span class="t">+18:30</span><span class="d w"></span><span>Loop guard: same edit and same failure 3 times, nudged</span><span class="bar"><i style="width:0"></i></span><span class="k">—</span></div>
+  <div class="r"><span class="t">+31:02</span><span class="d w"></span><span>Verification guard sent finish back</span><span class="bar"><i style="width:0"></i></span><span class="k">—</span></div>
+  <div class="r"><span class="t">+44:58</span><span class="d e"></span><span>Ended: blocked at deadline. Done: counter step. Not done: 1 test still fails</span><span class="bar"><i style="width:0"></i></span><span class="k">—</span></div>
+</div></div></div>
+
+<div class="mockup" style="margin-top:18px">
+<div class="mockup-header">B. Waterfall + inspector: time runs left to right in lanes; click a bar to inspect it on the right</div>
+<div class="mockup-body" style="padding:0">
+<div class="tr">
+  <div class="head"><span class="crumb">optcg-ai engine / <b>e1 trial 2: re-implement apply_damage</b></span><div class="tabs"><span>Chat</span><span class="on">Trace</span></div></div>
+  <div class="sum"><span class="chip bad">Blocked: deadline (45 min)</span><span class="chip">44:58</span><span class="chip">23 model calls</span><span class="chip">61 tool calls · 7 failed</span><span class="chip">2 guard refusals</span><span class="chip">412k in · 38k out · 21k thinking</span></div>
+  <div class="wf">
+    <div class="lanes">
+      <div class="axis"><span>0m</span><span>9m</span><span>18m</span><span>27m</span><span>36m</span><span>45m</span></div>
+      <div class="lane"><span class="n">Model</span><div class="track"><i style="left:0;width:6%;background:var(--acc)"></i><i style="left:9%;width:4%;background:var(--acc)"></i><i style="left:16%;width:3%;background:var(--acc)"></i><i style="left:28%;width:5%;background:var(--acc)"></i><i style="left:44%;width:9%;background:var(--acc)"></i><i style="left:58%;width:4%;background:var(--acc)"></i><i style="left:70%;width:7%;background:var(--acc)"></i><i style="left:86%;width:6%;background:var(--acc)"></i></div></div>
+      <div class="lane"><span class="n">Tools</span><div class="track"><i style="left:6%;width:1%;background:var(--tool)"></i><i class="sel" style="left:13.5%;width:9%;background:var(--err)"></i><i style="left:19%;width:1%;background:var(--tool)"></i><i style="left:33%;width:8%;background:var(--err)"></i><i style="left:53%;width:4%;background:var(--tool)"></i><i style="left:62%;width:7%;background:var(--err)"></i><i style="left:77%;width:8%;background:var(--tool)"></i></div></div>
+      <div class="lane"><span class="n">Guards</span><div class="track"><b style="left:41%"></b><b style="left:69%"></b></div></div>
+      <div class="lane"><span class="n">Tokens</span><div class="track"><i style="left:0;width:6%;background:color-mix(in srgb,var(--acc) 35%,transparent);height:5px;top:9px"></i><i style="left:9%;width:4%;background:color-mix(in srgb,var(--acc) 45%,transparent);height:7px;top:7px"></i><i style="left:28%;width:5%;background:color-mix(in srgb,var(--acc) 55%,transparent);height:9px;top:5px"></i><i style="left:44%;width:9%;background:color-mix(in srgb,var(--acc) 70%,transparent);height:11px;top:3px"></i><i style="left:70%;width:7%;background:color-mix(in srgb,var(--acc) 85%,transparent);height:12px;top:2px"></i><i style="left:86%;width:6%;background:var(--acc);height:13px;top:1px"></i></div></div>
+      <div class="legend" style="padding:10px 0 0 64px"><span><i style="background:var(--acc)"></i>model call</span><span><i style="background:var(--tool)"></i>tool ok</span><span><i style="background:var(--err)"></i>tool failed</span><span><i style="background:var(--warn)"></i>guard</span></div>
+    </div>
+    <div class="insp"><h4>run_tests · cargo test -p core</h4>+6:12 · 4m 10s · <span style="color:var(--err)">2 failed</span>
+      <div class="box"><b>damage_over_life</b> left: 3, right: 2<br><span style="color:var(--ink3)">combat.rs:412</span></div>
+      <div class="box"><b>counter_blocks</b> index out of bounds<br><span style="color:var(--ink3)">combat.rs:388</span></div>
+      <span style="color:var(--ink3)">Next thought:</span> "the counter step must run before damage…"</div>
+  </div>
+</div></div></div>
+</div>
+
+<div class="options" style="margin-top:18px">
+  <div class="option" data-choice="ledger" onclick="toggleSelect(this)"><div class="letter">A</div><div class="content"><h3>Step ledger</h3><p>Reads like the chat, top to bottom. Failures and guards stand out in order. Time is a bar per row, plus one "where time went" strip on top.</p></div></div>
+  <div class="option" data-choice="waterfall" onclick="toggleSelect(this)"><div class="letter">B</div><div class="content"><h3>Waterfall + inspector</h3><p>Time is the main axis, so slow steps and stalls jump out. Reading the story step by step means clicking bars.</p></div></div>
+  <div class="option" data-choice="both" onclick="toggleSelect(this)"><div class="letter">C</div><div class="content"><h3>Ledger with a waterfall strip</h3><p>A on the page, with a compact version of B's lanes pinned above it; clicking a bar scrolls the ledger to that step.</p></div></div>
+</div>
+</body></html>
