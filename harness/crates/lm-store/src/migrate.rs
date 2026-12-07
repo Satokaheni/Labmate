@@ -62,35 +62,44 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool, StoreError> {
     .map_err(sql("look for table"))
 }
 
-/// Copies a schema-0 file to `<file>.schema0.bak` before it changes. A racing open that
-/// already wrote the copy is fine.
+/// Copies a schema-0 file to `<file>.schema0.bak` before it changes. The copy is written to a
+/// unique temp file and published with a hard link, so `<file>.schema0.bak` only ever names a
+/// complete copy. A racing open that publishes first is fine.
 fn back_up(conn: &Connection, path: &Path) -> Result<(), StoreError> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".schema0.bak");
-    let bak = PathBuf::from(name);
+    let bak = with_suffix(path, ".schema0.bak");
     if bak.exists() {
         return Ok(());
     }
-    match conn.execute("VACUUM INTO ?1", [bak.to_string_lossy().as_ref()]) {
-        Ok(_) => Ok(()),
-        Err(source) if is_racing_copy(&source) => Ok(()),
-        Err(source) => {
-            // A partial copy must not pass for a finished backup on the next open.
-            let _ = std::fs::remove_file(&bak);
-            Err(StoreError::Sqlite {
-                context: "back up schema 0",
+    // Unique per process and per call: clock resolution alone can repeat within one process.
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = with_suffix(
+        path,
+        &format!(".schema0.bak.{}-{call}.tmp", std::process::id()),
+    );
+    let result = match conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()]) {
+        Ok(_) => match std::fs::hard_link(&tmp, &bak) {
+            Ok(()) => Ok(()),
+            // Another open published first. Only a regular file counts as its complete copy.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && bak.is_file() => Ok(()),
+            Err(source) => Err(StoreError::Io {
+                context: "publish schema 0 backup",
                 source,
-            })
-        }
-    }
+            }),
+        },
+        Err(source) => Err(StoreError::Sqlite {
+            context: "back up schema 0",
+            source,
+        }),
+    };
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
-/// True only when the copy failed because a racing open already wrote the backup file.
-fn is_racing_copy(err: &rusqlite::Error) -> bool {
-    matches!(
-        err,
-        rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.contains("output file already exists")
-    )
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 /// Gives each session with no conversation its own one-turn conversation. A no-op once done.
@@ -149,24 +158,4 @@ fn backfill(tx: &Transaction) -> Result<(), StoreError> {
         .map_err(sql("link backfilled session"))?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_already_exists_error_counts_as_a_racing_copy() {
-        let exists = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(1),
-            Some("output file already exists".into()),
-        );
-        let full = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(13),
-            Some("database or disk is full".into()),
-        );
-        assert!(is_racing_copy(&exists));
-        assert!(!is_racing_copy(&full));
-        assert!(!is_racing_copy(&rusqlite::Error::InvalidQuery));
-    }
 }

@@ -36,6 +36,12 @@ pub enum StoreError {
         "store schema {found} is newer than this labmate understands ({known}); use a newer labmate"
     )]
     NewerSchema { found: u32, known: u32 },
+    #[error("file error ({context}): {source}")]
+    Io {
+        context: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("store lock poisoned")]
     Poisoned,
 }
@@ -159,6 +165,26 @@ fn now() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Switches the file to WAL. SQLite returns BUSY for this switch without calling the busy
+/// handler, so two first opens can race; retry for the same 5 s the busy timeout allows.
+fn set_wal(conn: &Connection) -> Result<(), StoreError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(5000);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if matches!(
+                    err.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(sql("journal_mode")(e)),
+        }
+    }
+}
+
 fn parse_payload(text: &str) -> Result<serde_json::Value, StoreError> {
     serde_json::from_str(text).map_err(|source| StoreError::Json {
         context: "parse payload",
@@ -171,8 +197,7 @@ impl Store {
         let mut conn = Connection::open(path).map_err(sql("open"))?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))
             .map_err(sql("busy_timeout"))?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(sql("journal_mode"))?;
+        set_wal(&conn)?;
         migrate::migrate(&mut conn, path)?;
         Ok(Store {
             conn: Mutex::new(conn),

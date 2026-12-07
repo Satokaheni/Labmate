@@ -166,7 +166,8 @@ fn an_existing_backup_does_not_block_the_migration() {
 fn a_failed_backup_fails_the_open_and_leaves_the_store_at_schema_0() {
     let (d, p) = temp_db();
     schema_0_store(&p);
-    // A dangling symlink: the backup path looks absent, yet the copy cannot create its target.
+    // A dangling symlink: the backup path looks absent, so the copy runs, but nothing real is
+    // published there, so the open must fail rather than skip the backup.
     let backup = d.path().join("events.db.schema0.bak");
     std::os::unix::fs::symlink(d.path().join("missing/dir/copy.db"), &backup).unwrap();
 
@@ -175,8 +176,8 @@ fn a_failed_backup_fails_the_open_and_leaves_the_store_at_schema_0() {
         .expect("a failed backup must fail the open");
     assert!(matches!(
         err,
-        StoreError::Sqlite {
-            context: "back up schema 0",
+        StoreError::Io {
+            context: "publish schema 0 backup",
             ..
         }
     ));
@@ -270,6 +271,65 @@ fn migration_runs_once_when_two_opens_race() {
     let store = Store::open(&p).unwrap();
     assert_eq!(store.conversations().unwrap().len(), 3);
     assert_eq!(store.schema_version().unwrap(), 1);
+}
+
+#[test]
+fn racing_opens_of_a_wal_store_keep_one_complete_backup() {
+    const SESSIONS: usize = 2000;
+    for iteration in 0..30 {
+        let (d, p) = temp_db();
+        {
+            let conn = Connection::open(&p).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.execute_batch(S3_SCHEMA).unwrap();
+            conn.execute_batch("BEGIN").unwrap();
+            for i in 0..SESSIONS {
+                s3_session(
+                    &conn,
+                    &format!("01wal{i:021}"),
+                    "goal",
+                    &[(1, "goal", json!({"goal": "goal", "workspace": "/w"}))],
+                );
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+
+        let barrier = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let (p, barrier) = (p.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Store::open(&p).map(|s| s.conversations().unwrap().len())
+                })
+            })
+            .collect();
+        for h in handles {
+            let count = h
+                .join()
+                .unwrap()
+                .unwrap_or_else(|e| panic!("iteration {iteration}: open failed: {e}"));
+            assert_eq!(count, SESSIONS, "iteration {iteration}");
+        }
+
+        let backup = d.path().join("events.db.schema0.bak");
+        let old = Connection::open(&backup).unwrap();
+        let version: i64 = old
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        let sessions: i64 = old
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 0, "iteration {iteration}");
+        assert_eq!(sessions as usize, SESSIONS, "iteration {iteration}");
+
+        let leftovers: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "iteration {iteration}: {leftovers:?}");
+    }
 }
 
 #[test]
