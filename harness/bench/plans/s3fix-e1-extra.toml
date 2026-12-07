@@ -1,0 +1,8 @@
+# e1 re-measure, part B: 3 more S3-on trials after part A (s3fix-e1.toml), for 10 S3-on in all.
+model = "qwen38-27b"
+seed = 3
+trials = 3
+
+[[arm]]
+name = "s3fix-qwen-on-extra"
+goals = ["e1"]

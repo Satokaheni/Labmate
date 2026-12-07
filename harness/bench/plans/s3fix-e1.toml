@@ -1,0 +1,17 @@
+# e1 re-measure after the loop-guard fix (b557c9a), Qwen only (Zach's go: "10 + 7 trials").
+# Part A, run first: 7 S3-on and 7 S2-config e1 trials, interleaved. The S2-config arm is
+# unchanged by the fix (context management off), so its trials pool with s3-qwen-s2config's 3.
+# Part B (s3fix-e1-extra.toml) adds 3 S3-on trials, for 10 per arm. From harness/:
+#   python bench/run.py matrix bench/plans/s3fix-e1.toml --runs-dir bench/runs --date <date> ...
+model = "qwen38-27b"
+seed = 2
+trials = 7
+
+[[arm]]
+name = "s3fix-qwen-on"
+goals = ["e1"]
+
+[[arm]]
+name = "s3fix-qwen-s2config"
+goals = ["e1"]
+sets_file = "s2-config.sets"
