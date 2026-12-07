@@ -120,6 +120,8 @@ pub struct TrimReport {
     pub masked_args: usize,
     /// Paths (from the `read_paths` map) of the masked `read_file` and `read_symbol` results.
     pub unread_paths: Vec<String>,
+    /// Call ids of the masked tool results, oldest first.
+    pub masked_calls: Vec<String>,
     pub estimate_after: u64,
 }
 
@@ -186,6 +188,7 @@ pub fn trim(
         masked_results: 0,
         masked_args: 0,
         unread_paths: Vec::new(),
+        masked_calls: Vec::new(),
         estimate_after: 0,
     };
 
@@ -220,6 +223,7 @@ pub fn trim(
             report.unread_paths.push(p.clone());
         }
         *content = stub;
+        report.masked_calls.push(call_id.clone());
         report.masked_results += 1;
     }
 

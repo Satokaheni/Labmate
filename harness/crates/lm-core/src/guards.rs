@@ -154,6 +154,9 @@ pub enum LoopSignal {
     Stop(String),
 }
 
+/// A loop signature: tool name, arguments (canonical JSON), result hash and edit epoch.
+type Signature = (String, String, u64, u64);
+
 /// Per-goal guard state. One value per goal.
 pub struct Guards {
     cfg: GuardConfig,
@@ -171,11 +174,13 @@ pub struct Guards {
     /// A `web_fetch` succeeded or a `web_search` returned results.
     got_source: bool,
     seen_urls: HashSet<String>,
-    /// How often each (tool, arguments, result) signature has come up this goal.
     /// Bumped by every successful write or edit; part of every other tool's loop signature, so
     /// the same failing `run_tests` after a new edit is progress, not a loop.
     epoch: u64,
-    signatures: HashMap<(String, String, u64, u64), u32>,
+    /// How many calls with each signature are still in the model's view this goal.
+    signatures: HashMap<Signature, u32>,
+    /// Each counted call's signature, by call id, so `forget_call` can take it out again.
+    calls: HashMap<String, Signature>,
     markers: Vec<Regex>,
     /// The latest `shell` run that exited 0 and would have verified, but printed failure text:
     /// the matched line. Cleared by the next verification attempt or an edit that changes a file.
@@ -230,6 +235,7 @@ impl Guards {
             seen_urls: HashSet::new(),
             epoch: 0,
             signatures: HashMap::new(),
+            calls: HashMap::new(),
             markers: cfg
                 .failure_markers
                 .iter()
@@ -289,6 +295,18 @@ impl Guards {
         ))
     }
 
+    /// Stops counting a call toward the loop guard: compaction took its result out of view, so
+    /// calling it again is not a repeat. An unknown or already forgotten id changes nothing.
+    /// A loop whose copies never pile up in view (one result big enough to set off compaction
+    /// every turn) only gets nudges; the iteration and time limits end it.
+    pub fn forget_call(&mut self, call_id: &str) {
+        if let Some(key) = self.calls.remove(call_id)
+            && let Some(n) = self.signatures.get_mut(&key)
+        {
+            *n = n.saturating_sub(1);
+        }
+    }
+
     /// Makes the model read `path` again before it edits it (its earlier read was masked).
     pub fn forget_read(&mut self, path: &str) {
         if let Some(p) = resolve_in_workspace(&self.workspace, path)
@@ -344,8 +362,15 @@ impl Guards {
         std::mem::take(&mut self.events)
     }
 
-    /// Records a finished tool call (never `finish`). Returns a loop signal when the run is stuck.
-    pub fn observe(&mut self, name: &str, args: &Value, out: &ToolOutput) -> Option<LoopSignal> {
+    /// Records a finished tool call (never `finish`), by its call id. Returns a loop signal when
+    /// the run is stuck.
+    pub fn observe(
+        &mut self,
+        call_id: &str,
+        name: &str,
+        args: &Value,
+        out: &ToolOutput,
+    ) -> Option<LoopSignal> {
         if !self.cfg.enabled {
             return None;
         }
@@ -358,12 +383,13 @@ impl Guards {
         if edit && !out.is_error && changed(out) {
             self.epoch += 1;
         }
-        self.observe_loop(name, args, out, edit)
+        self.observe_loop(call_id, name, args, out, edit)
     }
 
     /// Counts the call's signature: tool name, arguments (canonical JSON) and a hash of the result.
     fn observe_loop(
         &mut self,
+        call_id: &str,
         name: &str,
         args: &Value,
         out: &ToolOutput,
@@ -376,6 +402,7 @@ impl Guards {
         out.content.hash(&mut h);
         let epoch = if edit { 0 } else { self.epoch };
         let key = (name.to_string(), args.to_string(), h.finish(), epoch);
+        self.calls.insert(call_id.to_string(), key.clone());
         let n = {
             let c = self.signatures.entry(key).or_insert(0);
             *c += 1;

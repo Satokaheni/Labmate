@@ -14,17 +14,22 @@ fn guards(cfg: GuardConfig) -> Guards {
 
 fn write(g: &mut Guards, path: &str) {
     let out = ToolOutput::ok("wrote");
-    g.observe("write_file", &json!({"path": path, "content": "x"}), &out);
+    g.observe(
+        "c",
+        "write_file",
+        &json!({"path": path, "content": "x"}),
+        &out,
+    );
 }
 
 fn tests_run(g: &mut Guards, passed: bool) {
     let out = ToolOutput::ok("ran").with_meta(json!({"passed": passed, "exit_code": 0}));
-    g.observe("run_tests", &json!({}), &out);
+    g.observe("c", "run_tests", &json!({}), &out);
 }
 
 fn shell(g: &mut Guards, command: &str, exit_code: Value) {
     let out = ToolOutput::ok("out").with_meta(json!({"exit_code": exit_code, "timed_out": false}));
-    g.observe("shell", &json!({"command": command}), &out);
+    g.observe("c", "shell", &json!({"command": command}), &out);
 }
 
 fn refused(v: &Verdict) -> bool {
@@ -93,8 +98,13 @@ fn disabled_guards_always_allow() {
     });
     write(&mut g, "a.py");
     assert!(
-        g.observe("write_file", &json!({"path": "b.py"}), &ToolOutput::ok(""))
-            .is_none()
+        g.observe(
+            "c",
+            "write_file",
+            &json!({"path": "b.py"}),
+            &ToolOutput::ok("")
+        )
+        .is_none()
     );
     assert_eq!(g.check_finish("done"), Verdict::Allow);
 }
@@ -140,6 +150,7 @@ fn refusal_message_and_block_at_max_refusals() {
 fn failed_edits_and_failed_shell_do_not_count() {
     let mut g = guards(GuardConfig::default());
     g.observe(
+        "c",
         "write_file",
         &json!({"path": "a.py"}),
         &ToolOutput::err("no"),
@@ -186,6 +197,7 @@ fn patterns() -> Vec<Regex> {
 
 fn search(g: &mut Guards, content: &str) {
     g.observe(
+        "c",
         "web_search",
         &json!({"query": "q"}),
         &ToolOutput::ok(content),
@@ -193,7 +205,12 @@ fn search(g: &mut Guards, content: &str) {
 }
 
 fn fetch(g: &mut Guards, url: &str) {
-    g.observe("web_fetch", &json!({"url": url}), &ToolOutput::ok("page"));
+    g.observe(
+        "c",
+        "web_fetch",
+        &json!({"url": url}),
+        &ToolOutput::ok("page"),
+    );
 }
 
 #[test]
@@ -328,6 +345,7 @@ fn failed_fetch_is_not_a_seen_url() {
     let mut g = Guards::new(&GuardConfig::default(), "what is X?", Path::new("/tmp/ws"));
     fetch(&mut g, "https://a.org/one");
     g.observe(
+        "c",
         "web_fetch",
         &json!({"url": "https://b.org/two"}),
         &ToolOutput::err("HTTP 404"),
@@ -458,11 +476,13 @@ fn sh_extension_is_not_an_interpreter() {
 fn failed_web_call_does_not_trigger_citations() {
     let mut g = Guards::new(&GuardConfig::default(), "tidy up", Path::new("/tmp/ws"));
     g.observe(
+        "c",
         "web_fetch",
         &json!({"url": "https://a.org/one"}),
         &ToolOutput::err("HTTP 500"),
     );
     g.observe(
+        "c",
         "web_search",
         &json!({"query": "q"}),
         &ToolOutput::err("down"),
@@ -540,6 +560,7 @@ fn loop_cfg() -> GuardConfig {
 
 fn read_same(g: &mut Guards) -> Option<lm_core::guards::LoopSignal> {
     g.observe(
+        "c",
         "read_file",
         &json!({"path": "a.txt"}),
         &ToolOutput::ok("same"),
@@ -571,7 +592,10 @@ fn same_call_with_changing_result_is_not_a_loop() {
     let mut g = guards(loop_cfg());
     for i in 0..5 {
         let out = ToolOutput::ok(format!("Fri Dec {i}"));
-        assert_eq!(g.observe("shell", &json!({"command": "date"}), &out), None);
+        assert_eq!(
+            g.observe("c", "shell", &json!({"command": "date"}), &out),
+            None
+        );
     }
 }
 
@@ -581,9 +605,9 @@ fn argument_key_order_does_not_change_the_signature() {
     let out = ToolOutput::ok("x");
     let a: Value = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
     let b: Value = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
-    g.observe("t", &a, &out);
-    g.observe("t", &b, &out);
-    assert!(g.observe("t", &a, &out).is_some());
+    g.observe("c", "t", &a, &out);
+    g.observe("c", "t", &b, &out);
+    assert!(g.observe("c", "t", &a, &out).is_some());
 }
 
 #[test]
@@ -608,12 +632,17 @@ fn run_tests_after_each_new_edit_is_not_a_loop() {
     for i in 0..4 {
         let w = ToolOutput::ok("wrote");
         g.observe(
+            "c",
             "edit_file",
             &json!({"path": "a.py", "old": format!("v{i}"), "new": format!("v{}", i + 1)}),
             &w,
         );
         let out = ToolOutput::ok("1 failed").with_meta(json!({"passed": false, "exit_code": 1}));
-        assert_eq!(g.observe("run_tests", &json!({}), &out), None, "run {i}");
+        assert_eq!(
+            g.observe("c", "run_tests", &json!({}), &out),
+            None,
+            "run {i}"
+        );
     }
 }
 
@@ -623,16 +652,53 @@ fn identical_repeated_writes_are_still_a_loop() {
     let mut g = guards(loop_cfg());
     let args = json!({"path": "a.py", "content": "x"});
     let out = ToolOutput::ok("wrote");
-    assert_eq!(g.observe("write_file", &args, &out), None);
-    assert_eq!(g.observe("write_file", &args, &out), None);
+    assert_eq!(g.observe("c", "write_file", &args, &out), None);
+    assert_eq!(g.observe("c", "write_file", &args, &out), None);
     assert!(matches!(
-        g.observe("write_file", &args, &out),
+        g.observe("c", "write_file", &args, &out),
         Some(LoopSignal::Nudge(_))
     ));
     assert!(matches!(
-        g.observe("write_file", &args, &out),
+        g.observe("c", "write_file", &args, &out),
         Some(LoopSignal::Stop(_))
     ));
+}
+
+fn read_as(g: &mut Guards, id: &str) -> Option<lm_core::guards::LoopSignal> {
+    g.observe(
+        id,
+        "read_file",
+        &json!({"path": "a.txt"}),
+        &ToolOutput::ok("same"),
+    )
+}
+
+#[test]
+fn a_forgotten_call_no_longer_counts_toward_a_loop() {
+    use lm_core::guards::LoopSignal;
+    let mut g = guards(loop_cfg());
+    assert_eq!(read_as(&mut g, "r1"), None);
+    assert_eq!(read_as(&mut g, "r2"), None);
+    // Compaction took r1's result out of view, so reading the file again is not a repeat.
+    g.forget_call("r1");
+    assert_eq!(read_as(&mut g, "r3"), None);
+    // r2 and r3 are still in view: a third visible copy nudges.
+    assert!(matches!(read_as(&mut g, "r4"), Some(LoopSignal::Nudge(_))));
+}
+
+#[test]
+fn forgetting_a_call_twice_or_an_unknown_call_changes_nothing() {
+    use lm_core::guards::LoopSignal;
+    let mut g = guards(loop_cfg());
+    g.forget_call("nope");
+    assert_eq!(read_as(&mut g, "r1"), None);
+    assert_eq!(read_as(&mut g, "r2"), None);
+    g.forget_call("r1");
+    g.forget_call("r1");
+    g.forget_call("nope");
+    // Only r1 left the count: r2 and r3 make 2, and r4 makes 3.
+    assert_eq!(read_as(&mut g, "r3"), None);
+    assert!(matches!(read_as(&mut g, "r4"), Some(LoopSignal::Nudge(_))));
 }
 
 const VERIFYING: &[(&str, &str, &str)] = &[
@@ -786,7 +852,7 @@ fn command_verifies_rule_directly() {
 
 fn shell_out(g: &mut Guards, command: &str, output: &str) {
     let out = ToolOutput::ok(output).with_meta(json!({"exit_code": 0, "timed_out": false}));
-    g.observe("shell", &json!({"command": command}), &out);
+    g.observe("c", "shell", &json!({"command": command}), &out);
 }
 
 #[test]
@@ -797,6 +863,7 @@ fn no_op_write_does_not_reset_verification() {
     let noop = ToolOutput::ok("unchanged: a.py already has this content")
         .with_meta(json!({"changed": false}));
     g.observe(
+        "c",
         "write_file",
         &json!({"path": "a.py", "content": "x"}),
         &noop,
@@ -809,6 +876,7 @@ fn no_op_write_is_not_an_edit() {
     let mut g = guards(GuardConfig::default());
     let noop = ToolOutput::ok("unchanged").with_meta(json!({"changed": false}));
     g.observe(
+        "c",
         "write_file",
         &json!({"path": "a.py", "content": "x"}),
         &noop,
@@ -885,7 +953,7 @@ fn refusal_text_reverts_when_a_later_run_is_not_a_marker_hit() {
     write(&mut g, "calc.py");
     shell_out(&mut g, "python3 calc.py", "Test failed\n");
     let out = ToolOutput::ok("boom").with_meta(json!({"exit_code": 1, "timed_out": false}));
-    g.observe("shell", &json!({"command": "python3 calc.py"}), &out);
+    g.observe("c", "shell", &json!({"command": "python3 calc.py"}), &out);
     let Verdict::Refuse { message, .. } = g.check_finish("done") else {
         panic!("expected a refusal");
     };
@@ -968,7 +1036,7 @@ mod read_before_edit {
 
     fn read_file(g: &mut Guards, path: &str) {
         let out = ToolOutput::ok("contents");
-        g.observe("read_file", &json!({"path": path}), &out);
+        g.observe("c", "read_file", &json!({"path": path}), &out);
     }
 
     /// Stands in for the tool: runs `write_file` against the disk, then reports it to the guards.
@@ -978,7 +1046,7 @@ mod read_before_edit {
             return Some(msg);
         }
         std::fs::write(dir.join(path), content).unwrap();
-        g.observe("write_file", &args, &ToolOutput::ok("wrote"));
+        g.observe("c", "write_file", &args, &ToolOutput::ok("wrote"));
         None
     }
 
@@ -988,7 +1056,7 @@ mod read_before_edit {
             return Some(msg);
         }
         std::fs::write(dir.join(path), new).unwrap();
-        g.observe("edit_file", &args, &ToolOutput::ok("edited"));
+        g.observe("c", "edit_file", &args, &ToolOutput::ok("edited"));
         None
     }
 
@@ -1020,7 +1088,7 @@ mod read_before_edit {
             .call(args.clone(), &ctx)
             .await;
         assert!(!out.is_error, "{}", out.content);
-        g.observe("read_symbol", &args, &out);
+        g.observe("c", "read_symbol", &args, &out);
         assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
     }
 
@@ -1130,7 +1198,7 @@ mod read_before_edit {
     fn read_symbol_counts_as_a_read_via_its_meta_path() {
         let (dir, mut g) = setup(GuardConfig::default());
         let out = ToolOutput::ok("fn").with_meta(json!({"path": "a.py"}));
-        g.observe("read_symbol", &json!({"name": "f"}), &out);
+        g.observe("c", "read_symbol", &json!({"name": "f"}), &out);
         assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
     }
 
@@ -1138,6 +1206,7 @@ mod read_before_edit {
     fn failed_read_does_not_count_and_missing_target_is_left_to_the_tool() {
         let (dir, mut g) = setup(GuardConfig::default());
         g.observe(
+            "c",
             "read_file",
             &json!({"path": "a.py"}),
             &ToolOutput::err("boom"),

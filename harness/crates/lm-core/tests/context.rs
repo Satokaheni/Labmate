@@ -170,6 +170,14 @@ fn trim_reports_the_paths_of_masked_reads() {
 }
 
 #[test]
+fn trim_reports_the_call_ids_of_masked_results() {
+    let mut h = history_of(4);
+    let report = trim(&mut h, 2, 1, 0, &size, &HashMap::new());
+    assert_eq!(report.masked_results, 3);
+    assert_eq!(report.masked_calls, vec!["c0", "c1", "c2"]);
+}
+
+#[test]
 fn trimmed_history_keeps_every_tool_call_answered() {
     let mut h = history_of(8);
     let before_len = h.len();
@@ -791,6 +799,89 @@ async fn masked_read_is_forgotten_by_read_before_edit() {
 }
 
 #[tokio::test]
+async fn rereading_a_masked_result_is_not_a_loop() {
+    // The S3 e1 pattern: trims mask a read, the model reads the file again as the stub says,
+    // four times in all. Only reads still in view count toward the loop guard.
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "line\n".repeat(400)).unwrap();
+    let mut script = Vec::new();
+    for r in 0..4 {
+        script.push(with_call_id(
+            calls(&[("read_file", "{\"path\":\"a.txt\"}")]),
+            &format!("rd{r}"),
+        ));
+        for i in 0..5 {
+            script.push(with_call_id(
+                calls(&[("big_tool", &format!("{{\"n\":{}}}", r * 5 + i))]),
+                &format!("t{r}_{i}"),
+            ));
+        }
+    }
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let loop_events: Vec<_> = env
+        .timeline(&r)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Guard && e.payload["guard"] == "loop")
+        .collect();
+    assert!(loop_events.is_empty(), "{loop_events:?}");
+    // Each earlier read was a stub by the time the model asked for the file again.
+    let reqs = model.requests();
+    for k in 1..4 {
+        let prev = format!("rd{}", k - 1);
+        let shown = reqs[k * 6]
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                Message::ToolResult {
+                    call_id, content, ..
+                } if *call_id == prev => Some(content.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert!(shown.starts_with(STUB_PREFIX), "{prev}: {shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeat_still_in_view_after_a_trim_still_stops() {
+    // The tiny file's reads are shorter than a stub, so no trim masks them. A trim between the
+    // second and third read must not reset their count: the fourth read stops the run.
+    let env = Env::new();
+    std::fs::write(env.ws().join("a.txt"), "same").unwrap();
+    let read = |i: usize| {
+        with_call_id(
+            calls(&[("read_file", "{\"path\":\"a.txt\"}")]),
+            &format!("rd{i}"),
+        )
+    };
+    let mut script: Vec<_> = (0..6).map(big).collect();
+    script.extend([read(0), read(1)]);
+    script.extend((6..12).map(big));
+    script.extend([read(2), read(3), read(4)]);
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Blocked);
+    assert!(
+        r.answer.contains("loop: read_file repeated 4 times"),
+        "{}",
+        r.answer
+    );
+    // A trim pass ran after rd1's result and before rd2 (requests 8 and 14).
+    let reqs = model.requests();
+    assert!(stubs(&reqs[14]) > stubs(&reqs[8]));
+}
+
+#[tokio::test]
 async fn masked_first_read_does_not_forget_a_visible_reread() {
     let env = Env::new();
     std::fs::write(
@@ -925,6 +1016,60 @@ fn summarizing(env: &Env, model: FakeModel, c: HarnessConfig) -> Agent {
 /// The goal message's text once a summary has replaced the earlier turns.
 fn summarized_goal() -> String {
     format!("goal\n\n{SUMMARY_LABEL}\n{SUMMARY_TEXT}")
+}
+
+#[tokio::test]
+async fn repeating_a_call_a_summary_replaced_is_not_a_loop() {
+    // Turns 0, 1, 14 and 15 make the same call. A summary replaces turns 0 and 1 before turn 14,
+    // so only two copies are ever in view.
+    let env = Env::new();
+    let same = |i: usize| {
+        with_text(
+            with_call_id(
+                calls(&[("big_tool", "{\"n\":99,\"chars\":2}")]),
+                &format!("t{i}"),
+            ),
+            &"y".repeat(1000),
+        )
+    };
+    let mut script: Vec<_> = (0..16)
+        .map(|i| {
+            if (2..14).contains(&i) {
+                chatty(i)
+            } else {
+                same(i)
+            }
+        })
+        .collect();
+    script.push(finish("done"));
+    let model = FakeModel::new(script)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT));
+    let r = summarizing(&env, model.clone(), cfg())
+        .run("goal", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.summaries >= 1);
+    let loop_events: Vec<_> = env
+        .timeline(&r)
+        .into_iter()
+        .filter(|e| e.kind == EventKind::Guard && e.payload["guard"] == "loop")
+        .collect();
+    assert!(loop_events.is_empty(), "{loop_events:?}");
+    let turns: Vec<ChatRequest> = model
+        .requests()
+        .into_iter()
+        .filter(|q| q.max_tokens.is_none())
+        .collect();
+    for id in ["t0", "t1"] {
+        assert!(
+            !turns[14]
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::ToolResult { call_id, .. } if call_id == id)),
+            "{id} still in view at turn 14"
+        );
+    }
 }
 
 #[tokio::test]

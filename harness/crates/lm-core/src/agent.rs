@@ -659,7 +659,7 @@ impl Agent {
                 }
             }
         } else if let Some(args) = &observed {
-            let signal = guards.observe(&tc.name, args, &out);
+            let signal = guards.observe(&tc.id, &tc.name, args, &out);
             for (guard, action, message) in guards.drain_events() {
                 log_guard(log, guard, action, &message);
             }
@@ -907,6 +907,9 @@ impl CtxRun<'_> {
             for p in &report.unread_paths {
                 guards.forget_read(p);
             }
+            for id in &report.masked_calls {
+                guards.forget_call(id);
+            }
             place_note(history, &self.facts.note(count_masked(history)));
             stats.compactions += 1;
             report.estimate_after = self.estimate(history);
@@ -959,6 +962,13 @@ impl CtxRun<'_> {
         // skips stage 2. The trim already ran, and `check_fits` still guards the window.
         let applied = summary_chars > 0 && summary_chars < replaced_chars;
         if applied {
+            let removed: Vec<String> = history[self.goal_start + 1..keep_from]
+                .iter()
+                .filter_map(|m| match m {
+                    Message::ToolResult { call_id, .. } => Some(call_id.clone()),
+                    _ => None,
+                })
+                .collect();
             let unread = replace_with_summary(
                 history,
                 self.goal_start,
@@ -968,6 +978,9 @@ impl CtxRun<'_> {
             );
             for p in &unread {
                 guards.forget_read(p);
+            }
+            for id in &removed {
+                guards.forget_call(id);
             }
             place_note(history, &self.facts.summary_note());
             stats.summaries += 1;
