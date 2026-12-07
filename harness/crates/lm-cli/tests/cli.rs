@@ -713,3 +713,270 @@ fn run_json_reports_guard_refusals() {
     assert_eq!(v["status"], "done");
     assert_eq!(v["guard_refusals"], 1);
 }
+
+fn set_shell_tools(env: &Env) {
+    set_tools(env, "[\"shell\", \"write_file\", \"list_dir\"]");
+}
+
+fn append_harness(env: &Env, line: &str) {
+    let path = env.config().join("harness.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(line);
+    text.push('\n');
+    std::fs::write(path, text).unwrap();
+}
+
+fn chat_cmd_in(env: &Env, ws: &Path, extra: &[&str]) -> Command {
+    let mut c = env.cmd();
+    c.args(["chat", "--workspace"])
+        .arg(ws)
+        .arg("--config")
+        .arg(env.config())
+        .arg("--store")
+        .arg(env.store())
+        .args(extra);
+    c
+}
+
+fn chat_cmd(env: &Env, extra: &[&str]) -> Command {
+    chat_cmd_in(env, &env.ws(), extra)
+}
+
+fn conversations_cmd(env: &Env) -> Command {
+    let mut c = env.cmd();
+    c.args(["conversations", "--store"]).arg(env.store());
+    c
+}
+
+/// The id a new chat printed as `[conversation {id}]` on stderr.
+fn conversation_id(out: &std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    let start = err
+        .find("[conversation ")
+        .unwrap_or_else(|| panic!("{err}"))
+        + "[conversation ".len();
+    let end = start + err[start..].find(']').unwrap_or_else(|| panic!("{err}"));
+    err[start..end].to_string()
+}
+
+#[test]
+fn run_defaults_to_full_access() {
+    let env = Env::new(
+        5,
+        vec![
+            tool("c1", "shell", json!({"command": "touch marker"})),
+            tool("c2", "finish", json!({"answer": "ok"})),
+        ],
+    );
+    set_shell_tools(&env);
+    let out = env.run_cmd("run the command").output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = stdout_json(&out);
+    assert_eq!(v["status"], "done");
+    assert_eq!(v["tool_calls"], 2);
+    assert!(env.ws().join("marker").exists());
+}
+
+#[test]
+fn run_in_workspace_write_refuses_shell() {
+    let env = Env::new(
+        5,
+        vec![
+            tool("c1", "shell", json!({"command": "touch marker"})),
+            tool("c2", "finish", json!({"answer": "ok"})),
+        ],
+    );
+    set_shell_tools(&env);
+    let mut c = env.run_cmd("run the command");
+    c.args(["--permission", "workspace-write"]);
+    c.output().unwrap();
+    assert!(!env.ws().join("marker").exists());
+    let t = trace(&env);
+    assert!(t.contains("request shell: touch marker"), "{t}");
+    assert!(t.contains("none after"), "{t}");
+}
+
+#[test]
+fn harness_toml_mode_applies_and_the_flag_beats_it() {
+    let env = Env::new(
+        5,
+        vec![
+            tool("c1", "write_file", json!({"path": "a.txt", "content": "x"})),
+            tool("c2", "finish", json!({"answer": "ok"})),
+            tool("c3", "write_file", json!({"path": "b.txt", "content": "y"})),
+            tool("c4", "finish", json!({"answer": "ok"})),
+        ],
+    );
+    append_harness(&env, "permission_mode = \"read-only\"");
+    env.run_cmd("write a").output().unwrap();
+    assert!(!env.ws().join("a.txt").exists());
+
+    let mut c = env.run_cmd("write b");
+    c.args(["--permission", "full-access"]);
+    c.output().unwrap();
+    assert!(env.ws().join("b.txt").exists());
+}
+
+#[test]
+fn chat_defaults_to_workspace_write_without_a_terminal() {
+    let env = Env::new(
+        5,
+        vec![
+            tool("c1", "shell", json!({"command": "touch marker"})),
+            tool("c2", "finish", json!({"answer": "ok"})),
+        ],
+    );
+    set_shell_tools(&env);
+    let out = chat_cmd(&env, &[])
+        .write_stdin("run the command\n/quit\n")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("labmate: no terminal to answer approvals; shell and run_tests will be refused (use --permission full-access to allow them)"),
+        "{err}"
+    );
+    assert!(!env.ws().join("marker").exists());
+}
+
+#[test]
+fn chat_resume_continues_the_conversation() {
+    let env = Env::new(5, vec![text("first answer"), text("second answer")]);
+    let first = chat_cmd(&env, &[])
+        .write_stdin("alpha goal\n/quit\n")
+        .output()
+        .unwrap();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let id = conversation_id(&first);
+    let second = chat_cmd(&env, &["--resume", &id])
+        .write_stdin("beta goal\n/quit\n")
+        .output()
+        .unwrap();
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let err = String::from_utf8_lossy(&second.stderr);
+    assert!(err.contains("resuming \"alpha goal\" (1 turn) in"), "{err}");
+    let reqs = env.requests();
+    assert_eq!(reqs.len(), 2);
+    let msgs = reqs[1]["messages"].to_string();
+    assert!(
+        msgs.contains("alpha goal") && msgs.contains("first answer"),
+        "{msgs}"
+    );
+}
+
+#[test]
+fn chat_resume_latest_and_by_prefix() {
+    let env = Env::new(5, vec![text("one"), text("two"), text("three")]);
+    let first = chat_cmd(&env, &[])
+        .write_stdin("alpha goal\n/quit\n")
+        .output()
+        .unwrap();
+    let id = conversation_id(&first);
+    let latest = chat_cmd(&env, &["--resume", "latest"])
+        .write_stdin("beta goal\n/quit\n")
+        .output()
+        .unwrap();
+    assert_eq!(latest.status.code(), Some(0));
+    let prefix: String = id.chars().take(12).collect();
+    let by_prefix = chat_cmd(&env, &["--resume", &prefix])
+        .write_stdin("gamma goal\n/quit\n")
+        .output()
+        .unwrap();
+    assert_eq!(
+        by_prefix.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&by_prefix.stderr)
+    );
+    let reqs = env.requests();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[1]["messages"].to_string().contains("alpha goal"));
+    assert!(reqs[2]["messages"].to_string().contains("beta goal"));
+    let listed = conversations_cmd(&env).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&listed.stdout).lines().count(), 1);
+}
+
+#[test]
+fn chat_resume_rejects_another_workspace() {
+    let env = Env::new(5, vec![text("one")]);
+    let first = chat_cmd(&env, &[])
+        .write_stdin("alpha goal\n/quit\n")
+        .output()
+        .unwrap();
+    let id = conversation_id(&first);
+    let other = env.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let out = chat_cmd_in(&env, &other, &["--resume", &id])
+        .write_stdin("beta goal\n/quit\n")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains(&format!("conversation {id} works in")),
+        "{err}"
+    );
+    assert!(err.contains("drop --workspace or pass that path"), "{err}");
+}
+
+#[test]
+fn conversations_lists_newest_first() {
+    let env = Env::new(
+        5,
+        vec![
+            tool("c1", "finish", json!({"answer": "a"})),
+            tool("c2", "finish", json!({"answer": "b"})),
+        ],
+    );
+    env.run_cmd("first goal").output().unwrap();
+    env.run_cmd("second goal").output().unwrap();
+    let out = conversations_cmd(&env).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    assert!(lines[0].ends_with("1 turn  second goal"), "{stdout}");
+    assert!(lines[1].ends_with("1 turn  first goal"), "{stdout}");
+}
+
+#[test]
+fn conversations_with_none_says_so() {
+    let env = Env::new(5, vec![text("unused")]);
+    let out = conversations_cmd(&env).output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no conversations"));
+}
+
+#[test]
+fn bad_permission_value_is_a_usage_error() {
+    let env = Env::new(5, vec![text("unused")]);
+    let mut c = env.run_cmd("g");
+    c.args(["--permission", "admin"]);
+    let out = c.output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    for mode in ["read-only", "workspace-write", "full-access"] {
+        assert!(err.contains(mode), "{err}");
+    }
+}

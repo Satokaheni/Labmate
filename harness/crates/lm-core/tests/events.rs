@@ -48,6 +48,7 @@ fn cfg(max_iterations: u32) -> HarnessConfig {
         guards: Default::default(),
         context: Default::default(),
         prompt_rules: vec![],
+        permission_mode: None,
     }
 }
 

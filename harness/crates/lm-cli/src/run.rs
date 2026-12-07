@@ -1,12 +1,14 @@
 //! Shared setup for `run` and `chat`, plus the `run` command itself.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use lm_core::agent::{Agent, RunResult, Status};
 use lm_core::config::load_harness_with;
+use lm_core::conversation::{Conversation, ResumeError};
+use lm_core::permissions::PermissionMode;
 use lm_model::client_for;
 use lm_model::config::load_models;
-use lm_store::Store;
+use lm_store::{ConversationRow, Store};
 use lm_tools::Registry;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -43,17 +45,64 @@ pub struct Common {
     /// Override a harness.toml setting for this run, e.g. `--set guards.citations=false`.
     #[arg(long = "set", value_name = "KEY=VALUE")]
     pub sets: Vec<String>,
+    /// What the run may do without asking: read-only, workspace-write or full-access
+    /// (default: harness.toml's `permission_mode`, else the command's own default).
+    #[arg(long, value_name = "MODE")]
+    pub permission: Option<PermissionMode>,
 }
 
 pub struct Setup {
     pub agent: Agent,
     pub workspace: PathBuf,
+    pub mode: PermissionMode,
+    /// The saved conversation being resumed, if any.
+    pub resumed: Option<ConversationRow>,
 }
 
-pub fn setup(c: &Common) -> Result<Setup, CliError> {
-    let workspace = match &c.workspace {
-        Some(w) => w.clone(),
-        None => std::env::current_dir()?,
+fn open_store(path: &Path) -> Result<Store, CliError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| CliError(format!("cannot create {}: {e}", parent.display())))?;
+    }
+    Store::open(path).map_err(|e| CliError(format!("cannot open store {}: {e}", path.display())))
+}
+
+/// The conversation `key` names: a full id, a unique prefix, or `latest`.
+fn find_conversation(store: &Store, key: &str) -> Result<ConversationRow, ResumeError> {
+    let mut ids = store.resolve_conversation(key)?;
+    let id = match ids.len() {
+        0 => return Err(ResumeError::NotFound(key.to_string())),
+        1 => ids.remove(0),
+        _ => return Err(ResumeError::Ambiguous(key.to_string())),
+    };
+    let (row, _) = store
+        .conversation(&id)?
+        .ok_or_else(|| ResumeError::NotFound(key.to_string()))?;
+    Ok(row)
+}
+
+/// Builds the agent. `default_mode` applies when neither `--permission` nor harness.toml sets
+/// a mode. With `resume`, the conversation is read first: it picks the model when `--model` is
+/// not given, and its workspace when `--workspace` is not given.
+pub fn setup(
+    c: &Common,
+    default_mode: PermissionMode,
+    resume: Option<&str>,
+) -> Result<Setup, CliError> {
+    let store_path = paths::store_path(c.store.clone());
+    let (early_store, resumed) = match resume {
+        Some(key) => {
+            let store = open_store(&store_path)?;
+            let row = find_conversation(&store, key).map_err(|e| CliError(e.to_string()))?;
+            (Some(store), Some(row))
+        }
+        None => (None, None),
+    };
+
+    let workspace = match (&c.workspace, &resumed) {
+        (Some(w), _) => w.clone(),
+        (None, Some(row)) => PathBuf::from(&row.workspace),
+        (None, None) => std::env::current_dir()?,
     };
     if !workspace.is_dir() {
         return Err(CliError(format!(
@@ -62,6 +111,15 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
         )));
     }
     let workspace = workspace.canonicalize().unwrap_or(workspace);
+    if let Some(row) = resumed
+        .as_ref()
+        .filter(|r| c.workspace.is_some() && Path::new(&r.workspace) != workspace.as_path())
+    {
+        return Err(CliError(format!(
+            "conversation {} works in {}; drop --workspace or pass that path",
+            row.id.0, row.workspace
+        )));
+    }
 
     let config_dir = paths::config_dir(c.config.clone());
     let mut cfg = load_harness_with(&config_dir, &c.sets)?;
@@ -69,7 +127,17 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
         cfg.deadline_s = d;
     }
     let models = load_models(&config_dir.join("models.toml"))?;
-    let name = c.model.clone().unwrap_or_else(|| cfg.default_model.clone());
+    let name = match (&c.model, &resumed) {
+        (Some(m), _) => m.clone(),
+        (None, Some(row)) if models.contains_key(&row.model) => row.model.clone(),
+        (None, Some(row)) => {
+            return Err(CliError(format!(
+                "conversation {} used model {}, which models.toml no longer defines; pass --model",
+                row.id.0, row.model
+            )));
+        }
+        (None, None) => cfg.default_model.clone(),
+    };
     let model_cfg = models.get(&name).ok_or_else(|| {
         let known: Vec<&str> = models.keys().map(String::as_str).collect();
         CliError(format!(
@@ -98,14 +166,12 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
         None
     };
     let registry = Registry::checked(&cfg.tools).map_err(CliError)?;
+    let mode = c.permission.or(cfg.permission_mode).unwrap_or(default_mode);
 
-    let store_path = paths::store_path(c.store.clone());
-    if let Some(parent) = store_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| CliError(format!("cannot create {}: {e}", parent.display())))?;
-    }
-    let store = Store::open(&store_path)
-        .map_err(|e| CliError(format!("cannot open store {}: {e}", store_path.display())))?;
+    let store = match early_store {
+        Some(store) => store,
+        None => open_store(&store_path)?,
+    };
 
     let mut agent = Agent::new(client, registry, store, cfg, system_prompt, name)
         .with_model_fingerprint(model_cfg.fingerprint())
@@ -117,7 +183,12 @@ pub fn setup(c: &Common) -> Result<Setup, CliError> {
     if let Some(text) = summary_prompt {
         agent = agent.with_summary_prompt(text);
     }
-    Ok(Setup { agent, workspace })
+    Ok(Setup {
+        agent,
+        workspace,
+        mode,
+        resumed,
+    })
 }
 
 pub fn exit_code(s: Status) -> i32 {
@@ -151,7 +222,7 @@ fn result_json(r: &RunResult) -> Value {
 }
 
 pub async fn run(goal: &str, c: &Common, json_out: bool, cancel: CancellationToken) -> i32 {
-    let s = match setup(c) {
+    let s = match setup(c, PermissionMode::FullAccess, None) {
         Ok(s) => s,
         Err(CliError(msg)) => {
             eprintln!("labmate: {msg}");
@@ -161,7 +232,9 @@ pub async fn run(goal: &str, c: &Common, json_out: bool, cancel: CancellationTok
             return 2;
         }
     };
-    let r = s.agent.run(goal, &s.workspace, cancel).await;
+    // `run` has no one to ask, so every ask is refused (the agent's default approver).
+    let mut conv = Conversation::new(s.workspace.clone(), s.mode);
+    let r = s.agent.run_turn(&mut conv, goal, cancel).await;
     if json_out {
         println!("{}", result_json(&r));
     } else {

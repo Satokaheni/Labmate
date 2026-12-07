@@ -436,3 +436,20 @@ fn context_thresholds_must_satisfy_0_lt_to_lt_at_lt_1() {
         );
     }
 }
+
+#[test]
+fn permission_mode_parses() {
+    use lm_core::permissions::PermissionMode;
+    let dir = minimal_dir();
+    let path = dir.join("harness.toml");
+    let base = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{base}permission_mode = \"read-only\"\n")).unwrap();
+    let h = load_harness(&dir).unwrap();
+    assert_eq!(h.permission_mode, Some(PermissionMode::ReadOnly));
+
+    std::fs::write(&path, format!("{base}permission_mode = \"admin\"\n")).unwrap();
+    let err = load_harness(&dir).unwrap_err().to_string();
+    for mode in ["read-only", "workspace-write", "full-access"] {
+        assert!(err.contains(mode), "{err}");
+    }
+}
