@@ -179,27 +179,29 @@ fn shell(command: &str) -> lm_model::ChatResponse {
     calls(&[("shell", &json!({ "command": command }).to_string())])
 }
 
+/// What the spec's table says for one tool, in the order read only, workspace write, full access.
+fn spec_row(name: &str) -> [Access; 3] {
+    use Access::{Allow, Ask, Refuse};
+    match name {
+        "read_file" | "list_dir" | "glob" | "grep" | "web_search" | "web_fetch" | "find_symbol"
+        | "read_symbol" => [Allow, Allow, Allow],
+        "write_file" | "edit_file" => [Refuse, Allow, Allow],
+        "shell" | "run_tests" | "some_future_tool" => [Refuse, Ask, Allow],
+        other => panic!("no row in the spec table for {other}"),
+    }
+}
+
 #[test]
 fn access_matches_the_spec_table() {
-    use Access::{Allow, Ask, Refuse};
     use PermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
-    let expected = [
-        ("read_file", [Allow, Allow, Allow]),
-        ("write_file", [Refuse, Allow, Allow]),
-        ("edit_file", [Refuse, Allow, Allow]),
-        ("list_dir", [Allow, Allow, Allow]),
-        ("glob", [Allow, Allow, Allow]),
-        ("grep", [Allow, Allow, Allow]),
-        ("shell", [Refuse, Ask, Allow]),
-        ("run_tests", [Refuse, Ask, Allow]),
-        ("web_search", [Allow, Allow, Allow]),
-        ("web_fetch", [Allow, Allow, Allow]),
-        ("find_symbol", [Allow, Allow, Allow]),
-        ("read_symbol", [Allow, Allow, Allow]),
-        ("some_future_tool", [Refuse, Ask, Allow]),
-    ];
     assert_eq!(BUILTIN_NAMES.len(), 12);
-    for (name, [ro, ww, fa]) in expected {
+    let names: Vec<&str> = BUILTIN_NAMES
+        .iter()
+        .copied()
+        .chain(["some_future_tool"])
+        .collect();
+    for name in names {
+        let [ro, ww, fa] = spec_row(name);
         assert_eq!(access(ReadOnly, name), ro, "read-only {name}");
         assert_eq!(access(WorkspaceWrite, name), ww, "workspace-write {name}");
         assert_eq!(access(FullAccess, name), fa, "full-access {name}");
@@ -429,6 +431,30 @@ async fn the_deadline_pauses_while_waiting() {
     let end = env.events(&r, EventKind::End);
     let waited = end[0].payload["stats"]["approval_wait_s"].as_f64().unwrap();
     assert!(waited >= 1.4, "waited {waited}");
+}
+
+#[tokio::test]
+async fn always_on_a_reserved_word_line_does_not_cover_another_line() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![
+        shell("if true; then echo a; fi"),
+        shell("if true; then touch marker; fi"),
+        finish("ok"),
+    ]);
+    let approver = Scripted::new(vec![
+        Some(ApprovalAnswer::AlwaysAllow),
+        Some(ApprovalAnswer::Reject),
+    ]);
+    let agent = env.agent(model, Some(approver.clone()));
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::WorkspaceWrite);
+    agent
+        .run_turn(&mut conv, "goal", CancellationToken::new())
+        .await;
+    assert_eq!(
+        approver.commands(),
+        vec!["if true; then echo a; fi", "if true; then touch marker; fi"]
+    );
+    assert!(!env.ws().join("marker").exists());
 }
 
 #[tokio::test]

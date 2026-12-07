@@ -279,6 +279,7 @@ async fn package_is_refused_for_pytest() {
 #[test]
 fn preview_shows_the_cargo_command() {
     let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
@@ -290,28 +291,29 @@ fn preview_shows_the_cargo_command() {
         dir.path(),
     )
     .unwrap();
-    assert!(
-        preview.starts_with("cargo test --no-fail-fast --message-format=json --manifest-path "),
-        "{preview}"
-    );
-    assert!(
-        preview.ends_with("Cargo.toml -p lm-core agent"),
-        "{preview}"
+    assert_eq!(
+        preview,
+        format!(
+            "cargo test --no-fail-fast --message-format=json --manifest-path {}/Cargo.toml -p lm-core agent",
+            root.display()
+        )
     );
 }
 
 #[test]
 fn preview_shows_the_pytest_command() {
     let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
     let preview =
         lm_tools::command_preview("run_tests", &json!({"filter": "name or other"}), dir.path())
             .unwrap();
-    assert!(preview.starts_with("python3 -m pytest "), "{preview}");
-    assert!(
-        preview.contains(" -q -p no:cacheprovider --junitxml=<report file> -k 'name or other'"),
-        "{preview}"
+    assert_eq!(
+        preview,
+        format!(
+            "python3 -m pytest {} -q -p no:cacheprovider --junitxml=<report file> -k 'name or other'",
+            root.display()
+        )
     );
-    assert!(!preview.contains("labmate-junit"), "{preview}");
 }
 
 #[test]

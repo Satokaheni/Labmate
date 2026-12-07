@@ -164,6 +164,13 @@ const WRAPPERS: [&str; 22] = [
     "su", "env", "xargs", "timeout", "nohup", "nice", "time", "command", "builtin", "watch",
 ];
 
+/// Shell reserved words. As a first word they shape the line, so the line cannot be checked
+/// by its first words.
+const RESERVED: [&str; 19] = [
+    "!", "{", "}", "if", "then", "elif", "else", "fi", "for", "select", "while", "until", "do",
+    "done", "case", "esac", "function", "coproc", "in",
+];
+
 /// The first word of each command in a shell line, or `None` when the line cannot be checked
 /// that way: a substitution, a subshell, a redirection to a file, a leading assignment, a
 /// wrapper, or an empty command.
@@ -213,23 +220,21 @@ pub fn shell_words(command: &str) -> Option<Vec<String>> {
                 i += 1;
             }
             '$' | '`' | '(' | ')' => return None,
-            '<' | '>' => {
-                // Only a file-descriptor duplication (`2>&1`) is allowed; any other redirection
-                // reads or writes a file.
-                let digits_only = word
-                    .as_deref()
-                    .is_none_or(|w| w.chars().all(|d| d.is_ascii_digit()));
-                if !(digits_only && chars.get(i + 1) == Some(&'&')) {
-                    return None;
-                }
-                let target = chars.get(i + 2)?;
-                if !target.is_ascii_digit() {
+            '<' => return None,
+            '>' => {
+                // Only the exact `2>&1`, ending at a word boundary, is allowed. Any other
+                // redirection can write a file (`>&1x`, `>&1/../e`, `1>&2`).
+                let boundary = chars
+                    .get(i + 3)
+                    .is_none_or(|c| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '\n'));
+                let is_2_to_1 = word.as_deref() == Some("2")
+                    && chars.get(i + 1) == Some(&'&')
+                    && chars.get(i + 2) == Some(&'1')
+                    && boundary;
+                if !is_2_to_1 {
                     return None;
                 }
                 i += 2;
-                while chars.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
-                    i += 1;
-                }
                 word = None;
             }
             '&' | '|' | ';' | '\n' => {
@@ -249,7 +254,11 @@ pub fn shell_words(command: &str) -> Option<Vec<String>> {
     let mut firsts = Vec::with_capacity(segments.len());
     for seg in &segments {
         let first = seg.first()?;
-        if first.is_empty() || is_assignment(first) || WRAPPERS.contains(&first.as_str()) {
+        if first.is_empty()
+            || is_assignment(first)
+            || RESERVED.contains(&first.as_str())
+            || WRAPPERS.contains(&basename(first))
+        {
             return None;
         }
         firsts.push(first.clone());
@@ -263,6 +272,11 @@ fn flush(word: &mut Option<String>, segments: &mut [Vec<String>]) {
     {
         seg.push(w);
     }
+}
+
+/// The text after the last `/`, so `/usr/bin/sudo` is `sudo`.
+fn basename(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
 }
 
 /// `NAME=value` as the first word sets a variable rather than running a command.
@@ -321,8 +335,55 @@ mod tests {
             "timeout 5 cargo test",
             "",
             "cargo test &&",
+            "for i in 1 2 3; do cargo test; done",
+            "for i in 1; do rm -rf x; done",
+            "if true; then echo a; fi",
+            "if true; then rm -rf x; fi",
+            "{ echo a; }",
+            "{ rm -rf x; }",
+            "! grep -q a b",
+            "! rm -rf x",
+            "/bin/bash -c 'x'",
+            "/usr/bin/sudo make",
+            "/usr/bin/env FOO=1 x",
+            "echo hi >&1x",
+            "echo hi 2>&1x",
+            "echo hi >&1/../e",
+            "echo hi 1>&2",
+            "echo hi >&2",
+            "echo hi &>out",
         ] {
             assert_eq!(shell_words(line), None, "{line:?}");
         }
+    }
+
+    #[test]
+    fn reserved_words_and_launcher_paths_are_not_first_words() {
+        // Pairs that would otherwise share their first words.
+        for (a, b) in [
+            (
+                "for i in 1 2 3; do cargo test; done",
+                "for i in 1; do rm -rf x; done",
+            ),
+            ("if true; then echo a; fi", "if true; then rm -rf x; fi"),
+            ("{ echo a; }", "{ rm -rf x; }"),
+            ("! grep -q a b", "! rm -rf x"),
+        ] {
+            assert_eq!(shell_words(a), None, "{a:?}");
+            assert_eq!(shell_words(b), None, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_exact_stderr_to_stdout_redirect_is_allowed() {
+        assert_eq!(shell_words("cargo test 2>&1"), words(&["cargo"]));
+        assert_eq!(
+            shell_words("cargo test 2>&1 | tail -5"),
+            words(&["cargo", "tail"])
+        );
+        assert_eq!(
+            shell_words("cargo test 2>&1; echo"),
+            words(&["cargo", "echo"])
+        );
     }
 }
