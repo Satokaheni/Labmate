@@ -1,10 +1,11 @@
-//! `labmate chat`: goals from stdin, one history across them.
+//! `labmate chat`: goals from stdin, one conversation across them.
 
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_util::sync::CancellationToken;
 
 use crate::run::{CliError, Common, exit_code, setup};
 use lm_core::agent::Status;
+use lm_core::conversation::Conversation;
 
 pub async fn chat(c: &Common, cancel: CancellationToken) -> i32 {
     let s = match setup(c) {
@@ -15,7 +16,7 @@ pub async fn chat(c: &Common, cancel: CancellationToken) -> i32 {
         }
     };
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(s.workspace.clone());
     loop {
         eprint!("> ");
         let line = tokio::select! {
@@ -37,10 +38,7 @@ pub async fn chat(c: &Common, cancel: CancellationToken) -> i32 {
         if goal.is_empty() {
             continue;
         }
-        let r = s
-            .agent
-            .run_in(&mut history, goal, &s.workspace, cancel.clone())
-            .await;
+        let r = s.agent.run_turn(&mut conv, goal, cancel.clone()).await;
         println!("{}", r.answer);
         if r.status == Status::Cancelled {
             return exit_code(r.status);

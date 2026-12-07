@@ -14,8 +14,10 @@ lm-store = { path = "../lm-store" }
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

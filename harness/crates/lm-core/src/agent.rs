@@ -1,14 +1,14 @@
 //! The agent loop: one goal as a series of model calls and tool calls, every step logged.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use lm_model::{
     ChatRequest, ChatResponse, Finish, Message, ModelClient, ModelError, ToolCall, ToolSpec, Usage,
 };
-use lm_store::{EventKind, SessionId, Store, title_from_goal};
+use lm_store::{ConversationId, EventKind, SessionId, Store, StoreError, title_from_goal};
 use lm_tools::{Registry, ToolCtx, ToolOutput, cap};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -18,6 +18,7 @@ use crate::context::{
     Estimator, Facts, Limits, NOT_RUN, TrimReport, count_masked, kept_turns_start, place_note,
     replace_with_summary, request_chars, summary_request, trim,
 };
+use crate::conversation::{self, Conversation, ResumeError};
 use crate::finish;
 use crate::guards::{Guards, LoopSignal, Verdict};
 
@@ -64,6 +65,8 @@ pub struct RunResult {
     pub status: Status,
     pub answer: String,
     pub session: SessionId,
+    /// The conversation this turn belongs to; `None` if the store could not create it.
+    pub conversation: Option<ConversationId>,
     pub stats: RunStats,
 }
 
@@ -238,49 +241,63 @@ impl Agent {
         names.join(", ")
     }
 
+    /// One goal as a conversation of one turn.
     pub async fn run(&self, goal: &str, ws: &Path, cancel: CancellationToken) -> RunResult {
-        let mut history = Vec::new();
-        self.run_in(&mut history, goal, ws, cancel).await
+        let mut conv = Conversation::new(ws.to_path_buf());
+        self.run_turn(&mut conv, goal, cancel).await
     }
 
-    /// Chat mode: runs `goal` on top of `history`, which keeps growing across calls.
-    pub async fn run_in(
+    /// Resumes a saved conversation. `key` is `latest`, an id, or a prefix of one. The
+    /// conversation's sessions still running after its last saved turn are marked interrupted.
+    pub fn resume(&self, key: &str) -> Result<Conversation, ResumeError> {
+        let mut ids = self.store.resolve_conversation(key)?;
+        let id = match ids.len() {
+            0 => return Err(ResumeError::NotFound(key.to_string())),
+            1 => ids.remove(0),
+            _ => return Err(ResumeError::Ambiguous(key.to_string())),
+        };
+        let (row, saved) = self
+            .store
+            .conversation(&id)?
+            .ok_or_else(|| ResumeError::NotFound(key.to_string()))?;
+        let Some(text) = saved else {
+            return Err(ResumeError::NoHistory(id.0));
+        };
+        let history = conversation::decode(&text).map_err(|error| ResumeError::Corrupt {
+            id: id.0.clone(),
+            error,
+        })?;
+        self.store.mark_interrupted(&id, row.turns)?;
+        Ok(Conversation::resumed(
+            id,
+            PathBuf::from(row.workspace),
+            history,
+            row.turns,
+        ))
+    }
+
+    /// One turn of `conv`: `goal` on top of its history. The history is saved to the store when
+    /// the turn ends, whatever the status.
+    pub async fn run_turn(
         &self,
-        history: &mut Vec<Message>,
+        conv: &mut Conversation,
         goal: &str,
-        ws: &Path,
         cancel: CancellationToken,
     ) -> RunResult {
         let started = Instant::now();
-        if history.is_empty() {
-            history.push(Message::System {
+        let ws = conv.workspace.clone();
+        if conv.history.is_empty() {
+            conv.history.push(Message::System {
                 text: self
                     .system_prompt
                     .replace("{tools}", &self.tool_list())
                     .replace("{workspace}", &ws.display().to_string()),
             });
         }
-        let goal_start = history.len();
-        history.push(Message::User { text: goal.into() });
+        let goal_start = conv.history.len();
+        conv.history.push(Message::User { text: goal.into() });
 
-        // Interim: one conversation per call. Task 2 keeps a conversation across turns.
-        let session = match self
-            .store
-            .new_conversation(
-                &title_from_goal(goal),
-                &ws.display().to_string(),
-                &self.model_name,
-            )
-            .and_then(|conv| {
-                self.store
-                    .new_session(&conv, 1, goal, &self.model_name, &self.config_hash())
-            }) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("warning: could not create session in the event log ({e})");
-                SessionId(String::new())
-            }
-        };
+        let session = self.open_turn(conv, goal);
         let log = Log {
             store: &self.store,
             session: &session,
@@ -307,12 +324,12 @@ impl Agent {
             usage: Usage::default(),
             elapsed_s: 0.0,
         };
-        let mut guards = Guards::new(&self.cfg.guards, goal, ws);
+        let mut guards = Guards::new(&self.cfg.guards, goal, &ws);
         let outcome = self
             .drive(
-                history,
+                &mut conv.history,
                 goal_start,
-                ws,
+                &ws,
                 &cancel,
                 started,
                 &log,
@@ -320,6 +337,7 @@ impl Agent {
                 &mut guards,
             )
             .await;
+        let history = &conv.history;
         let (status, answer) = match outcome {
             Ok(answer) => (Status::Done, answer),
             Err(Stop::Cancelled) => {
@@ -364,14 +382,91 @@ impl Agent {
                 },
             }),
         );
-        if let Err(e) = self.store.finish(&session, status.as_str()) {
-            log.warn_once(&e);
-        }
+        self.end_turn(conv, &session, status, &log);
         RunResult {
             status,
             answer,
             session,
+            conversation: conv.id().cloned(),
             stats,
+        }
+    }
+
+    /// Starts the turn's session. The conversation's row is created on its first turn. A store
+    /// failure warns on stderr and gives an empty session id, so the run goes on unlogged.
+    fn open_turn(&self, conv: &mut Conversation, goal: &str) -> SessionId {
+        if conv.id().is_none() {
+            match self.store.new_conversation(
+                &title_from_goal(goal),
+                &conv.workspace.display().to_string(),
+                &self.model_name,
+            ) {
+                Ok(id) => conv.set_id(id),
+                Err(e) => {
+                    eprintln!("warning: could not create conversation in the event log ({e})")
+                }
+            }
+        }
+        let started = conv.id().cloned().map(|id| {
+            self.store.new_session(
+                &id,
+                conv.turns + 1,
+                goal,
+                &self.model_name,
+                &self.config_hash(),
+            )
+        });
+        match started {
+            Some(Ok(session)) => session,
+            Some(Err(e)) => {
+                eprintln!("warning: could not create session in the event log ({e})");
+                SessionId(String::new())
+            }
+            None => SessionId(String::new()),
+        }
+    }
+
+    /// Ends the turn in the store and saves the history with it. The turn counts only once it is
+    /// saved, so a turn that failed to save, or lost a race with another writer, leaves the count
+    /// as the store has it. A store failure warns once; a lost race warns every time.
+    fn end_turn(
+        &self,
+        conv: &mut Conversation,
+        session: &SessionId,
+        status: Status,
+        log: &Log<'_>,
+    ) {
+        match conv.id().cloned() {
+            Some(id) => {
+                let saved = conversation::encode(&conv.history)
+                    .map_err(|source| StoreError::Json {
+                        context: "serialize history",
+                        source,
+                    })
+                    .and_then(|text| {
+                        self.store.finish_turn(
+                            session,
+                            status.as_str(),
+                            &id,
+                            conv.turns,
+                            &self.model_name,
+                            &text,
+                        )
+                    });
+                match saved {
+                    Ok(true) => conv.turns += 1,
+                    Ok(false) => eprintln!(
+                        "warning: conversation {} was continued elsewhere during this turn; this turn is in the store (labmate trace {}) but not in the conversation's saved history",
+                        id.0, session.0
+                    ),
+                    Err(e) => log.warn_once(&e),
+                }
+            }
+            None => {
+                if let Err(e) = self.store.finish(session, status.as_str()) {
+                    log.warn_once(&e);
+                }
+            }
         }
     }
 
