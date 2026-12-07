@@ -123,6 +123,22 @@ These are the build's rulings and findings. Each one changes or tightens a call 
 
 ## Measurement
 
-Measurement: pending the S2.5 run (Qwen g1-g5 against S3's Qwen config).
+The baseline is S3 at 7a46574: `s3-qwen-on-2026-12-06` for g1 and g3-g5, and `s3-qwen-g2b-on-2026-12-06` for g2 (the second search regime). The rule: no goal drops by 2 or more passes out of 5 against that baseline. The run was Zach's go, with its projection (about 2 pod hours, about $1.40 at $0.69/h).
 
-The baseline is S3 at 7a46574: `s3-qwen-on-2026-12-06` for g1 and g3-g5, and `s3-qwen-g2b-on-2026-12-06` for g2 (the second search regime). The rule: no goal drops by 2 or more passes out of 5 against that baseline. The run itself is Zach's go, with its projection (about 2 pod hours, about $1.40 at $0.69/h).
+Measured 2026-12-07 at 9df87e3, before decision 010's loop-guard fix: run `s25-qwen-on-2026-12-07`, on an RTX A6000 with the same llama.cpp build, GGUF and server flags as the baseline. 38 pod minutes, $0.41.
+
+| Goal | S2.5 | S3 baseline |
+|---|---|---|
+| g1 | 5/5 | 5/5 |
+| g2 | 0/5 | 1/5 |
+| g3 | 5/5 | 5/5 |
+| g4 | 5/5 | 5/5 |
+| g5 | 5/5 | 5/5 |
+
+- **The rule holds.** No goal dropped by 2 or more. g2's one-pass drop is inside both intervals ([0.00, 0.43] against [0.04, 0.62]).
+- **g2:** all 5 trials were valid, with no search failures, on bing and brave at `search_interval_ms=3000`, as in the baseline.
+  - Two blind Opus judges each graded all five and agreed on every verdict. Every fail is rubric item 2: a claim its cited source does not support.
+  - The supported share was 0.79, against 0.84.
+  - There were 2 citation refusals (3 in the baseline) and 9 compaction passes (7 in the baseline).
+- **The S2.5 parts ran on the real path.** Every trial's store holds its conversation, with its history and `turns` 1, and guard events still reach the log.
+- **Scope denials:** g1 had none, against 6 in the baseline. Qwen made fewer tool calls (30 against 48 across the five trials) and tried no out-of-scope edits.
