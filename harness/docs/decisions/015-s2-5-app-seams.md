@@ -20,7 +20,7 @@ How should each one work? Calls A-I below are the choices the plan made. For eac
 - DS: an in-process event bus. Each durable event is pushed to listeners. Live token frames are separate and process-local. A client that reconnects repairs gaps from a page keyed by a durable sequence number.
 - PA: one stream over a socket, with a 4,096-event broadcast ring that drops on lag. A client that lost its place takes a new snapshot; there is no replay buffer.
 - CC: one stdout stream of JSON lines per process, with one consumer. The docs state no lag policy.
-- Independent view: a broadcast channel of 4,096 events. The store write stays inline, so every event has its seq. A lagged subscriber re-reads the store from its last seq.
+- Independent view: a `tokio::sync::broadcast` channel owned by the Agent (no size given). The store write stays inline, so every event has its seq. A lagged subscriber re-reads the store from its last seq.
 - Pick: a broadcast channel of 4,096 events on `Agent` (`lm_core::events::STREAM_CAPACITY`). Stored events carry their seq. Deltas are live only. An approval request is stored before the loop waits on it, so a subscriber that catches up still finds it. Lost deltas are replaced by the stored `model_response`.
 
 ### B. History
@@ -48,7 +48,7 @@ How should each one work? Calls A-I below are the choices the plan made. For eac
 - PA: no approvals.
 - CC: rules match the command text. A compound line needs every part allowed, and some wrapper commands are stripped before matching. Bash rules are saved per repository.
 - Independent view: a first-word key for simple commands. Complex lines ask every time. Launchers never get "Always".
-- Pick: a line is covered when every command in it starts with an allowed first word. The line is split outside quotes on `;`, `&&`, `||`, `|`, `&` and newlines. A line that cannot be checked is covered only when it is allowed exactly. "Always" covers the conversation, not the repository. Build detail (stricter than the plan's text) is under "Changes made during the build".
+- Pick: a line is covered when every command in it starts with an allowed first word. The line is split outside quotes on `;`, `&&`, `||`, `|`, `&` and newlines. A line that cannot be split safely is covered only when it is allowed exactly. It is uncheckable when it contains `$`, a backtick, `(` or `)`, `<(` or `>(`, or a `<` or `>` other than `2>&1`; when a command starts with `NAME=value`; or when a command's first word is a launcher: `sh bash zsh dash fish env sudo doas xargs eval exec command nohup nice time timeout watch` (call D's 17), plus the reserved words and bash builtins listed under "Changes made during the build". "Always" covers the conversation, not the repository. Build detail (stricter than the plan's text) is under "Changes made during the build".
 
 ### E. Tools the table does not name
 
@@ -65,8 +65,8 @@ How should each one work? Calls A-I below are the choices the plan made. For eac
 - DS: approval is asked in `tools/pre-execute`, before the execution wrappers that hold the timeouts.
 - PA: not covered.
 - CC: some prompts appear in every mode, even bypass (explicit ask rules, a critical-path `rm`).
-- Independent view: mode refusal, then the guards' before-call checks, then the ask, then the remaining deadline recomputed.
-- Pick: mode refusal, then the guard checks, then the ask. A call a guard denies is never put to the user. A refused or rejected call still goes through loop detection.
+- Independent view: mode refusal, then the guards' before-call checks, then the ask, then the remaining deadline recomputed (the deadline's remaining time is computed after any approval wait).
+- Pick: mode refusal, then the guard checks, then the ask. A call a guard denies is never put to the user. A refused or rejected call still goes through loop detection. A `run_tests` call whose arguments are invalid is not asked about: its approval preview fails, so it runs and fails on its own.
 
 ### G. Resume
 
@@ -102,7 +102,7 @@ These are the build's rulings and findings. Each one changes or tightens a call 
   - A filesystem without hard links (exFAT, some network mounts) cannot open a schema-0 store. It fails safe.
 - **Call D is stricter than written.** Every rule below adds prompts. None covers more than call D does.
   - A command whose first word is a shell reserved word makes the line uncheckable: `! { } if then elif else fi for select while until do done case esac function coproc in [[ ]]`. Why: "Always" on `if true; then echo a; fi` covered `if true; then rm -rf x; fi`.
-  - Launchers are matched by basename, so `/bin/bash` and `\sudo` count. The list is call D's 17 plus `ksh`, `source`, `.`, `su` and `builtin`.
+  - Launchers are matched by basename, so `/bin/bash` and `\sudo` count. The list is call D's 17 (`sh bash zsh dash fish env sudo doas xargs eval exec command nohup nice time timeout watch`) plus `ksh`, `source`, `.`, `su`, `builtin`, `let`, `declare`, `typeset` and `local`: 26 names in all, as `WRAPPERS` in `lm-core/src/permissions.rs` lists them.
   - Every bash builtin is uncheckable except a safe set: `echo cd pwd true false : test [ exit return break continue shift set wait kill type dirs pushd popd times help ulimit umask getopts`. Why: `trap`, `export`/`readonly` with `PS4` and `set -x`, `read 'a[$(…)]'`, `alias`, `[[ 'a[$(…)]' -eq 0 ]]`, `let`, `declare -i`, `printf -v PS4` and `jobs -x` each ran commands on macOS `/bin/sh` (bash 3.2) while the line looked checkable.
   - Redirects: only the exact `2>&1`, followed by a boundary, is allowed. Any other `<` or `>` makes the line uncheckable. Why: `echo hi >&1x` wrote a file, and `>&1/../x` could write outside the workspace.
   - Also uncheckable: any `$`, any `(` or `)`, and any empty segment (such as a trailing `;` or `&`).
@@ -118,7 +118,7 @@ These are the build's rulings and findings. Each one changes or tightens a call 
   - On `Delta::Restart`, drop that attempt's text.
   - If the last attempt fails partway through, no `Restart` and no `model_response` follow. Drop any pending deltas on the next `Stored` event after a `model_request`.
   - A subscriber that stops reading holds up to 4,096 events, and a `model_request` carries the full history. Drop the receiver when you stop reading.
-  - After `Lagged`, re-read the store by seq.
+  - After `Lagged`, re-read the store for each session of the conversation (`Store::conversation_sessions`) from the last seq you saw for that session. `seq` counts within a session.
 
 ## Measurement
 

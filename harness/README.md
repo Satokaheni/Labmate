@@ -67,6 +67,7 @@ labmate chat --resume <id|prefix|latest>             # continues it
 - A conversation keeps its workspace. Without `--workspace`, `--resume` uses the recorded folder. A `--workspace` that differs from it is an error.
 - The model is `--model` if given, else the conversation's model. The model must still be defined in `models.toml`.
 - A conversation whose history was not saved is listed, but it cannot be continued. Such conversations come from sessions recorded before this change, and `labmate trace <id>` shows their events.
+- A conversation can also have no saved history when its first turn never finished. Its row is created when turn 1 starts, and the history is saved only when a turn finishes. If the process dies during turn 1 (a second Ctrl-C, or a backstop kill), the conversation is listed with 0 turns, and `--resume` refuses it with the same message. Every `labmate run` killed before it finishes leaves one, bench trials included. Such a conversation cannot be continued; start a new one.
 - Resuming marks any session of that conversation still recorded as `running` as `interrupted`.
 - Opening a store file from before conversations were added copies it to `<file>.schema0.bak` first, then migrates it. Each old session becomes a one-turn conversation.
 
@@ -118,14 +119,14 @@ let mut events = agent.subscribe();   // before the run starts; earlier events a
 
 It returns a `tokio::sync::broadcast::Receiver<lm_core::events::RunEvent>`. The channel holds 4,096 events (`STREAM_CAPACITY`). The loop never waits for a subscriber.
 
-- `RunEvent::Stored(Arc<StoredEvent>)`: everything the store logs, published after the store write. `seq` is the store sequence number, or `None` if the write failed.
+- `RunEvent::Stored(Arc<StoredEvent>)`: everything the store logs, published after the store write. `seq` is the store sequence number within its session, or `None` if the write failed.
 - `RunEvent::Delta { session, delta }`: live model output (text, reasoning, tool-call starts, restarts). Deltas are never stored.
 
 Rules for a consumer:
 
 - On `Delta::Restart`, drop the text from that attempt. The reply is what comes after the restart.
 - If the last attempt fails partway through, no `Restart` and no `model_response` follow. Drop pending deltas when the next `Stored` event after a `model_request` arrives.
-- A subscriber that falls behind gets `Lagged`. Then re-read the store from the last seq you saw, and go on from there. Lost deltas are replaced by the stored `model_response`.
+- A subscriber that falls behind gets `Lagged`. Then re-read the store for each session of the conversation (`Store::conversation_sessions`) from the last seq you saw for that session, and go on from there. `seq` counts within a session and restarts at 1 in each turn. Lost deltas are replaced by the stored `model_response`.
 - An approval request is stored before the loop waits for an answer. A subscriber that catches up finds the pending request in the store as an `approval` event.
 - A subscriber that stops reading still holds up to 4,096 events, and each `model_request` carries the full history. Drop the receiver when you stop reading.
 
