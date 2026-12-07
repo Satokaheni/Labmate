@@ -2,15 +2,18 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use lm_model::{
-    ChatRequest, ChatResponse, Finish, Message, ModelClient, ModelError, ToolCall, ToolSpec, Usage,
+    ChatRequest, ChatResponse, Delta, Finish, Message, ModelClient, ModelError, ToolCall, ToolSpec,
+    Usage,
 };
 use lm_store::{ConversationId, EventKind, SessionId, Store, StoreError, title_from_goal};
 use lm_tools::{Registry, ToolCtx, ToolOutput, cap};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::config::{ContextConfig, HarnessConfig};
@@ -19,6 +22,7 @@ use crate::context::{
     replace_with_summary, request_chars, summary_request, trim,
 };
 use crate::conversation::{self, Conversation, ResumeError};
+use crate::events::{RunEvent, STREAM_CAPACITY, StoredEvent};
 use crate::finish;
 use crate::guards::{Guards, LoopSignal, Verdict};
 
@@ -80,6 +84,7 @@ pub struct Agent {
     model_fingerprint: String,
     limits: Option<Limits>,
     summary_prompt: Option<String>,
+    events: broadcast::Sender<RunEvent>,
 }
 
 /// The context budget of one run: its settings, and what it keeps across the turns.
@@ -119,17 +124,42 @@ struct Caller<'a> {
 }
 
 /// Event logging that never fails the run: the first store error warns on stderr, later ones are silent.
+/// Every event is also published on the agent's stream, after it is stored.
 struct Log<'a> {
     store: &'a Store,
     session: &'a SessionId,
+    conversation: Option<ConversationId>,
+    turn: u32,
+    events: &'a broadcast::Sender<RunEvent>,
     warned: AtomicBool,
 }
 
 impl Log<'_> {
     fn event(&self, kind: EventKind, payload: Value) {
-        if let Err(e) = self.store.append(self.session, kind, payload) {
-            self.warn_once(&e);
-        }
+        let copy = payload.clone();
+        let seq = match self.store.append(self.session, kind, payload) {
+            Ok(seq) => Some(seq),
+            Err(e) => {
+                self.warn_once(&e);
+                None
+            }
+        };
+        // No receivers is normal; a send never waits.
+        let _ = self.events.send(RunEvent::Stored(Arc::new(StoredEvent {
+            conversation: self.conversation.clone(),
+            session: self.session.clone(),
+            turn: self.turn,
+            seq,
+            kind,
+            payload: copy,
+        })));
+    }
+
+    fn delta(&self, delta: Delta) {
+        let _ = self.events.send(RunEvent::Delta {
+            session: self.session.clone(),
+            delta,
+        });
     }
 }
 
@@ -189,7 +219,22 @@ impl Agent {
             model_fingerprint: String::new(),
             limits: None,
             summary_prompt: None,
+            events: broadcast::channel(STREAM_CAPACITY).0,
         }
+    }
+
+    /// Replaces the live stream's buffer size (default `STREAM_CAPACITY`). A subscriber that
+    /// falls further behind than this lags and misses events; the run is never held up.
+    /// Set it before subscribing.
+    pub fn with_stream_capacity(mut self, n: usize) -> Agent {
+        self.events = broadcast::channel(n.max(1)).0;
+        self
+    }
+
+    /// A live stream of everything the loop stores, in stored order, plus the model's deltas.
+    /// Events sent before this call are not seen.
+    pub fn subscribe(&self) -> broadcast::Receiver<RunEvent> {
+        self.events.subscribe()
     }
 
     /// The stage 2 instruction (`summary.md`). Without it stage 2 is off, and a prompt that
@@ -301,6 +346,9 @@ impl Agent {
         let log = Log {
             store: &self.store,
             session: &session,
+            conversation: conv.id().cloned(),
+            turn: conv.turns + 1,
+            events: &self.events,
             warned: AtomicBool::new(false),
         };
         log.event(
@@ -855,7 +903,7 @@ impl Caller<'_> {
         }
         self.log.event(EventKind::ModelRequest, payload);
         stats.model_calls += 1;
-        let mut on_delta = |_| {};
+        let mut on_delta = |d: Delta| self.log.delta(d);
         let call =
             tokio::time::timeout(remaining, self.model.chat(req, self.cancel, &mut on_delta));
         let resp = match call.await {

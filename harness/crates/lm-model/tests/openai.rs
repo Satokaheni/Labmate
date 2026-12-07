@@ -68,6 +68,7 @@ async fn run(
             Delta::Text(t) => format!("text:{t}"),
             Delta::Reasoning(t) => format!("reasoning:{t}"),
             Delta::ToolCallStart { index, name } => format!("tool:{index}:{name}"),
+            Delta::Restart => "restart".to_string(),
         })
     };
     let r = client.chat(&req(), &cancel, &mut cb).await;
@@ -471,4 +472,26 @@ fn missing_env_key_and_claude_cli_are_config_errors() {
     let mut c = cfg("http://x");
     c.provider = Provider::ClaudeCli;
     assert!(matches!(client_for(&c), Err(ModelError::Config(_))));
+}
+
+#[tokio::test]
+async fn restart_delta_marks_a_retried_attempt() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(sse_resp(sse(
+            &[r#"{"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}"#],
+            true,
+        )))
+        .mount(&server)
+        .await;
+    let (r, seen) = run(&server, &cfg(&server.uri())).await;
+    assert_eq!(r.unwrap().attempts, 2);
+    assert_eq!(seen, ["restart", "text:hi"]);
 }

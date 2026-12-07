@@ -37,6 +37,8 @@ struct State {
     /// take their turn in `script` like any other request.
     summary: Option<ChatResponse>,
     delay: Option<Duration>,
+    /// When set, each model call streams its reply as deltas before answering.
+    deltas: bool,
     /// When set, every response reports `prompt = request chars / divisor`.
     chars_per_token: Option<usize>,
     requests: Vec<ChatRequest>,
@@ -76,6 +78,12 @@ impl FakeModel {
         self.0.lock().unwrap().chars_per_token = Some(n);
         self
     }
+    /// Streams each reply as deltas, as a live model would: `Reasoning`, then `Text`, then one
+    /// `ToolCallStart` per tool call, all before the response returns.
+    pub fn with_deltas(self) -> Self {
+        self.0.lock().unwrap().deltas = true;
+        self
+    }
     pub fn requests(&self) -> Vec<ChatRequest> {
         self.0.lock().unwrap().requests.clone()
     }
@@ -87,9 +95,9 @@ impl ModelClient for FakeModel {
         &self,
         req: &ChatRequest,
         cancel: &CancellationToken,
-        _on_delta: &mut (dyn FnMut(Delta) + Send),
+        on_delta: &mut (dyn FnMut(Delta) + Send),
     ) -> Result<ChatResponse, ModelError> {
-        let (delay, next) = {
+        let (delay, next, deltas) = {
             let mut s = self.0.lock().unwrap();
             s.requests.push(req.clone());
             let summary = s.summary.clone().filter(|_| req.max_tokens.is_some());
@@ -107,12 +115,26 @@ impl ModelClient for FakeModel {
                 let chars = lm_core::context::request_chars(&req.messages, &req.tools);
                 r.usage.prompt = (chars / n) as u64;
             }
-            (s.delay, next)
+            (s.delay, next, s.deltas)
         };
         if let Some(d) = delay {
             tokio::select! {
                 _ = tokio::time::sleep(d) => {}
                 _ = cancel.cancelled() => return Err(ModelError::Cancelled),
+            }
+        }
+        if let (true, Some(Ok(r))) = (deltas, &next) {
+            if let Some(t) = &r.reasoning {
+                on_delta(Delta::Reasoning(t.clone()));
+            }
+            if !r.text.is_empty() {
+                on_delta(Delta::Text(r.text.clone()));
+            }
+            for (index, c) in r.tool_calls.iter().enumerate() {
+                on_delta(Delta::ToolCallStart {
+                    index,
+                    name: c.name.clone(),
+                });
             }
         }
         next.unwrap_or_else(|| Err(ModelError::Config("fake script exhausted".into())))

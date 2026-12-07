@@ -250,6 +250,9 @@ impl ModelClient for ClaudeCliClient {
         let start = Instant::now();
         let mut last = String::new();
         for attempt in 1..=self.max_attempts {
+            if attempt > 1 {
+                on_delta(Delta::Restart);
+            }
             let outcome = match self.attempt(&args, &transcript, cancel).await {
                 Ok(v) => self.parse(&v).map_err(AttemptError::Retry),
                 Err(e) => Err(e),

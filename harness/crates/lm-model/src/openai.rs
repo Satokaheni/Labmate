@@ -164,6 +164,9 @@ impl ModelClient for OpenAiClient {
         let start = Instant::now();
         let mut last = String::new();
         for attempt in 1..=self.max_attempts {
+            if attempt > 1 {
+                on_delta(Delta::Restart);
+            }
             let outcome = tokio::select! {
                 _ = cancel.cancelled() => return Err(ModelError::Cancelled),
                 r = tokio::time::timeout(self.timeout, self.attempt(&body, on_delta)) => r,

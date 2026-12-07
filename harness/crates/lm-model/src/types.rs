@@ -99,5 +99,11 @@ pub struct ChatResponse {
 pub enum Delta {
     Text(String),
     Reasoning(String),
-    ToolCallStart { index: usize, name: String },
+    ToolCallStart {
+        index: usize,
+        name: String,
+    },
+    /// The attempt that streamed the deltas before this failed, and a new attempt starts. Text
+    /// and reasoning from the failed attempt are not part of the reply.
+    Restart,
 }
