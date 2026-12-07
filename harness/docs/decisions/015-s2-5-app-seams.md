@@ -31,6 +31,7 @@ How should each one work? Calls A-I below are the choices the plan made. For eac
 - CC: a JSONL transcript saved as the work goes. Resume restores from the last compaction and the messages after it. An interrupted turn is left as it is.
 - Independent view: one snapshot row per conversation, overwritten in the same transaction that finishes the session. Rebuilding from events was rejected because compaction and nudges are not events.
 - Pick: the full history is saved after every turn, as `{"format": 1, "messages": [...]}`, in the same transaction that finishes the turn's session. This covers blocked, cancelled and failed turns. After a crash, resume starts from the last finished turn and marks the orphaned session `interrupted`. If another process moved the conversation on, the save is skipped with a warning rather than overwriting the newer turn.
+  - A conversation whose first turn never finished resumes from an empty history, and its unfinished session is marked `interrupted`.
 
 ### C. Sessions recorded before this change
 
@@ -48,7 +49,7 @@ How should each one work? Calls A-I below are the choices the plan made. For eac
 - PA: no approvals.
 - CC: rules match the command text. A compound line needs every part allowed, and some wrapper commands are stripped before matching. Bash rules are saved per repository.
 - Independent view: a first-word key for simple commands. Complex lines ask every time. Launchers never get "Always".
-- Pick: a line is covered when every command in it starts with an allowed first word. The line is split outside quotes on `;`, `&&`, `||`, `|`, `&` and newlines. A line that cannot be split safely is covered only when it is allowed exactly. It is uncheckable when it contains `$`, a backtick, `(` or `)`, `<(` or `>(`, or a `<` or `>` other than `2>&1`; when a command starts with `NAME=value`; or when a command's first word is a launcher: `sh bash zsh dash fish env sudo doas xargs eval exec command nohup nice time timeout watch` (call D's 17), plus the reserved words and bash builtins listed under "Changes made during the build". "Always" covers the conversation, not the repository. Build detail (stricter than the plan's text) is under "Changes made during the build".
+- Pick: a line is covered when every command in it starts with an allowed first word. The line is split outside quotes on `;`, `&&`, `||`, `|`, `&` and newlines. A line that cannot be split safely is covered only when it is allowed exactly. It is uncheckable when it contains a `$` or backtick outside single quotes (or inside double quotes), a `(` or `)` outside quotes, `<(` or `>(`, or a `<` or `>` other than `2>&1`; when a command starts with `NAME=value`; or when a command's first word is a launcher: `sh bash zsh dash fish env sudo doas xargs eval exec command nohup nice time timeout watch` (call D's 17), plus the reserved words and bash builtins listed under "Changes made during the build". "Always" covers the conversation, not the repository. Build detail (stricter than the plan's text) is under "Changes made during the build".
 
 ### E. Tools the table does not name
 
@@ -105,7 +106,7 @@ These are the build's rulings and findings. Each one changes or tightens a call 
   - Launchers are matched by basename, so `/bin/bash` and `\sudo` count. The list is call D's 17 (`sh bash zsh dash fish env sudo doas xargs eval exec command nohup nice time timeout watch`) plus `ksh`, `source`, `.`, `su`, `builtin`, `let`, `declare`, `typeset` and `local`: 26 names in all, as `WRAPPERS` in `lm-core/src/permissions.rs` lists them.
   - Every bash builtin is uncheckable except a safe set: `echo cd pwd true false : test [ exit return break continue shift set wait kill type dirs pushd popd times help ulimit umask getopts`. Why: `trap`, `export`/`readonly` with `PS4` and `set -x`, `read 'a[$(…)]'`, `alias`, `[[ 'a[$(…)]' -eq 0 ]]`, `let`, `declare -i`, `printf -v PS4` and `jobs -x` each ran commands on macOS `/bin/sh` (bash 3.2) while the line looked checkable.
   - Redirects: only the exact `2>&1`, followed by a boundary, is allowed. Any other `<` or `>` makes the line uncheckable. Why: `echo hi >&1x` wrote a file, and `>&1/../x` could write outside the workspace.
-  - Also uncheckable: any `$`, any `(` or `)`, and any empty segment (such as a trailing `;` or `&`).
+  - Also uncheckable: a `$` or backtick outside single quotes or inside double quotes, a `(` or `)` outside quotes, and any empty segment (such as a trailing `;` or `&`).
   - Known limits: "Always" on a program such as `awk`, `find`, `sed`, `python`, `make` or `cargo` lets that program run any command through its own arguments. On hosts whose `/bin/sh` is bash 4 or 5 (some Linux), `test -v`, `[ -v`, `unset 'a[…]'`, `printf -v` and `mapfile -C` may run commands. Only bash 3.2 was available to test. Labmate is Mac-only for now.
 - **Terminal approvals.** Lines typed before a question are discarded, with a note, so a typed-ahead `y` or `a` cannot approve an unseen command. A question that cannot be written is a refusal. Residual: a paste of more than 16 lines during a turn can still put a bare `y` or `a` behind the drain.
 

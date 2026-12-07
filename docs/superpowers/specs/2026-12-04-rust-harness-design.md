@@ -297,7 +297,7 @@ Each stage gets its own implementation plan.
 | S4 | new: Qwen g1-g5 + j1 | ~2.5 | ~$2-2.70 |
 | S5 | new: Qwen g1-g5 + p1 | ~2.5 | ~$2-2.70 |
 | S6 | 6 one-change experiments on Qwen g1-g5 at 3 trials each, then the final Qwen + Gemma + e1 run | ~13 | ~$11-14 |
-| **Total** | | **~28** | **~$24-31** (about $35 with reruns) |
+| **Total** | | **~30** | **~$26-32** (about $37 with reruns) |
 
 - **Cap:** $35 for the whole build (my proposal, for Zach to confirm). Each run still gets its own projection, a hard stop and Zach's go.
 - The second model runs only at S3 and S6.

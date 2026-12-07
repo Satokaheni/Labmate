@@ -67,8 +67,8 @@ labmate chat --resume <id|prefix|latest>             # continues it
 - A conversation keeps its workspace. Without `--workspace`, `--resume` uses the recorded folder. A `--workspace` that differs from it is an error.
 - The model is `--model` if given, else the conversation's model. The model must still be defined in `models.toml`.
 - A conversation whose history was not saved is listed, but it cannot be continued. Such conversations come from sessions recorded before this change, and `labmate trace <id>` shows their events.
-- A conversation can also have no saved history when its first turn never finished. Its row is created when turn 1 starts, and the history is saved only when a turn finishes. If the process dies during turn 1 (a second Ctrl-C, or a backstop kill), the conversation is listed with 0 turns, and `--resume` refuses it with the same message. Every `labmate run` killed before it finishes leaves one, bench trials included. Such a conversation cannot be continued; start a new one.
-- Resuming marks any session of that conversation still recorded as `running` as `interrupted`.
+- A conversation whose first turn never finished resumes from an empty history, and its unfinished session is marked interrupted. Its row is created when turn 1 starts and its history is saved only when a turn finishes, so such a conversation is listed with 0 turns. Every `labmate run` killed before it finishes leaves one, bench trials included.
+- Resuming marks a session of that conversation as `interrupted` when it is still `running` and its turn comes after the conversation's saved turns. A refused resume marks nothing.
 - Opening a store file from before conversations were added copies it to `<file>.schema0.bak` first, then migrates it. Each old session becomes a one-turn conversation.
 
 ## Permission modes
@@ -126,6 +126,8 @@ Rules for a consumer:
 
 - On `Delta::Restart`, drop the text from that attempt. The reply is what comes after the restart.
 - If the last attempt fails partway through, no `Restart` and no `model_response` follow. Drop pending deltas when the next `Stored` event after a `model_request` arrives.
+- The `end` event is published before the turn is saved. Read the conversation after `run_turn` returns, not on `end`.
+- Deltas from a summary call are not the reply. A `model_request` with a `purpose` is a summary call. Attribute each delta to the `model_request` before it, and skip the deltas of a request that has a `purpose`.
 - A subscriber that falls behind gets `Lagged`. Then re-read the store for each session of the conversation (`Store::conversation_sessions`) from the last seq you saw for that session, and go on from there. `seq` counts within a session and restarts at 1 in each turn. Lost deltas are replaced by the stored `model_response`.
 - An approval request is stored before the loop waits for an answer. A subscriber that catches up finds the pending request in the store as an `approval` event.
 - A subscriber that stops reading still holds up to 4,096 events, and each `model_request` carries the full history. Drop the receiver when you stop reading.
