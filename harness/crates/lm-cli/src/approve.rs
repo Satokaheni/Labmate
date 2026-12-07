@@ -53,26 +53,53 @@ pub struct TerminalApprover {
 impl Approver for TerminalApprover {
     async fn ask(&self, req: &ApprovalRequest) -> Option<ApprovalAnswer> {
         let mut lines = self.lines.lock().await;
-        prompt(req, &mut lines, &mut std::io::stderr()).await
+        ask_fresh(req, &mut lines, &mut std::io::stderr()).await
     }
 }
 
+/// Drops every line queued before this question, then asks. A line typed earlier, such as an
+/// answer meant for an earlier question or a goal sent during a turn, cannot answer a question
+/// the person has not seen.
+pub async fn ask_fresh<W: Write>(
+    req: &ApprovalRequest,
+    lines: &mut mpsc::Receiver<String>,
+    out: &mut W,
+) -> Option<ApprovalAnswer> {
+    let mut dropped = 0;
+    while lines.try_recv().is_ok() {
+        dropped += 1;
+    }
+    if dropped > 0 {
+        let note = writeln!(
+            out,
+            "(ignored {dropped} line(s) typed before this question)"
+        );
+        if note.and_then(|()| out.flush()).is_err() {
+            return None;
+        }
+    }
+    prompt(req, lines, out).await
+}
+
 /// Writes the question and reads answers until one is known. Anything else asks again. End of
-/// input is `None`.
+/// input is `None`. If the question cannot be written, nothing is read and the answer is `None`.
 pub async fn prompt<W: Write>(
     req: &ApprovalRequest,
     lines: &mut mpsc::Receiver<String>,
     out: &mut W,
 ) -> Option<ApprovalAnswer> {
     loop {
-        let _ = write!(
+        let shown = write!(
             out,
             "Allow {} `{}` in {}? [y]es once, [n]o, [a]lways in this conversation: ",
             req.tool,
             req.command,
             req.folder.display()
-        );
-        let _ = out.flush();
+        )
+        .and_then(|()| out.flush());
+        if shown.is_err() {
+            return None;
+        }
         let line = lines.recv().await?;
         match line.trim().to_lowercase().as_str() {
             "y" | "yes" => return Some(ApprovalAnswer::AllowOnce),
@@ -116,5 +143,67 @@ mod tests {
         drop(tx);
         let mut out = Vec::new();
         assert_eq!(prompt(&request(), &mut rx, &mut out).await, None);
+    }
+
+    /// A writer that cannot show anything.
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("stderr closed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("stderr closed"))
+        }
+    }
+
+    #[tokio::test]
+    async fn unwritable_question_is_refused_without_reading_an_answer() {
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.send("y".to_string()).await.unwrap();
+        assert_eq!(prompt(&request(), &mut rx, &mut Broken).await, None);
+        assert_eq!(rx.try_recv().unwrap(), "y", "no line may be read");
+    }
+
+    /// Records what is written, and signals each flush so a test knows the question is up.
+    struct Signalling {
+        out: Vec<u8>,
+        flushed: mpsc::UnboundedSender<()>,
+    }
+
+    impl Write for Signalling {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.out.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let _ = self.flushed.send(());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_line_typed_before_the_question_is_not_the_answer() {
+        let (tx, mut rx) = mpsc::channel(8);
+        tx.send("y".to_string()).await.unwrap();
+        let (flushed_tx, mut flushed_rx) = mpsc::unbounded_channel();
+        let asking = tokio::spawn(async move {
+            let mut out = Signalling {
+                out: Vec::new(),
+                flushed: flushed_tx,
+            };
+            let answer = ask_fresh(&request(), &mut rx, &mut out).await;
+            (answer, out.out)
+        });
+        // The note is flushed only after the queued "y" was dropped, so this "n" is the answer.
+        flushed_rx.recv().await.unwrap();
+        tx.send("n".to_string()).await.unwrap();
+        let (answer, out) = asking.await.unwrap();
+        assert_eq!(answer, Some(ApprovalAnswer::Reject));
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("(ignored 1 line(s) typed before this question)"),
+            "{text}"
+        );
     }
 }
