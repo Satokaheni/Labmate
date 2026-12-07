@@ -79,6 +79,34 @@ def test_settings_bind_localhost_only_with_json_and_no_limiter(env):
     assert "0.0.0.0" not in text
 
 
+ENGINES = """engines:
+  - name: duckduckgo
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: brave
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: wikipedia
+    disabled: false
+"""
+
+
+def test_settings_turn_off_duckduckgo_and_google_cse_and_turn_on_bing_and_brave(env):
+    # S3: the two default web engines answered the home IP with CAPTCHAs and "too many
+    # requests" (decision 013).
+    result = sh(env, "install")
+    assert result.returncode == 0, result.stderr
+    text = (Path(env["LABMATE_BENCH_DIR"]) / "searxng" / "settings.yml").read_text()
+    assert "\n" + ENGINES in text
+    assert text.count("engines:") == 1
+
+
 def test_install_uses_the_locked_commit(env):
     assert re.fullmatch(r"[0-9a-f]{40}", LOCK)
     result = sh(env, "install")

@@ -53,8 +53,30 @@ install() {
   "$VENV/bin/pip" install -q -U pip setuptools wheel pyyaml msgspec typing-extensions pybind11
   (cd "$SRC" && "$VENV/bin/pip" install -q --use-pep517 --no-build-isolation -e .)
   if [ ! -f "$SETTINGS" ]; then
-    printf 'use_default_settings: true\ngeneral:\n  debug: false\n  instance_name: "labmate-searxng"\nsearch:\n  safe_search: 0\n  autocomplete: "duckduckgo"\n  formats:\n    - html\n    - json\nserver:\n  bind_address: "127.0.0.1"\n  port: %s\n  secret_key: "%s"\n  limiter: false\n  image_proxy: false\n' \
-      "$PORT" "$(openssl rand -hex 32)" > "$SETTINGS"
+    {
+      printf 'use_default_settings: true\ngeneral:\n  debug: false\n  instance_name: "labmate-searxng"\nsearch:\n  safe_search: 0\n  autocomplete: "duckduckgo"\n  formats:\n    - html\n    - json\nserver:\n  bind_address: "127.0.0.1"\n  port: %s\n  secret_key: "%s"\n  limiter: false\n  image_proxy: false\n' \
+        "$PORT" "$(openssl rand -hex 32)"
+      # duckduckgo and google cse are off: in S3 they answered the home IP with CAPTCHAs and
+      # "too many requests" (decision 013). Of the engines turned on, bing and brave registered
+      # as general web engines.
+      cat <<'EOF'
+engines:
+  - name: duckduckgo
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: brave
+    disabled: false
+  - name: mojeek
+    disabled: false
+  - name: startpage
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: wikipedia
+    disabled: false
+EOF
+    } > "$SETTINGS"
   fi
   echo "installed SearXNG $commit under $D"
 }
