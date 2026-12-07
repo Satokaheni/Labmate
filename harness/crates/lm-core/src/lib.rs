@@ -5,3 +5,4 @@ pub mod conversation;
 pub mod events;
 mod finish;
 pub mod guards;
+pub mod permissions;

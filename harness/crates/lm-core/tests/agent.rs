@@ -7,6 +7,7 @@ use common::*;
 use lm_core::agent::{Agent, Status};
 use lm_core::config::HarnessConfig;
 use lm_core::conversation::Conversation;
+use lm_core::permissions::PermissionMode;
 use lm_model::{Message, ToolSpec};
 use lm_store::{EventKind, Store};
 use lm_tools::{Registry, Tool, ToolCtx, ToolOutput};
@@ -429,7 +430,7 @@ async fn calls_after_finish_in_same_turn_are_not_run() {
     let fin = r#"{"answer":"done"}"#;
     let model = FakeModel::new(vec![calls(&[("finish", fin), ("write_file", args)])]);
     let agent = env.agent(model, cfg(5, 60));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -485,7 +486,7 @@ async fn run_turn_reuses_history_with_one_system_message() {
     let env = Env::new();
     let model = FakeModel::new(vec![text("one"), text("two")]);
     let agent = env.agent(model.clone(), cfg(5, 60));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r1 = agent
         .run_turn(&mut conv, "first", CancellationToken::new())
         .await;
@@ -512,7 +513,7 @@ async fn deadline_during_tool_pads_remaining_calls() {
     let env = Env::new();
     let model = FakeModel::new(vec![calls(&[("slow_tool", "{}"), ("list_dir", "{}")])]);
     let agent = env.agent_with(model, cfg(5, 1), |r| r.with_tool(Box::new(SlowTool)));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -533,7 +534,7 @@ async fn cancel_between_tool_calls_stops_and_pads() {
     let env = Env::new();
     let model = FakeModel::new(vec![calls(&[("slow_tool", "{}"), ("list_dir", "{}")])]);
     let agent = env.agent_with(model, cfg(5, 60), |r| r.with_tool(Box::new(SlowTool)));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
     let canceller = async move {
@@ -566,7 +567,7 @@ async fn blocked_answer_lists_only_this_goals_real_calls() {
         calls(&[("list_dir", "{}")]),
     ]);
     let agent = env.agent(model, cfg(3, 60));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r1 = agent
         .run_turn(&mut conv, "one", CancellationToken::new())
         .await;
@@ -626,7 +627,7 @@ async fn unverified_finish_is_refused_then_verified_finish_is_done() {
         finish("second"),
     ]));
     let agent = guarded_agent(&env, model.clone());
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -688,7 +689,7 @@ async fn unverifiable_edit_ends_blocked_after_max_refusals() {
         finish("three"),
     ]));
     let agent = guarded_agent(&env, model.clone());
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -745,7 +746,7 @@ async fn loop_stop_ends_blocked_with_reason() {
     let read = calls(&[("read_file", r#"{"path":"a.txt"}"#)]);
     let model = FakeModel::new(uniq(vec![read; 6]));
     let agent = loop_agent(&env, model.clone());
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -791,7 +792,7 @@ async fn loop_stop_pads_remaining_calls_of_the_turn() {
     let three = calls(&[read, read, read]);
     let model = FakeModel::new(uniq(vec![two, three]));
     let agent = loop_agent(&env, model);
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -811,7 +812,7 @@ async fn two_nudges_in_one_turn_are_one_combined_user_message() {
     ]);
     let model = FakeModel::new(uniq(vec![both.clone(), both.clone(), both, finish("ok")]));
     let agent = loop_agent(&env, model.clone());
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -921,7 +922,7 @@ async fn denied_edit_is_a_failed_call_not_a_refusal() {
         finish("done"),
     ]));
     let agent = env.agent(model.clone(), cfg(5, 60));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -963,7 +964,7 @@ async fn out_of_scope_edit_is_denied_once_as_a_failed_call() {
         finish("done"),
     ]));
     let agent = env.agent(model.clone(), c);
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
         .run_turn(&mut conv, "Fix a.py", CancellationToken::new())
         .await;

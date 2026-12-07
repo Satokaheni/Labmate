@@ -10,7 +10,7 @@ mod shell;
 pub mod symbols;
 mod web;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lm_model::ToolSpec;
@@ -19,6 +19,17 @@ use tokio_util::sync::CancellationToken;
 
 pub use cap::cap;
 pub use paths::resolve_in_workspace;
+
+/// The command a call would run, for an approval prompt: `shell`'s command, `run_tests`'s
+/// command line, and every other tool's arguments as compact JSON. `Err` when the call would
+/// refuse its arguments, so there is nothing to approve.
+pub fn command_preview(tool: &str, args: &Value, workspace: &Path) -> Result<String, String> {
+    match tool {
+        "shell" => str_arg(args, "command"),
+        "run_tests" => run_tests::preview(args, workspace),
+        _ => Ok(args.to_string()),
+    }
+}
 
 /// Everything a tool call may need from its host.
 pub struct ToolCtx {

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use lm_model::{
@@ -11,7 +11,7 @@ use lm_model::{
     Usage,
 };
 use lm_store::{ConversationId, EventKind, SessionId, Store, StoreError, title_from_goal};
-use lm_tools::{Registry, ToolCtx, ToolOutput, cap};
+use lm_tools::{Registry, ToolCtx, ToolOutput, cap, command_preview};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
@@ -25,6 +25,10 @@ use crate::conversation::{self, Conversation, ResumeError};
 use crate::events::{RunEvent, STREAM_CAPACITY, StoredEvent};
 use crate::finish;
 use crate::guards::{Guards, LoopSignal, Verdict};
+use crate::permissions::{
+    Access, AllowList, ApprovalAnswer, ApprovalRequest, Approver, NoApprover, PermissionMode,
+    access,
+};
 
 const NUDGE: &str = "Reply with a tool call, or call finish with your answer.";
 /// How long a tool gets to wind down (kill its process tree) after the deadline cancels it.
@@ -85,6 +89,7 @@ pub struct Agent {
     limits: Option<Limits>,
     summary_prompt: Option<String>,
     events: broadcast::Sender<RunEvent>,
+    approver: Arc<dyn Approver>,
 }
 
 /// The context budget of one run: its settings, and what it keeps across the turns.
@@ -113,15 +118,53 @@ struct Room {
     target: u64,
 }
 
+/// The run's clock: wall time since it started, less the time spent waiting for approvals.
+/// Deadlines run on `active`; `stats.elapsed_s` stays wall time.
+struct Clock {
+    started: Instant,
+    paused_us: AtomicU64,
+}
+
+impl Clock {
+    fn new(started: Instant) -> Clock {
+        Clock {
+            started,
+            paused_us: AtomicU64::new(0),
+        }
+    }
+    fn active(&self) -> Duration {
+        self.started.elapsed().saturating_sub(self.paused())
+    }
+    fn paused(&self) -> Duration {
+        Duration::from_micros(self.paused_us.load(Ordering::Relaxed))
+    }
+    fn pause(&self, d: Duration) {
+        self.paused_us
+            .fetch_add(d.as_micros() as u64, Ordering::Relaxed);
+    }
+}
+
 /// How a run calls the model: within its deadline, honouring its cancel token, logged and counted.
 struct Caller<'a> {
     model: &'a dyn ModelClient,
     /// The run's token, which the deadline also cancels.
     cancel: &'a CancellationToken,
-    started: Instant,
+    clock: &'a Clock,
     deadline: Duration,
     log: &'a Log<'a>,
 }
+
+/// What the checks before a tool call decided.
+enum Gate {
+    Run,
+    /// The call does not run; this is the error the model sees.
+    Deny(String),
+    /// The user cancelled the run while the call waited for an answer.
+    Cancelled,
+}
+
+/// The result of a call the user cancelled the run over.
+const CANCELLED_WAITING: &str = "cancelled while waiting for approval";
 
 /// Event logging that never fails the run: the first store error warns on stderr, later ones are silent.
 /// Every event is also published on the agent's stream, after it is stored.
@@ -220,7 +263,14 @@ impl Agent {
             limits: None,
             summary_prompt: None,
             events: broadcast::channel(STREAM_CAPACITY).0,
+            approver: Arc::new(NoApprover),
         }
+    }
+
+    /// Who answers the calls that need the user's approval. Without one, such calls are refused.
+    pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Agent {
+        self.approver = approver;
+        self
     }
 
     /// Replaces the live stream's buffer size (default `STREAM_CAPACITY`). A subscriber that
@@ -288,13 +338,14 @@ impl Agent {
 
     /// One goal as a conversation of one turn.
     pub async fn run(&self, goal: &str, ws: &Path, cancel: CancellationToken) -> RunResult {
-        let mut conv = Conversation::new(ws.to_path_buf());
+        let mut conv = Conversation::new(ws.to_path_buf(), PermissionMode::FullAccess);
         self.run_turn(&mut conv, goal, cancel).await
     }
 
-    /// Resumes a saved conversation. `key` is `latest`, an id, or a prefix of one. The
-    /// conversation's sessions still running after its last saved turn are marked interrupted.
-    pub fn resume(&self, key: &str) -> Result<Conversation, ResumeError> {
+    /// Resumes a saved conversation under `mode`. `key` is `latest`, an id, or a prefix of one.
+    /// The conversation's sessions still running after its last saved turn are marked
+    /// interrupted. Its always-allow answers are read back from the store.
+    pub fn resume(&self, key: &str, mode: PermissionMode) -> Result<Conversation, ResumeError> {
         let mut ids = self.store.resolve_conversation(key)?;
         let id = match ids.len() {
             0 => return Err(ResumeError::NotFound(key.to_string())),
@@ -312,12 +363,22 @@ impl Agent {
             id: id.0.clone(),
             error,
         })?;
+        let workspace = PathBuf::from(row.workspace);
+        let mut allowed = AllowList::default();
+        for ev in self.store.conversation_events(&id, EventKind::Approval)? {
+            let p = &ev.payload;
+            if p["phase"] == "answer" && p["answer"] == "always" {
+                allowed.allow(&ApprovalRequest {
+                    call_id: p["call_id"].as_str().unwrap_or_default().to_string(),
+                    tool: p["tool"].as_str().unwrap_or_default().to_string(),
+                    command: p["command"].as_str().unwrap_or_default().to_string(),
+                    folder: workspace.clone(),
+                });
+            }
+        }
         self.store.mark_interrupted(&id, row.turns)?;
         Ok(Conversation::resumed(
-            id,
-            PathBuf::from(row.workspace),
-            history,
-            row.turns,
+            id, workspace, history, row.turns, mode, allowed,
         ))
     }
 
@@ -330,6 +391,7 @@ impl Agent {
         cancel: CancellationToken,
     ) -> RunResult {
         let started = Instant::now();
+        let clock = Clock::new(started);
         let ws = conv.workspace.clone();
         if conv.history.is_empty() {
             conv.history.push(Message::System {
@@ -359,6 +421,7 @@ impl Agent {
                 "model": self.model_name,
                 "max_iterations": self.cfg.max_iterations,
                 "deadline_s": self.cfg.deadline_s,
+                "permission_mode": conv.mode.as_str(),
             }),
         );
 
@@ -379,7 +442,9 @@ impl Agent {
                 goal_start,
                 &ws,
                 &cancel,
-                started,
+                &clock,
+                conv.mode,
+                &mut conv.allowed,
                 &log,
                 &mut stats,
                 &mut guards,
@@ -427,6 +492,7 @@ impl Agent {
                     "summaries": stats.summaries,
                     "usage": stats.usage,
                     "elapsed_s": stats.elapsed_s,
+                    "approval_wait_s": clock.paused().as_secs_f64(),
                 },
             }),
         );
@@ -525,7 +591,9 @@ impl Agent {
         goal_start: usize,
         ws: &Path,
         cancel: &CancellationToken,
-        started: Instant,
+        clock: &Clock,
+        mode: PermissionMode,
+        allowed: &mut AllowList,
         log: &Log<'_>,
         stats: &mut RunStats,
         guards: &mut Guards,
@@ -547,7 +615,7 @@ impl Agent {
         let caller = Caller {
             model: self.model.as_ref(),
             cancel: &child,
-            started,
+            clock,
             deadline,
             log,
         };
@@ -574,7 +642,7 @@ impl Agent {
                     self.cfg.max_iterations
                 )));
             }
-            if started.elapsed() >= deadline {
+            if clock.active() >= deadline {
                 return Err(Stop::Blocked("deadline".into()));
             }
 
@@ -670,8 +738,10 @@ impl Agent {
                         tc,
                         &ctx,
                         &child,
-                        started,
+                        clock,
                         deadline,
+                        mode,
+                        allowed,
                         log,
                         stats,
                         history,
@@ -717,8 +787,10 @@ impl Agent {
         tc: &ToolCall,
         ctx: &ToolCtx,
         child: &CancellationToken,
-        started: Instant,
+        clock: &Clock,
         deadline: Duration,
+        mode: PermissionMode,
+        allowed: &mut AllowList,
         log: &Log<'_>,
         stats: &mut RunStats,
         history: &mut Vec<Message>,
@@ -741,6 +813,7 @@ impl Agent {
         let mut finished = None;
         let mut deadline_hit = false;
         let mut refused = false;
+        let mut cancelled = false;
         let mut observed: Option<Value> = None;
         let out = match serde_json::from_str::<Value>(raw) {
             Err(e) => {
@@ -766,23 +839,31 @@ impl Agent {
                     ToolOutput::err(format!("unknown tool `{}`", tc.name))
                 }
                 Some(tool) => {
-                    let remaining = deadline.saturating_sub(started.elapsed());
                     observed = Some(args.clone());
-                    if let Some((guard, message)) = guards.before_call(&tc.name, &args) {
-                        // Denied before it runs: a failed call, not a refused finish.
-                        log_guard(log, guard, "deny", &message);
-                        ToolOutput::err(message)
-                    } else {
-                        let fut = tool.call(args, ctx);
-                        tokio::pin!(fut);
-                        tokio::select! {
-                            out = &mut fut => out,
-                            _ = tokio::time::sleep(remaining) => {
-                                // Let the tool kill whatever it spawned before we drop it.
-                                child.cancel();
-                                deadline_hit = true;
-                                let _ = tokio::time::timeout(TOOL_GRACE, &mut fut).await;
-                                ToolOutput::err("interrupted: the run deadline passed")
+                    match self
+                        .gate(tc, &args, ctx, child, clock, mode, allowed, log, guards)
+                        .await
+                    {
+                        Gate::Deny(message) => ToolOutput::err(message),
+                        Gate::Cancelled => {
+                            cancelled = true;
+                            observed = None;
+                            ToolOutput::err(CANCELLED_WAITING)
+                        }
+                        Gate::Run => {
+                            // Computed after any wait for an answer: the wait is not run time.
+                            let remaining = deadline.saturating_sub(clock.active());
+                            let fut = tool.call(args, ctx);
+                            tokio::pin!(fut);
+                            tokio::select! {
+                                out = &mut fut => out,
+                                _ = tokio::time::sleep(remaining) => {
+                                    // Let the tool kill whatever it spawned before we drop it.
+                                    child.cancel();
+                                    deadline_hit = true;
+                                    let _ = tokio::time::timeout(TOOL_GRACE, &mut fut).await;
+                                    ToolOutput::err("interrupted: the run deadline passed")
+                                }
                             }
                         }
                     }
@@ -842,7 +923,11 @@ impl Agent {
         }
 
         let content = cap(&out.content, self.cfg.tool_result_chars);
-        if out.is_error && !refused && !matches!(stop, Some(Stop::GuardBlocked { .. })) {
+        if out.is_error
+            && !refused
+            && !cancelled
+            && !matches!(stop, Some(Stop::GuardBlocked { .. }))
+        {
             stats.failed_tool_calls += 1;
         }
         let mut payload = json!({
@@ -867,10 +952,126 @@ impl Agent {
         if deadline_hit {
             return Err(Stop::Blocked("deadline".into()));
         }
+        if cancelled {
+            return Err(Stop::Cancelled);
+        }
         if let Some(stop) = stop {
             return Err(stop);
         }
         Ok(answer)
+    }
+
+    /// The checks before a tool runs, in order: the mode, then the guards (a call a guard denies
+    /// is never put to the user), then the user when the mode asks.
+    #[allow(clippy::too_many_arguments)]
+    async fn gate(
+        &self,
+        tc: &ToolCall,
+        args: &Value,
+        ctx: &ToolCtx,
+        child: &CancellationToken,
+        clock: &Clock,
+        mode: PermissionMode,
+        allowed: &mut AllowList,
+        log: &Log<'_>,
+        guards: &mut Guards,
+    ) -> Gate {
+        if access(mode, &tc.name) == Access::Refuse {
+            let message = format!(
+                "Refused: `{}` is not allowed in read-only mode. Work with what you can read, and say what you would change.",
+                tc.name
+            );
+            log_guard(log, "permission", "deny", &message);
+            return Gate::Deny(message);
+        }
+        if let Some((guard, message)) = guards.before_call(&tc.name, args) {
+            log_guard(log, guard, "deny", &message);
+            return Gate::Deny(message);
+        }
+        if access(mode, &tc.name) == Access::Allow {
+            return Gate::Run;
+        }
+        self.ask(tc, args, ctx, child, clock, allowed, log).await
+    }
+
+    /// Asks the user about one call unless the always-allow list covers it. The wait is logged
+    /// (request and answer) and paused on the run's clock.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask(
+        &self,
+        tc: &ToolCall,
+        args: &Value,
+        ctx: &ToolCtx,
+        child: &CancellationToken,
+        clock: &Clock,
+        allowed: &mut AllowList,
+        log: &Log<'_>,
+    ) -> Gate {
+        let command = match command_preview(&tc.name, args, &ctx.workspace) {
+            Ok(c) => c,
+            // The call refuses these arguments itself, so there is nothing to approve.
+            Err(_) => return Gate::Run,
+        };
+        let req = ApprovalRequest {
+            call_id: tc.id.clone(),
+            tool: tc.name.clone(),
+            command,
+            folder: ctx.workspace.clone(),
+        };
+        if allowed.covers(&req) {
+            return Gate::Run;
+        }
+        log.event(
+            EventKind::Approval,
+            json!({
+                "phase": "request",
+                "call_id": req.call_id,
+                "tool": req.tool,
+                "command": req.command,
+                "folder": req.folder.display().to_string(),
+            }),
+        );
+        let asked = Instant::now();
+        // `None` is a cancel; `Some(answer)` is what the approver said (`None` inside: nothing).
+        let heard = tokio::select! {
+            a = self.approver.ask(&req) => Some(a),
+            _ = child.cancelled() => None,
+        };
+        let waited = asked.elapsed();
+        clock.pause(waited);
+        let answer_event = |answer: &str| {
+            log.event(
+                EventKind::Approval,
+                json!({
+                    "phase": "answer",
+                    "call_id": req.call_id,
+                    "tool": req.tool,
+                    "command": req.command,
+                    "answer": answer,
+                    "waited_ms": waited.as_millis() as u64,
+                }),
+            );
+        };
+        let Some(answer) = heard else {
+            answer_event("cancelled");
+            return Gate::Cancelled;
+        };
+        answer_event(answer.map_or("none", ApprovalAnswer::as_str));
+        match answer {
+            Some(ApprovalAnswer::AllowOnce) => Gate::Run,
+            Some(ApprovalAnswer::AlwaysAllow) => {
+                allowed.allow(&req);
+                Gate::Run
+            }
+            Some(ApprovalAnswer::Reject) => Gate::Deny(format!(
+                "Refused: the user rejected this `{}` call. Do not retry it; continue without it, or finish and say what you need.",
+                tc.name
+            )),
+            None => Gate::Deny(format!(
+                "Refused: `{}` needs the user's approval in workspace-write mode, and nothing here can answer. Do not retry this call.",
+                tc.name
+            )),
+        }
     }
 }
 
@@ -886,7 +1087,7 @@ impl Caller<'_> {
     ) -> Result<Result<ChatResponse, ModelError>, Stop> {
         let Some(remaining) = self
             .deadline
-            .checked_sub(self.started.elapsed())
+            .checked_sub(self.clock.active())
             .filter(|d| !d.is_zero())
         else {
             return Err(Stop::Blocked("deadline".into()));

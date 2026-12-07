@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 use crate::run::{CliError, Common, exit_code, setup};
 use lm_core::agent::Status;
 use lm_core::conversation::Conversation;
+use lm_core::permissions::PermissionMode;
 
 pub async fn chat(c: &Common, cancel: CancellationToken) -> i32 {
     let s = match setup(c) {
@@ -16,7 +17,7 @@ pub async fn chat(c: &Common, cancel: CancellationToken) -> i32 {
         }
     };
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut conv = Conversation::new(s.workspace.clone());
+    let mut conv = Conversation::new(s.workspace.clone(), PermissionMode::WorkspaceWrite);
     loop {
         eprint!("> ");
         let line = tokio::select! {

@@ -7,6 +7,8 @@ use lm_store::ConversationId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::permissions::{AllowList, PermissionMode};
+
 /// The format number of a saved history. `resume` refuses any other.
 pub const HISTORY_FORMAT: u64 = 1;
 
@@ -18,17 +20,23 @@ pub struct Conversation {
     pub history: Vec<Message>,
     /// Turns completed so far.
     pub turns: u32,
+    /// What turns of this conversation may do without asking.
+    pub mode: PermissionMode,
+    /// What the user has said to always allow, for this conversation.
+    pub allowed: AllowList,
     /// The store id; `None` until the first turn has created the conversation's row.
     id: Option<ConversationId>,
 }
 
 impl Conversation {
-    /// A new conversation that works in `workspace`.
-    pub fn new(workspace: PathBuf) -> Conversation {
+    /// A new conversation that works in `workspace` under `mode`.
+    pub fn new(workspace: PathBuf, mode: PermissionMode) -> Conversation {
         Conversation {
             workspace,
             history: Vec::new(),
             turns: 0,
+            mode,
+            allowed: AllowList::default(),
             id: None,
         }
     }
@@ -46,11 +54,15 @@ impl Conversation {
         workspace: PathBuf,
         history: Vec<Message>,
         turns: u32,
+        mode: PermissionMode,
+        allowed: AllowList,
     ) -> Conversation {
         Conversation {
             workspace,
             history,
             turns,
+            mode,
+            allowed,
             id: Some(id),
         }
     }

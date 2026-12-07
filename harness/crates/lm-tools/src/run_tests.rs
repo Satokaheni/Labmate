@@ -73,63 +73,163 @@ impl Tool for RunTests {
     }
 
     async fn call(&self, args: Value, ctx: &ToolCtx) -> ToolOutput {
-        let path = match opt_str_arg(&args, "path") {
-            Ok(p) => p.unwrap_or_else(|| ".".into()),
-            Err(e) => return ToolOutput::err(e),
-        };
-        let runner_arg = match opt_str_arg(&args, "runner") {
-            Ok(r) => r.unwrap_or_else(|| "auto".into()),
-            Err(e) => return ToolOutput::err(e),
-        };
-        let filter = match opt_str_arg(&args, "filter") {
-            Ok(f) => f.filter(|f| !f.is_empty()),
-            Err(e) => return ToolOutput::err(e),
-        };
-        let package = match opt_str_arg(&args, "package") {
-            Ok(p) => p.filter(|p| !p.is_empty()),
-            Err(e) => return ToolOutput::err(e),
-        };
-        let timeout = match opt_uint_arg(&args, "timeout_s") {
-            Ok(Some(n)) => Duration::from_secs(n.clamp(1, 1800) as u64),
-            Ok(None) => ctx.shell_timeout,
-            Err(e) => return ToolOutput::err(e),
-        };
-        let resolved = match resolve_in_workspace(&ctx.workspace, &path) {
+        let plan = match plan(&args, &ctx.workspace, ctx.shell_timeout) {
             Ok(p) => p,
             Err(e) => return ToolOutput::err(e),
         };
-        if !resolved.exists() {
-            return ToolOutput::err(format!("path `{path}` does not exist"));
-        }
-        let manifest = nearest_manifest(&ctx.workspace, &resolved);
-        let runner = match runner_arg.as_str() {
-            "auto" => {
-                if manifest.is_some() {
-                    Runner::Cargo
-                } else {
-                    Runner::Pytest
-                }
-            }
-            "pytest" => Runner::Pytest,
-            "cargo" => Runner::Cargo,
-            other => {
-                return ToolOutput::err(format!(
-                    "invalid argument `runner`: expected auto, pytest or cargo, got `{other}`"
-                ));
-            }
-        };
-
-        match runner {
-            Runner::Pytest if package.is_some() => ToolOutput::err(
-                "`package` is cargo-only (cargo test -p); pytest has no packages to pick",
-            ),
-            Runner::Pytest => run_pytest(&path, &resolved, filter, ctx, timeout).await,
-            Runner::Cargo => match manifest {
-                Some(m) => run_cargo(&path, &m, package, filter, ctx, timeout).await,
-                None => ToolOutput::err(format!("no Cargo.toml at or above `{path}`")),
-            },
+        match plan.runner {
+            Runner::Pytest => run_pytest(&plan, ctx).await,
+            Runner::Cargo => run_cargo(&plan, ctx).await,
         }
     }
+}
+
+/// What a call would run, checked the way the call checks its arguments. The call and
+/// `command_preview` both build from this, so the preview is what runs.
+pub(crate) struct Plan {
+    runner: Runner,
+    path: String,
+    resolved: PathBuf,
+    /// The cargo manifest; `Some` for cargo only.
+    manifest: Option<PathBuf>,
+    package: Option<String>,
+    filter: Option<String>,
+    timeout: Duration,
+}
+
+/// The placeholder for the JUnit report path in a preview.
+const REPORT_PLACEHOLDER: &str = "<report file>";
+
+impl Plan {
+    fn program(&self) -> &'static str {
+        match self.runner {
+            Runner::Pytest if cfg!(windows) => "python",
+            Runner::Pytest => "python3",
+            Runner::Cargo => "cargo",
+        }
+    }
+
+    /// The arguments after the program. `junit` is the report path pytest writes.
+    fn argv(&self, junit: &str) -> Vec<String> {
+        match self.runner {
+            Runner::Pytest => {
+                let mut v = vec![
+                    "-m".to_string(),
+                    "pytest".to_string(),
+                    self.resolved.display().to_string(),
+                    "-q".to_string(),
+                    "-p".to_string(),
+                    "no:cacheprovider".to_string(),
+                    format!("--junitxml={junit}"),
+                ];
+                if let Some(f) = &self.filter {
+                    v.push("-k".to_string());
+                    v.push(f.clone());
+                }
+                v
+            }
+            Runner::Cargo => {
+                let mut v = vec![
+                    "test".to_string(),
+                    "--no-fail-fast".to_string(),
+                    "--message-format=json".to_string(),
+                    "--manifest-path".to_string(),
+                    self.manifest
+                        .as_ref()
+                        .map(|m| m.display().to_string())
+                        .unwrap_or_default(),
+                ];
+                if let Some(p) = &self.package {
+                    v.push("-p".to_string());
+                    v.push(p.clone());
+                }
+                if let Some(f) = &self.filter {
+                    v.push(f.clone());
+                }
+                v
+            }
+        }
+    }
+
+    /// The command line as a person reads it. Arguments with a space are wrapped in quotes;
+    /// the report path is shown as a placeholder.
+    fn command_line(&self) -> String {
+        let report_arg = format!("--junitxml={REPORT_PLACEHOLDER}");
+        let mut parts = vec![self.program().to_string()];
+        for a in self.argv(REPORT_PLACEHOLDER) {
+            parts.push(if a == report_arg || !a.contains(' ') {
+                a
+            } else {
+                format!("'{a}'")
+            });
+        }
+        parts.join(" ")
+    }
+}
+
+/// Checks the arguments exactly as the call does, in the same order, and says what would run.
+pub(crate) fn plan(args: &Value, ws: &Path, default_timeout: Duration) -> Result<Plan, String> {
+    let path = opt_str_arg(args, "path")?.unwrap_or_else(|| ".".into());
+    let runner_arg = opt_str_arg(args, "runner")?.unwrap_or_else(|| "auto".into());
+    let filter = opt_str_arg(args, "filter")?.filter(|f| !f.is_empty());
+    let package = opt_str_arg(args, "package")?.filter(|p| !p.is_empty());
+    let timeout = match opt_uint_arg(args, "timeout_s")? {
+        Some(n) => Duration::from_secs(n.clamp(1, 1800) as u64),
+        None => default_timeout,
+    };
+    let resolved = resolve_in_workspace(ws, &path)?;
+    if !resolved.exists() {
+        return Err(format!("path `{path}` does not exist"));
+    }
+    let manifest = nearest_manifest(ws, &resolved);
+    let runner = match runner_arg.as_str() {
+        "auto" => {
+            if manifest.is_some() {
+                Runner::Cargo
+            } else {
+                Runner::Pytest
+            }
+        }
+        "pytest" => Runner::Pytest,
+        "cargo" => Runner::Cargo,
+        other => {
+            return Err(format!(
+                "invalid argument `runner`: expected auto, pytest or cargo, got `{other}`"
+            ));
+        }
+    };
+    match runner {
+        Runner::Pytest if package.is_some() => {
+            Err("`package` is cargo-only (cargo test -p); pytest has no packages to pick".into())
+        }
+        Runner::Pytest => Ok(Plan {
+            runner,
+            path,
+            resolved,
+            manifest: None,
+            package,
+            filter,
+            timeout,
+        }),
+        Runner::Cargo => match manifest {
+            Some(m) => Ok(Plan {
+                runner,
+                path,
+                resolved,
+                manifest: Some(m),
+                package,
+                filter,
+                timeout,
+            }),
+            None => Err(format!("no Cargo.toml at or above `{path}`")),
+        },
+    }
+}
+
+/// The command `run_tests` would run for these arguments, for an approval prompt. `Err` when
+/// the call would refuse the arguments.
+pub fn preview(args: &Value, ws: &Path) -> Result<String, String> {
+    plan(args, ws, Duration::from_secs(0)).map(|p| p.command_line())
 }
 
 /// The nearest `Cargo.toml` at `start` (or its directory) or above it, never leaving `ws`.
@@ -255,28 +355,16 @@ fn first_line(s: &str) -> String {
 
 static JUNIT_SEQ: AtomicU64 = AtomicU64::new(0);
 
-async fn run_pytest(
-    path: &str,
-    resolved: &Path,
-    filter: Option<String>,
-    ctx: &ToolCtx,
-    timeout: Duration,
-) -> ToolOutput {
+async fn run_pytest(plan: &Plan, ctx: &ToolCtx) -> ToolOutput {
     let xml = std::env::temp_dir().join(format!(
         "labmate-junit-{}-{}.xml",
         std::process::id(),
         JUNIT_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    let python = if cfg!(windows) { "python" } else { "python3" };
+    let python = plan.program();
     let mut cmd = Command::new(python);
-    cmd.args(["-m", "pytest"])
-        .arg(resolved)
-        .args(["-q", "-p", "no:cacheprovider"])
-        .arg(format!("--junitxml={}", xml.display()));
-    if let Some(f) = &filter {
-        cmd.arg("-k").arg(f);
-    }
-    let c = run_captured(cmd, ctx, timeout).await;
+    cmd.args(plan.argv(&xml.display().to_string()));
+    let c = run_captured(cmd, ctx, plan.timeout).await;
     let junit = std::fs::read_to_string(&xml).ok();
     let _ = std::fs::remove_file(&xml);
 
@@ -291,7 +379,7 @@ async fn run_pytest(
         return ToolOutput::err("pytest is not installed for python3");
     }
     let results = junit.as_deref().map(parse_junit).unwrap_or_default();
-    finish(Runner::Pytest, path, timeout, results, c, ctx)
+    finish(Runner::Pytest, &plan.path, plan.timeout, results, c, ctx)
 }
 
 fn attr(e: &BytesStart, key: &str) -> Option<String> {
@@ -399,29 +487,10 @@ fn describe_case(c: &Case, traceback: &Regex) -> String {
 
 // ---- cargo ----
 
-async fn run_cargo(
-    path: &str,
-    manifest: &Path,
-    package: Option<String>,
-    filter: Option<String>,
-    ctx: &ToolCtx,
-    timeout: Duration,
-) -> ToolOutput {
-    let mut cmd = Command::new("cargo");
-    cmd.args([
-        "test",
-        "--no-fail-fast",
-        "--message-format=json",
-        "--manifest-path",
-    ])
-    .arg(manifest);
-    if let Some(p) = &package {
-        cmd.arg("-p").arg(p);
-    }
-    if let Some(f) = &filter {
-        cmd.arg(f);
-    }
-    let c = run_captured(cmd, ctx, timeout).await;
+async fn run_cargo(plan: &Plan, ctx: &ToolCtx) -> ToolOutput {
+    let mut cmd = Command::new(plan.program());
+    cmd.args(plan.argv(""));
+    let c = run_captured(cmd, ctx, plan.timeout).await;
     if let Some(e) = &c.error {
         let lower = e.to_lowercase();
         let missing = ["no such file", "not found", "cannot find"]
@@ -434,7 +503,7 @@ async fn run_cargo(
         });
     }
     let results = parse_cargo(&c.full_stdout);
-    finish(Runner::Cargo, path, timeout, results, c, ctx)
+    finish(Runner::Cargo, &plan.path, plan.timeout, results, c, ctx)
 }
 
 /// Compile errors from the JSON `compiler-message` records, test results from libtest's text.

@@ -8,6 +8,7 @@ use lm_core::agent::{Agent, Status};
 use lm_core::config::HarnessConfig;
 use lm_core::context::{STUB_PREFIX, SUMMARY_LABEL};
 use lm_core::conversation::{Conversation, ResumeError};
+use lm_core::permissions::PermissionMode;
 use lm_model::{ChatResponse, Message, ToolSpec};
 use lm_store::Store;
 use lm_tools::{Registry, Tool, ToolCtx, ToolOutput};
@@ -155,7 +156,7 @@ async fn run_makes_a_one_turn_conversation() {
 async fn each_turn_saves_the_history_the_next_turn_starts_from() {
     let env = Env::new();
     let agent = env.agent(FakeModel::new(vec![finish("one"), finish("two")]));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r1 = agent
         .run_turn(&mut conv, "first", CancellationToken::new())
         .await;
@@ -187,7 +188,7 @@ async fn each_turn_saves_the_history_the_next_turn_starts_from() {
 async fn resume_continues_with_the_same_history() {
     let env = Env::new();
     let a = env.agent(FakeModel::new(vec![finish("one"), finish("two")]));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     a.run_turn(&mut conv, "goal1", CancellationToken::new())
         .await;
     a.run_turn(&mut conv, "goal2", CancellationToken::new())
@@ -196,7 +197,7 @@ async fn resume_continues_with_the_same_history() {
 
     let model_b = FakeModel::new(vec![finish("three")]);
     let b = env.agent(model_b.clone());
-    let mut resumed = b.resume(&id).unwrap();
+    let mut resumed = b.resume(&id, PermissionMode::FullAccess).unwrap();
     assert_eq!(resumed.history, conv.history);
     assert_eq!(resumed.turns, 2);
     assert_eq!(resumed.workspace, conv.workspace);
@@ -235,7 +236,7 @@ async fn resume_after_compaction_sends_the_compacted_history() {
     )
     .with_context_limits(12_000, 2_000, 0)
     .with_summary_prompt(SUMMARY_PROMPT.into());
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r1 = a
         .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
@@ -246,7 +247,7 @@ async fn resume_after_compaction_sends_the_compacted_history() {
     let id = conv.id().unwrap().0.clone();
     let model_b = FakeModel::new(vec![finish("again")]);
     let b = env.summarizing(model_b.clone());
-    let mut resumed = b.resume(&id).unwrap();
+    let mut resumed = b.resume(&id, PermissionMode::FullAccess).unwrap();
     assert_eq!(resumed.history, conv.history);
     assert!(
         resumed.history.iter().any(|m| matches!(m,
@@ -287,7 +288,7 @@ async fn resume_after_a_cancelled_turn_has_every_tool_call_answered() {
         ("shell", r#"{"command":"sleep 30"}"#),
         ("shell", r#"{"command":"echo late"}"#),
     ])]));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
     let canceller = async move {
@@ -299,7 +300,7 @@ async fn resume_after_a_cancelled_turn_has_every_tool_call_answered() {
 
     let id = conv.id().unwrap().0.clone();
     let b = env.agent(FakeModel::new(vec![with_call_id(finish("again"), "f2")]));
-    let mut resumed = b.resume(&id).unwrap();
+    let mut resumed = b.resume(&id, PermissionMode::FullAccess).unwrap();
     assert_all_calls_answered(&resumed.history);
     let r2 = b
         .run_turn(&mut resumed, "next", CancellationToken::new())
@@ -312,7 +313,7 @@ async fn resume_after_a_cancelled_turn_has_every_tool_call_answered() {
 async fn a_second_writer_does_not_overwrite_a_newer_turn() {
     let env = Env::new();
     let first = env.agent(FakeModel::new(vec![finish("one")]));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     first
         .run_turn(&mut conv, "first", CancellationToken::new())
         .await;
@@ -320,8 +321,8 @@ async fn a_second_writer_does_not_overwrite_a_newer_turn() {
 
     let agent_a = env.agent(FakeModel::new(vec![finish("A")]));
     let agent_b = env.agent(FakeModel::new(vec![finish("B"), finish("B again")]));
-    let mut ca = agent_a.resume(&id).unwrap();
-    let mut cb = agent_b.resume(&id).unwrap();
+    let mut ca = agent_a.resume(&id, PermissionMode::FullAccess).unwrap();
+    let mut cb = agent_b.resume(&id, PermissionMode::FullAccess).unwrap();
     let ra = agent_a
         .run_turn(&mut ca, "from A", CancellationToken::new())
         .await;
@@ -365,7 +366,7 @@ async fn a_second_writer_does_not_overwrite_a_newer_turn() {
 async fn resume_marks_an_orphaned_session_interrupted() {
     let env = Env::new();
     let a = env.agent(FakeModel::new(vec![finish("one")]));
-    let mut conv = Conversation::new(env.ws().to_path_buf());
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     a.run_turn(&mut conv, "first", CancellationToken::new())
         .await;
     let id = conv.id().unwrap().0.clone();
@@ -376,7 +377,9 @@ async fn resume_marks_an_orphaned_session_interrupted() {
             [&id],
         )
         .unwrap();
-    env.agent(FakeModel::new(vec![])).resume(&id).unwrap();
+    env.agent(FakeModel::new(vec![]))
+        .resume(&id, PermissionMode::FullAccess)
+        .unwrap();
     let status: String = env
         .raw()
         .query_row("SELECT status FROM sessions WHERE id = 'orphan'", [], |r| {
@@ -391,7 +394,7 @@ async fn resume_unknown_id_is_not_found() {
     let env = Env::new();
     let err = env
         .agent(FakeModel::new(vec![]))
-        .resume("nope")
+        .resume("nope", PermissionMode::FullAccess)
         .err()
         .unwrap();
     assert!(matches!(&err, ResumeError::NotFound(k) if k == "nope"));
@@ -414,7 +417,7 @@ async fn resume_ambiguous_prefix_is_refused() {
     }
     let err = env
         .agent(FakeModel::new(vec![]))
-        .resume("amb")
+        .resume("amb", PermissionMode::FullAccess)
         .err()
         .unwrap();
     assert!(matches!(&err, ResumeError::Ambiguous(k) if k == "amb"));
@@ -430,7 +433,7 @@ async fn resume_migrated_session_has_no_history() {
     let id = env.store().new_conversation("old", "w", "m").unwrap();
     let err = env
         .agent(FakeModel::new(vec![]))
-        .resume(&id.0)
+        .resume(&id.0, PermissionMode::FullAccess)
         .err()
         .unwrap();
     assert!(matches!(&err, ResumeError::NoHistory(i) if *i == id.0));
@@ -456,7 +459,7 @@ async fn resume_unreadable_history_is_corrupt() {
             .unwrap();
         let err = env
             .agent(FakeModel::new(vec![]))
-            .resume(&id.0)
+            .resume(&id.0, PermissionMode::FullAccess)
             .err()
             .unwrap();
         assert!(

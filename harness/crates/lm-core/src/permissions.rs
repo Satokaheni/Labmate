@@ -1,0 +1,328 @@
+//! Permission modes: which tools a run may use, and the user's answers to the ones it must ask about.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use serde::Deserialize;
+
+/// How much a run may do without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionMode {
+    ReadOnly,
+    WorkspaceWrite,
+    FullAccess,
+}
+
+impl PermissionMode {
+    /// The name used in `harness.toml`, on `--permission`, and in stored events.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PermissionMode::ReadOnly => "read-only",
+            PermissionMode::WorkspaceWrite => "workspace-write",
+            PermissionMode::FullAccess => "full-access",
+        }
+    }
+}
+
+impl FromStr for PermissionMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<PermissionMode, String> {
+        match s {
+            "read-only" => Ok(PermissionMode::ReadOnly),
+            "workspace-write" => Ok(PermissionMode::WorkspaceWrite),
+            "full-access" => Ok(PermissionMode::FullAccess),
+            _ => Err(format!(
+                "unknown permission mode {s:?} (expected read-only, workspace-write or full-access)"
+            )),
+        }
+    }
+}
+
+/// What a mode does with one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Allow,
+    Refuse,
+    Ask,
+}
+
+/// Tools that only read, search or fetch.
+pub const READ_TOOLS: [&str; 8] = [
+    "read_file",
+    "list_dir",
+    "glob",
+    "grep",
+    "web_search",
+    "web_fetch",
+    "find_symbol",
+    "read_symbol",
+];
+
+/// Tools that change files inside the workspace.
+pub const WRITE_TOOLS: [&str; 2] = ["write_file", "edit_file"];
+
+/// What `mode` does with a call to `tool`. Every tool that is neither a read nor a write is a
+/// run tool (`shell`, `run_tests`, and any added later).
+pub fn access(mode: PermissionMode, tool: &str) -> Access {
+    match mode {
+        PermissionMode::FullAccess => Access::Allow,
+        _ if READ_TOOLS.contains(&tool) => Access::Allow,
+        PermissionMode::ReadOnly => Access::Refuse,
+        PermissionMode::WorkspaceWrite if WRITE_TOOLS.contains(&tool) => Access::Allow,
+        PermissionMode::WorkspaceWrite => Access::Ask,
+    }
+}
+
+/// The user's answer to one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalAnswer {
+    Reject,
+    AllowOnce,
+    AlwaysAllow,
+}
+
+impl ApprovalAnswer {
+    /// The name stored in an answer event.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalAnswer::Reject => "reject",
+            ApprovalAnswer::AllowOnce => "once",
+            ApprovalAnswer::AlwaysAllow => "always",
+        }
+    }
+}
+
+/// One call the user is asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub call_id: String,
+    pub tool: String,
+    /// What would run: a shell command line, a run_tests command line, or a tool's arguments.
+    pub command: String,
+    /// The workspace the call works in.
+    pub folder: PathBuf,
+}
+
+/// Answers requests. `None` means nothing here can answer.
+#[async_trait::async_trait]
+pub trait Approver: Send + Sync {
+    async fn ask(&self, req: &ApprovalRequest) -> Option<ApprovalAnswer>;
+}
+
+/// The approver for a run with no one to ask: every request goes unanswered.
+pub struct NoApprover;
+
+#[async_trait::async_trait]
+impl Approver for NoApprover {
+    async fn ask(&self, _req: &ApprovalRequest) -> Option<ApprovalAnswer> {
+        None
+    }
+}
+
+/// What the user has said to always allow, for one conversation. A shell command is covered
+/// when every command in its line starts with an allowed first word; a line that cannot be
+/// checked is covered only when it is allowed exactly. Any other tool is covered by name.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AllowList {
+    tools: BTreeSet<String>,
+    shell_words: BTreeSet<String>,
+    shell_lines: BTreeSet<String>,
+}
+
+impl AllowList {
+    pub fn allow(&mut self, req: &ApprovalRequest) {
+        if req.tool != "shell" {
+            self.tools.insert(req.tool.clone());
+            return;
+        }
+        match shell_words(&req.command) {
+            Some(words) => self.shell_words.extend(words),
+            None => {
+                self.shell_lines.insert(req.command.clone());
+            }
+        }
+    }
+
+    pub fn covers(&self, req: &ApprovalRequest) -> bool {
+        if req.tool != "shell" {
+            return self.tools.contains(&req.tool);
+        }
+        match shell_words(&req.command) {
+            Some(words) => words.iter().all(|w| self.shell_words.contains(w)),
+            None => self.shell_lines.contains(&req.command),
+        }
+    }
+}
+
+/// Wrappers that run another command. A line that starts with one cannot be checked by its
+/// first word.
+const WRAPPERS: [&str; 22] = [
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "sudo", "doas",
+    "su", "env", "xargs", "timeout", "nohup", "nice", "time", "command", "builtin", "watch",
+];
+
+/// The first word of each command in a shell line, or `None` when the line cannot be checked
+/// that way: a substitution, a subshell, a redirection to a file, a leading assignment, a
+/// wrapper, or an empty command.
+pub fn shell_words(command: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut segments: Vec<Vec<String>> = vec![Vec::new()];
+    let mut word: Option<String> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                i += 1;
+                loop {
+                    match *chars.get(i)? {
+                        '\'' => break,
+                        ch => w.push(ch),
+                    }
+                    i += 1;
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                i += 1;
+                loop {
+                    match *chars.get(i)? {
+                        '"' => break,
+                        '$' | '`' => return None,
+                        '\\' => {
+                            let next = *chars.get(i + 1)?;
+                            if matches!(next, '"' | '\\' | '$' | '`') {
+                                w.push(next);
+                                i += 1;
+                            } else {
+                                w.push('\\');
+                            }
+                        }
+                        ch => w.push(ch),
+                    }
+                    i += 1;
+                }
+            }
+            '\\' => {
+                let next = *chars.get(i + 1)?;
+                word.get_or_insert_with(String::new).push(next);
+                i += 1;
+            }
+            '$' | '`' | '(' | ')' => return None,
+            '<' | '>' => {
+                // Only a file-descriptor duplication (`2>&1`) is allowed; any other redirection
+                // reads or writes a file.
+                let digits_only = word
+                    .as_deref()
+                    .is_none_or(|w| w.chars().all(|d| d.is_ascii_digit()));
+                if !(digits_only && chars.get(i + 1) == Some(&'&')) {
+                    return None;
+                }
+                let target = chars.get(i + 2)?;
+                if !target.is_ascii_digit() {
+                    return None;
+                }
+                i += 2;
+                while chars.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
+                    i += 1;
+                }
+                word = None;
+            }
+            '&' | '|' | ';' | '\n' => {
+                if matches!(c, '&' | '|') && chars.get(i + 1) == Some(&c) {
+                    i += 1;
+                }
+                flush(&mut word, &mut segments);
+                segments.push(Vec::new());
+            }
+            ' ' | '\t' => flush(&mut word, &mut segments),
+            _ => word.get_or_insert_with(String::new).push(c),
+        }
+        i += 1;
+    }
+    flush(&mut word, &mut segments);
+
+    let mut firsts = Vec::with_capacity(segments.len());
+    for seg in &segments {
+        let first = seg.first()?;
+        if first.is_empty() || is_assignment(first) || WRAPPERS.contains(&first.as_str()) {
+            return None;
+        }
+        firsts.push(first.clone());
+    }
+    Some(firsts)
+}
+
+fn flush(word: &mut Option<String>, segments: &mut [Vec<String>]) {
+    if let Some(w) = word.take()
+        && let Some(seg) = segments.last_mut()
+    {
+        seg.push(w);
+    }
+}
+
+/// `NAME=value` as the first word sets a variable rather than running a command.
+fn is_assignment(word: &str) -> bool {
+    match word.split_once('=') {
+        Some((name, _)) => {
+            let mut chars = name.chars();
+            chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(ws: &[&str]) -> Option<Vec<String>> {
+        Some(ws.iter().map(|w| w.to_string()).collect())
+    }
+
+    #[test]
+    fn shell_words_splits_outside_quotes() {
+        assert_eq!(shell_words("cargo test"), words(&["cargo"]));
+        assert_eq!(
+            shell_words("cargo test && cargo fmt"),
+            words(&["cargo", "cargo"])
+        );
+        assert_eq!(
+            shell_words("a | b; c || d & e"),
+            words(&["a", "b", "c", "d", "e"])
+        );
+        assert_eq!(shell_words("echo 'a && b'"), words(&["echo"]));
+        assert_eq!(shell_words("echo \"x; y\" | wc -l"), words(&["echo", "wc"]));
+        assert_eq!(
+            shell_words("cargo test 2>&1 | tail -5"),
+            words(&["cargo", "tail"])
+        );
+    }
+
+    #[test]
+    fn shell_words_refuses_what_it_cannot_check() {
+        for line in [
+            "echo $(x)",
+            "echo `x`",
+            "diff <(a) b",
+            "echo x > ~/.zshrc",
+            "sort < in",
+            "FOO=1 cargo",
+            "bash -c 'cargo test'",
+            "sudo make",
+            "find . | xargs rm",
+            "timeout 5 cargo test",
+            "",
+            "cargo test &&",
+        ] {
+            assert_eq!(shell_words(line), None, "{line:?}");
+        }
+    }
+}
