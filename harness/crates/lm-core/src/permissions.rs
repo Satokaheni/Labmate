@@ -165,9 +165,8 @@ const WRAPPERS: [&str; 26] = [
     "declare", "typeset", "local",
 ];
 
-/// Every bash builtin except the safe set (echo printf cd pwd true false : test [ exit return
-/// break continue shift set wait kill type jobs dirs pushd popd times help ulimit umask
-/// getopts). The shell can run code from the arguments of these (`trap`, `export`, `alias`,
+/// Every bash builtin except the safe set (echo cd pwd true false : test [ exit return break
+/// continue shift set wait kill type dirs pushd popd times help ulimit umask getopts). The shell can run code from the arguments of these (`trap`, `export`, `alias`,
 /// `read`, `let` ...), so a line that starts with one is uncheckable. Rule: a builtin outside
 /// the safe set is uncheckable.
 const UNSAFE_BUILTINS: &[&str] = &[
@@ -191,10 +190,12 @@ const UNSAFE_BUILTINS: &[&str] = &[
     "fg",
     "hash",
     "history",
+    "jobs",
     "let",
     "local",
     "logout",
     "mapfile",
+    "printf",
     "read",
     "readarray",
     "readonly",
@@ -451,9 +452,9 @@ mod tests {
 
     /// The builtins that run no code from their arguments: they stay checkable.
     const SAFE_BUILTINS: &[&str] = &[
-        "echo", "printf", "cd", "pwd", "true", "false", ":", "test", "[", "exit", "return",
-        "break", "continue", "shift", "set", "wait", "kill", "type", "jobs", "dirs", "pushd",
-        "popd", "times", "help", "ulimit", "umask", "getopts",
+        "echo", "cd", "pwd", "true", "false", ":", "test", "[", "exit", "return", "break",
+        "continue", "shift", "set", "wait", "kill", "type", "dirs", "pushd", "popd", "times",
+        "help", "ulimit", "umask", "getopts",
     ];
 
     #[test]
@@ -462,6 +463,22 @@ mod tests {
             assert!(!UNSAFE_BUILTINS.contains(name), "{name}");
             assert!(shell_words(&format!("{name} x")).is_some(), "{name}");
         }
+    }
+
+    #[test]
+    fn printf_and_jobs_run_code_or_assign_so_their_lines_are_uncheckable() {
+        for line in [
+            "jobs -x touch HIT",
+            "printf -v PS4 '%s' x; set -x; echo hi",
+            "printf '%s\\n' a b | sort",
+        ] {
+            assert_eq!(shell_words(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn set_still_keeps_its_first_word() {
+        assert_eq!(shell_words("set -e; cargo test"), words(&["set", "cargo"]));
     }
 
     #[test]
