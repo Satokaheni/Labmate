@@ -280,6 +280,7 @@ Each stage gets its own implementation plan.
 | S1 | Workspace, model client, loop, built-in tools, event log, `run`/`chat` CLI | g1-g5 |
 | S2 | `run_tests`, guards, honest "blocked" endings | g1-g5 |
 | S3 | Tool-result budgets, compaction, read-before-edit, symbol search | g1-g5, e1 |
+| S2.5 | Event stream, saved conversations, permission modes (from the UI design) | g1-g5 (Qwen), no regression against S3 |
 | S4 | Background jobs, watches, inbox, persistence, Windows Job Objects | + j1 |
 | S5 | Instruction skills, MCP client, paper library | + p1 |
 | S6 | Sub-agents; the planned experiments | all |
@@ -292,6 +293,7 @@ Each stage gets its own implementation plan.
 | S1 | new: Qwen g1-g5 | ~2 | ~$2 |
 | S2 | new: Qwen g1-g5 | ~2 | ~$2 |
 | S3 | new: Qwen g1-g5, Gemma g1-g5, Qwen e1 | ~6 | ~$5-6.50 |
+| S2.5 | new: Qwen g1-g5 | ~2 | ~$2 |
 | S4 | new: Qwen g1-g5 + j1 | ~2.5 | ~$2-2.70 |
 | S5 | new: Qwen g1-g5 + p1 | ~2.5 | ~$2-2.70 |
 | S6 | 6 one-change experiments on Qwen g1-g5 at 3 trials each, then the final Qwen + Gemma + e1 run | ~13 | ~$11-14 |

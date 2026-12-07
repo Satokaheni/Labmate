@@ -53,6 +53,82 @@ Other keys: `guards.max_refusals` (default 2). The citation prompt rule has its 
 
 A tool that runs the project's tests (pytest, or `cargo test` for Rust) and returns pass/fail/skip counts plus the first failures with `file:line`. It is in the default `tools` list. Prefer it over `shell` for running tests. In a Cargo workspace, `package` tests one crate (`cargo test -p <package>`); without it every crate in the workspace is built and tested.
 
+## Conversations and resume
+
+`labmate chat` keeps one conversation: each line read from stdin is a turn, and the history carries across turns. The conversation is saved after every turn, including blocked, cancelled and failed turns.
+
+```bash
+labmate chat --workspace ./some-dir                  # starts a conversation; prints "[conversation <id>]"
+labmate conversations                                # ids, turn counts and titles, newest first
+labmate chat --resume <id|prefix|latest>             # continues it
+```
+
+- `--resume` takes a full id, a unique prefix, or `latest`. A prefix that matches more than one conversation is refused; use more of the id.
+- A conversation keeps its workspace. Without `--workspace`, `--resume` uses the recorded folder. A `--workspace` that differs from it is an error.
+- The model is `--model` if given, else the conversation's model. The model must still be defined in `models.toml`.
+- A conversation whose history was not saved is listed, but it cannot be continued. Such conversations come from sessions recorded before this change, and `labmate trace <id>` shows their events.
+- Resuming marks any session of that conversation still recorded as `running` as `interrupted`.
+- Opening a store file from before conversations were added copies it to `<file>.schema0.bak` first, then migrates it. Each old session becomes a one-turn conversation.
+
+## Permission modes
+
+A permission mode sets what a run may do without asking.
+
+| Mode | Reads, search, web | `write_file`, `edit_file` | `shell`, `run_tests` |
+|---|---|---|---|
+| Read only | allowed | refused | refused |
+| Workspace write | allowed | allowed | ask |
+| Full access | allowed | allowed | allowed |
+
+- Names: `read-only`, `workspace-write`, `full-access`.
+- Defaults: `labmate run` and the benchmark use Full access, which is the behaviour before this change. `labmate chat` and the app use Workspace write.
+- Precedence: `--permission` beats `permission_mode` in `harness.toml`, which beats the command's default.
+
+```bash
+labmate chat --permission read-only
+```
+
+```toml
+# harness.toml
+permission_mode = "workspace-write"
+```
+
+File tools stay confined to the workspace in every mode.
+
+When a call must ask, the terminal shows:
+
+```text
+Allow shell `<command>` in <folder>? [y]es once, [n]o, [a]lways in this conversation:
+```
+
+- `y` runs this call once. `n` refuses it, and the model is told not to retry it.
+- `a` runs it and allows the same thing for the rest of the conversation. For `shell`, that covers the command's first words; a line that the harness cannot split safely is allowed only exactly. "Always" survives a restart, because resume rebuilds it from the saved answers.
+- The run waits for the answer, and the time limit does not run while it waits.
+- Lines typed before the question are discarded, with a note. They cannot answer it.
+- Where nothing can answer (`labmate run`, `--json`, or `labmate chat` with no terminal), a call that would ask is refused.
+- In workspace-write with no terminal, `shell` and `run_tests` are refused, and `labmate chat` warns about this when it starts. A coding goal then ends `blocked`, since its edits are never verified. Use `--permission full-access` to run tests unattended.
+
+## The event stream for embedders
+
+An embedder such as the app reads a live stream of a run. It gets it from `Agent::subscribe`:
+
+```rust
+let mut events = agent.subscribe();   // before the run starts; earlier events are not seen
+```
+
+It returns a `tokio::sync::broadcast::Receiver<lm_core::events::RunEvent>`. The channel holds 4,096 events (`STREAM_CAPACITY`). The loop never waits for a subscriber.
+
+- `RunEvent::Stored(Arc<StoredEvent>)`: everything the store logs, published after the store write. `seq` is the store sequence number, or `None` if the write failed.
+- `RunEvent::Delta { session, delta }`: live model output (text, reasoning, tool-call starts, restarts). Deltas are never stored.
+
+Rules for a consumer:
+
+- On `Delta::Restart`, drop the text from that attempt. The reply is what comes after the restart.
+- If the last attempt fails partway through, no `Restart` and no `model_response` follow. Drop pending deltas when the next `Stored` event after a `model_request` arrives.
+- A subscriber that falls behind gets `Lagged`. Then re-read the store from the last seq you saw, and go on from there. Lost deltas are replaced by the stored `model_response`.
+- An approval request is stored before the loop waits for an answer. A subscriber that catches up finds the pending request in the store as an `approval` event.
+- A subscriber that stops reading still holds up to 4,096 events, and each `model_request` carries the full history. Drop the receiver when you stop reading.
+
 ## Benchmark
 
 `bench/` runs the same goals against any harness and any model.

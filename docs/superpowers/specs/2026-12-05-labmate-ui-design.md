@@ -309,7 +309,7 @@ Each step gets its own implementation plan and ends with Zach's go.
 | Step | What | Done when |
 |---|---|---|
 | U0 | **Render spike, throwaway, outside the repo.** Tauri + React fed a canned event stream: 3k reasoning tokens, 2k answer tokens with code and maths, and 5 tool rows at about 100 tokens/s. Plus a trace of 5,000 events. | Measured on the Mac: frame time and CPU recorded, and Zach sees no stutter while streaming or scrolling. If it fails, batch deltas per frame and memoise finished markdown blocks, then re-measure. If it still fails, this design comes back to Zach. |
-| S2.5 | Harness changes: event stream, conversations, permissions (above) | Its plan's tests pass, existing CLI tests pass, and the Qwen g1-g5 run shows no regression against S2 |
+| S2.5 | Harness changes: event stream, conversations, permissions (above) | Its plan's tests pass, existing CLI tests pass, and the Qwen g1-g5 run shows no regression against S3 |
 | U1 | `app/` scaffold; chat tab with the live run view; conversations; input box; approvals; themes; tokens | On the Mac, a real goal runs from the app against the pod model, and can be stopped, approved and reopened after a restart |
 | U2 | Trace tab and Runs page | A real S1/S2 benchmark trial opens and shows why it failed and where the time went |
 | U3 | Right panel (Files, Output); Settings; empty state; macOS packaging (`.dmg`, unsigned) | Installs and runs from the `.dmg`; screenshots for the README |
