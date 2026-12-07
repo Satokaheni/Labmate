@@ -269,6 +269,15 @@ async fn resume_after_compaction_sends_the_compacted_history() {
         text: "next".into(),
     });
     assert_eq!(model_b.requests()[0].messages, expected);
+    // Turn 0's call was summarised away: neither its call nor its result is sent again. Every
+    // call's output is the same text, so the call id is what identifies it.
+    assert!(
+        !model_b.requests()[0].messages.iter().any(|m| matches!(m,
+            Message::ToolResult { call_id, .. } if call_id == "t0")
+            || matches!(m, Message::Assistant { tool_calls, .. }
+                if tool_calls.iter().any(|tc| tc.id == "t0"))),
+        "turn 0's call was sent again after the summary"
+    );
 }
 
 #[tokio::test]

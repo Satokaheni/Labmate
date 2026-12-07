@@ -403,7 +403,7 @@ impl Agent {
             ) {
                 Ok(id) => conv.set_id(id),
                 Err(e) => {
-                    eprintln!("warning: could not create conversation in the event log ({e})")
+                    eprintln!("warning: could not create session in the event log ({e})")
                 }
             }
         }
