@@ -97,6 +97,17 @@ S3 run, 2026-12-06 (Qwen3.8-27B: arms `s3-qwen-on` and `s3-qwen-s2config` at 7a4
 
 **The loop-guard bug** (the final review's parked Minor 3). In e1 t2, two trims masked 17 file reads. A masked read stops counting for read-before-edit, and the stub tells the model to read the file again. Qwen did, and the loop guard counted the identical re-reads: 3 nudges, then a stop at the fourth read, before any edit. The same bug ended the second regime's guard-only g2 t1 (re-fetches after a trim). Its rule-only t1 was a genuine loop: a repeated failing fetch before any trim. The bug ended one of the three S3 e1 trials and one of the five guard-only g2 trials, and both failed.
 
-**First follow-up for S3.5 / S4:** the loop guard must not count a re-read whose earlier result was masked by a trim. Then re-measure e1 and g2.
+**First follow-up for S3.5 / S4:** the loop guard must not count a re-read whose earlier result was masked by a trim. Then re-measure e1 and g2. *Done:* b557c9a (see the re-measure below); g2 was not re-measured, since the bug stopped 1 of its 20 trials.
 
 Reading: two of the S2 configuration's three e1 trials ran out of window; S3's ran out in none and passed twice. Its one miss was the interaction of two S3 features, trimming and the loop guard, not the window. n=3 cannot separate 2/3 from 0/3.
+
+### Re-measure after the loop-guard fix (2026-12-06 to 07)
+
+Fix b557c9a: the loop guard forgets a call when trim masks its result or a summary replaces it, so only calls still in view count. e1 only, Qwen3.8-27B, plans `bench/plans/s3fix-e1.toml` (7 S3-on and 7 S2-config trials, interleaved, seed 2) and `s3fix-e1-extra.toml` (3 more S3-on), at 8f2ab0e. One NVIDIA L40 ($0.82/h; the create script tries the L40 before the A6000), 65,536-token slot. To stay inside the approved cost cap, a cutoff stopped the run between trials before S3-on t7, so the extra plan never ran: 6 S3-on and 7 S2-config trials. 3 h 22 min, about $2.79.
+
+- **e1: S3 on 3/6 [0.19, 0.81]; S2 config 2/7 [0.08, 0.64], or 2/10 [0.06, 0.51] pooled with the first run's three (RTX A6000).** One-sided Fisher p = 0.24 against the pooled arm and 0.41 against this pod's seven. It does not separate. The first run's 2/3 is pre-fix and stays separate.
+- **S2 config can pass e1 when it fits:** t2 and t4 passed in 403 and 504 s. Its five `model_error` trials were three context overflows (65,949 to 67,655 tokens) and two server-side failures to parse Qwen's tool-call arguments as JSON (HTTP 500 after 3 attempts).
+- **S3 on, with the fix:** the loop guard nudged twice and stopped nothing. Every trial trimmed (8 to 16 passes), and stage 2 fired for the first time, once in each of 4 trials. Two trials (t4, t5) used up the 150-call budget; one (t2) finished but failed the check. The verification guard refused 6 unverified "done" answers.
+- **The cost of the fix: re-reading.** With nothing stopping them, S3 trials re-read masked files: 52 to 105 `read_file` calls per trial, 35 to 58 of them distinct, and 116 to 170 tool calls in all (36 to 65 before the fix). Median 1,811 s and 4.6M tokens per trial, against 453 s and 1.3M for S2 config.
+
+Reading: the fix removed the false stops, but S3's e1 advantage is not established. Trimming trades the S2 configuration's overflow for a re-read churn that ends on the iteration cap in 2 of 6 trials. The next question for S3.5 is what trim keeps: the e1 brief and the file being edited are masked and read again many times (the final review's Minor 4 already suggested sparing reads of goal-named files).

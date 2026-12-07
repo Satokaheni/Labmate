@@ -44,6 +44,7 @@ class AuthService:
         self._attempts: dict[str, _Attempts] = {}
 
     def is_locked(self, email: str) -> bool:
+        """Check if a user account is currently locked due to too many failed login attempts."""
         a = self._attempts.get(email)
         return bool(a and a.locked_until > time.time())
 
