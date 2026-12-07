@@ -63,6 +63,35 @@ Built (Tasks 10-14 and 16):
 
 ## Measurement
 
-What S3 will show: per-goal pass rates with Wilson intervals for every arm that runs, the g2 main effects (pass rate and supported share), and the pod hours and cost against this projection.
+S3 run, 2026-12-06. Zach's go: "Base + S2-config arm". Gemma's g2 2x2 was not run.
 
-Measurement: pending the S3 run.
+**What ran,** every arm at harness commit 7a46574, with the release binary built from it:
+- `bench/plans/s3-qwen.toml`, all five arms (the base's four and `s3-qwen-s2config`), interleaved;
+- unplanned, after the search outage (decision 013): a second-regime Qwen g2 2x2, arms `s3-qwen-g2b-on`, `-rule-only`, `-guard-only` and `-neither`, from a scratch plan with the same arm sets plus `search_interval_ms=3000`, 5 trials, seed 1, interleaved;
+- `s3-gemma-on`, on the second regime (`search_interval_ms=3000`).
+
+**Pod and cost.** Pod `4r6x6y6123uo4l`, RTX A6000 secure, $0.69/h. It was up 3 h 49 min, about $2.63; the RunPod balance went from $61.69 to $58.99. The projection for the base plus `s3-qwen-s2config` was 3.5-6.95 pod hours ($2.41-4.80 at $0.69/h), so the run came in at its low end, unplanned 2x2 included. The Mac hard stop was armed for 8 h. The pod-side backstop refused, as decision 009 expects ("API key not found").
+
+Timeline (CST):
+- 13:50: pod created. A controller mistake: the first `setup.sh` launch over SSH had no `RUNPOD_POD_ID` (SSH commands don't get it), so setup exited 64 before doing anything, and the wait loop watched only for "setup done". About 14 pod-minutes (about $0.16) were lost before a restart at 14:05 with the ID passed and an early-exit marker.
+- 14:10-15:57: the Qwen matrix: code goals, then the g2 2x2, then e1. Search went down around 14:58.
+- 15:57-17:28: the second-regime g2 2x2 on Qwen.
+- 17:28: swap to Gemma; 17:28-17:38: the Gemma arm.
+- 17:39: pod deleted with `hard_stop.sh --now`, and confirmed gone.
+
+**Results** (Wilson 95%; the table is in the README):
+- Qwen, S3 on: g1, g3, g4, g5 5/5; e1 2/3 [0.21, 0.94]; g2 1/5 [0.04, 0.62] (second regime).
+- Qwen, S2 config: g1 4/5 [0.38, 0.96]; g3, g4, g5 5/5; e1 0/3 [0.00, 0.56].
+- Gemma, S3 on: g1, g3, g4, g5 5/5; g2 0/5 [0.00, 0.43].
+- The g2 2x2 (second regime), from `run.py effects` (bootstrap 95%, 2,000 resamples):
+  - pass rate: rule +0.00 [-0.30, +0.30], guard +0.20 [-0.10, +0.50], interaction -0.40 [-1.00, +0.20];
+  - supported share: rule +0.04 [-0.20, +0.29], guard +0.08 [-0.16, +0.33], interaction +0.12 [-0.34, +0.65].
+  - No main effect separates from zero at n=5. The cells' 1, 1, 2 and 0 passes are the first g2 passes in any stage (S1 0/5, S2's rule-plus-guard arm 0/5).
+- The symbol tools were never called: 0 `find_symbol` and 0 `read_symbol` calls in every trial of both models, e1 included. The models used `read_file`, `grep` and `list_dir`.
+- Read-before-edit denied once (Qwen e1).
+
+**Judging,** as in S2: two Opus judges split each set (Qwen: 30 answers from 8 runs; Gemma: 5), and both graded 6 Qwen and 2 Gemma answers. They agreed on 6 of 8. The 2 disputes (one judge failed each on a single uncited premise) went to a third Opus judge, who passed both, so they pass by majority. Verdicts and notes are in `bench/runs/s3-blind-2026-12-06/` (gitignored).
+
+**Re-runs.** No cell was re-run. The second-regime 2x2 replaced the short first-regime cells, and each of its cells had 5 valid trials, so nothing needed merging. e1 runs 3 trials by design and is never re-run; the README's re-run rule now says so.
+
+Reading: S3 measured what it was for, e1 on a pod model and a valid g2 2x2, but at n=3 and n=5 none of its comparisons separate: e1 2/3 against 0/3, g1 5/5 against 4/5, and g2's first passes all sit inside overlapping intervals.

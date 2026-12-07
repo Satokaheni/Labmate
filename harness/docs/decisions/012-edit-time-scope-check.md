@@ -71,6 +71,14 @@ To try it on one run: `--set "prompt_rules=['prompts/cite_sources.md', 'prompts/
 
 ## Measurement
 
-What S3 will show: scope `deny` events per goal, Qwen g1's misses on scope (and the scope-off g1 trials of `s3-qwen-s2config` if it runs), and any pass lost after a deny, e1 included.
+S3 run, 2026-12-06 (Qwen3.8-27B, same day, at 7a46574: `s3-qwen-on` with the check on, `s3-qwen-s2config` with it off).
 
-Measurement: pending the S3 run.
+- **Check on:** 6 scope denials across the 5 g1 trials. g1 went 5/5 [0.57, 1.00], with 0 misses on scope.
+- **Check off (the same-day S2 baseline):** g1 4/5 [0.38, 0.96]. Its miss, t1, fixed all four files (`unrelated_changed: ab_factorial.py, ab_multi.py, ab_off.py`), the S2 pattern.
+- **No pass lost after a deny:** every S3 Qwen code goal was 5/5, and e1's one miss ended on the loop guard (decision 010).
+
+"It fails" is not met: 0 of the 5 S3 g1 trials missed on scope (the threshold is 2), and no pass was lost. The first independent view's rule is not met either: 1 of the 10 Qwen g1 trials (S3 plus the baseline) missed on scope. The fallback prompt rule (`prompts/scope.md`) stays off.
+
+At n=5, 5/5 against 4/5 does not separate. Pooled with S2, the check-off arms missed on scope in 3 of 10 Qwen g1 trials, and the check-on arm in 0 of 5.
+
+**Cost.** g1's median tokens were 20.9k with S3 on against 10.4k with the S2 config, and its median time 33 s against 19 s. The interval on the token difference, [-14,503, +137], just reaches 0. The arms differ in every S3 feature, so this is S3's cost on g1, not the scope check's alone.

@@ -65,6 +65,13 @@ To try it on one run: `--set "prompt_rules=['prompts/cite_sources.md', 'prompts/
 
 ## Measurement
 
-What S3 will show: each `marker` event, read in its trace as a true or a false refusal; verification refusals per arm; and any check that counted as verified while it was failing.
+S3 run, 2026-12-06 (arms `s3-qwen-on` and `s3-gemma-on`, markers on, at 7a46574).
 
-Measurement: pending the S3 run.
+- **One marker hit in the whole run, a true catch:** Gemma g1-t1. Its own test script printed "Tests failed!" and exited 0 before any fix, the S2 pattern of decision 006. The guard refused `finish`; Gemma ran pytest, fixed the bug and verified. Gemma's g1 went 5/5.
+- **No false refusal:** no correct check was refused on a marker.
+- **Nothing got through:** no failing check that exited 0 counted as verified.
+- No Qwen code trial was refused by verification.
+
+"It fails" is not met on either count, so the fallback prompt rule (`prompts/fail_loudly.md`) stays off.
+
+Reading: with one hit, the run shows the markers catch the pattern they were built for and have not misfired. It cannot say how often other failure text, such as `print("FAIL: got 3")`, gets past them.

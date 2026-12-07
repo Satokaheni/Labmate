@@ -56,6 +56,17 @@ Built:
 
 ## Measurement
 
-What S3 will show: `search_down` trials and `search_failures` per arm, whether the home IP got limited, and whether any step would have been easier on the pod.
+S3 run, 2026-12-06, with SearXNG on the Mac (commit fb4f595) and the pod serving only the model.
 
-Measurement: pending the S3 run.
+- **The home IP was limited too.** The install's settings left SearXNG's defaults, in which only two real web engines are on: duckduckgo and google cse. After about two g2 blocks (around 14:58 CST), DuckDuckGo served CAPTCHAs ("Suspended: access denied") and Google CSE said "too many requests". Queries returned 0 results.
+- **The bench saw it, as built:**
+  - the canary marked the remaining first-regime g2 trials `search_down` (10 across the four arms), and they never ran;
+  - two trials that did run had backend failures, which `web_search` reported as errors: `s3-qwen-on` t3 (7 failures; it ended `blocked`) and `s3-qwen-g2-neither` t3 (1). Both are invalid;
+  - that left 2 valid trials (t1, t2) per first-regime arm, reported as a separate batch: 0/8 passes (README).
+- **The second regime.** The controller changed the engines in the Mac install's `settings.yml`, with the pod still serving: duckduckgo and google cse off; brave, bing, mojeek, startpage and wikipedia on. Only bing and brave registered as general engines, and they returned 31 results for a g2-style query. With searches 3 s apart (`search_interval_ms=3000` in each arm's sets; `harness.toml` still ships 1,000 ms), the whole Qwen g2 2x2 ran again as `s3-qwen-g2b-*`: all 20 trials valid, 0 search failures, 0 `search_down`. Gemma's g2 ran on the same regime, all 5 valid. An independent view (Sonnet) recommended the same: treat the new engine set as the g2 regime and report t1-t2 separately.
+- **Gemma's redirect URLs.** Gemma's g2 answers cited the search results' URLs without fetching them, and one cited no sources at all. On the second regime those URLs are redirect tokens of the form `http://go/v1/...`, which resolve nowhere (some were also spliced or mangled), so the judges failed rubric item 4 (no fabricated citation). This is partly a search-backend artifact: the URLs were not invented. Gemma's g2 went 0/5, supported share 0.52.
+- **Reproducibility:** `bench/search/searxng.sh install` now writes the same engine block.
+
+Reading: the home IP got limited too, as the first view's counter-argument foresaw. What the move bought is that the outage was seen, not scored: the canary and the error reporting kept it out of the counts, unlike S2's, and the fix needed no pod access.
+
+**Follow-up:** `summarize` and `effects` flag search-failed trials but still count them in n (`s3-qwen-on`'s first-regime g2 reads 0/3, 2 valid). Leaving them out stays a follow-up.

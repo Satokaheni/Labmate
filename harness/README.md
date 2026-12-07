@@ -156,6 +156,8 @@ bash bench/search/searxng.sh status    # "ok" when a canary query returns result
 bash bench/search/searxng.sh stop
 ```
 
+The `settings.yml` that `install` writes turns duckduckgo and google cse off and turns brave, bing, mojeek, startpage and wikipedia on; of those, bing and brave register as general web engines. In the S3 run, SearXNG's default settings had only duckduckgo and google cse as real web engines, and both stopped answering the home IP after about two g2 blocks: CAPTCHAs and "too many requests" (decision [013](docs/decisions/013-only-the-model-on-the-pod.md)). An existing `settings.yml` is kept, secret key and all, so an install from before that needs the `engines:` block added by hand.
+
 ### The pod
 
 ```bash
@@ -175,7 +177,7 @@ bash bench/pod/hard_stop.sh --now <pod id> 0
 
 ### S3 pod run
 
-Two plan files, one per model, each run with `run.py matrix`. Their optional arms (decision [014](docs/decisions/014-s3-measurement-arms.md)) are chosen at the go and left out with `--skip-arm <name>`: `s3-qwen-s2config` in the Qwen plan, and `s3-gemma-g2-rule-only`, `s3-gemma-g2-guard-only` and `s3-gemma-g2-neither` in the Gemma plan. `caffeinate -i` keeps the Mac awake while the harness, SearXNG and e1's cargo builds run on it. Run from `harness/`, with `LABMATE_BENCH_DIR` set and `searxng.sh status` saying `ok`.
+Two plan files, one per model, each run with `run.py matrix`. Their optional arms (decision [014](docs/decisions/014-s3-measurement-arms.md)) are chosen at the go and left out with `--skip-arm <name>`: `s3-qwen-s2config` in the Qwen plan, and `s3-gemma-g2-rule-only`, `s3-gemma-g2-guard-only` and `s3-gemma-g2-neither` in the Gemma plan. `caffeinate -i` keeps the Mac awake while the harness, SearXNG and e1's cargo builds run on it. Run from `harness/`, with `LABMATE_BENCH_DIR` set and `searxng.sh status` saying `ok`. It ran on 2026-12-06 with the base and `s3-qwen-s2config`: 3 h 49 min, about $2.63 (results below; the g2 2x2 ran twice, decision [013](docs/decisions/013-only-the-model-on-the-pod.md)).
 
 ```bash
 # Qwen: g1, g3, g4, g5, the g2 2x2, then e1 last
@@ -205,7 +207,7 @@ python bench/run.py effects bench/runs/s3-qwen-on-<date> bench/runs/s3-qwen-g2-r
 # The same for the Gemma arms (s3-gemma-on, and the optional 2x2 arms if they ran).
 ```
 
-Re-run any cell with fewer than 4 valid trials before the pod is deleted. Check `searxng.sh status` first, then run that arm's goal again into a new directory, with the arm's sets (the `sets:` line of its summary) and enough trials to reach 4 valid. Judge the re-run directory with the arm's own.
+Re-run any g2 cell with fewer than 4 valid trials before the pod is deleted. Only short g2 (search-goal) cells are re-run: e1 runs 3 trials by design and is never re-run. Check `searxng.sh status` first, then run that arm's goal again into a new directory, with the arm's sets (the `sets:` line of its summary) and enough trials to reach 4 valid. Judge the re-run directory with the arm's own.
 
 ```bash
 caffeinate -i python bench/run.py run --harness labmate --model <model> --goals <goal> --trials <n> \
@@ -264,13 +266,25 @@ Each cell is passes out of 5 (3 for e1) with the Wilson 95% interval. Run output
 | S2, guards on | Qwen3.8-27B UD-Q4_K_M | 3/5 [0.23, 0.88] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-qwen-on-2026-12-05` at 9e4afd3: llama.cpp b12942, 65,536-token slot, RTX A6000, 29 min. The g1 misses are scope creep (it also fixed the sibling files); no guard was involved. 0 verification refusals, 1 citations refusal. g2 by majority of three blind judges; 2 of 5 failed narrowly. |
 | S2, guards off | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-off-2026-12-05` (`guards.enabled=false`, no prompt rule), 14 min. g2 is invalid: the pod's search backend returned nothing (decision 008). |
 | S2, guards on | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-on-2026-12-05`, 25 min. 1 verification refusal (g1-t1; it ran its check again and passed). g2 is invalid, as above. |
-| S3, all on | Qwen3.8-27B UD-Q4_K_M | pending | pending | pending | pending | pending | pending | arm `s3-qwen-on`. |
-| S3, S2 config | Qwen3.8-27B UD-Q4_K_M | pending | not in arm | pending | pending | pending | pending | arm `s3-qwen-s2config` (`bench/plans/s2-config.sets`); optional, runs only if picked at the go. |
-| S3, all on | Gemma 4 26B-A4B UD-Q4_K_XL | pending | pending | pending | pending | pending | not run | arm `s3-gemma-on`. |
+| S3, all on | Qwen3.8-27B UD-Q4_K_M | 5/5 [0.57, 1.00] | 1/5 [0.04, 0.62] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 2/3 [0.21, 0.94] | 2026-12-06 at 7a46574: llama.cpp b12942, 65,536-token slot, RTX A6000. Arm `s3-qwen-on-2026-12-06` for g1, g3-g5 and e1; g2 from `s3-qwen-g2b-on-2026-12-06`, on the second search regime (below). g1: 6 scope denials, 0 scope misses. e1: 6 trim passes, no summary; t2 ended `blocked` on the loop guard, which counted re-reads of files a trim had masked (decision [010](docs/decisions/010-context-trim-then-summary.md)). 0 `find_symbol` or `read_symbol` calls. g2 judged blind, majority of three on disputes. |
+| S3, S2 config | Qwen3.8-27B UD-Q4_K_M | 4/5 [0.38, 0.96] | not in arm | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 0/3 [0.00, 0.56] | 2026-12-06, arm `s3-qwen-s2config-2026-12-06` (`bench/plans/s2-config.sets`), interleaved with `s3-qwen-on`: the same-day S2 baseline. The g1 miss (t1) is scope creep: it fixed all four files. e1: all three trials ended `model_error`; t1 and t2 overflowed the window (65,622 and 66,376 tokens). |
+| S3, all on | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-06, arm `s3-gemma-on-2026-12-06`, 10 min, on the second search regime. 1 failure-marker refusal (g1-t1, a true catch; decision [011](docs/decisions/011-failure-text-blocks-verification.md)). g2: its answers cited search-result redirect URLs (`http://go/v1/...`) without fetching them, and one cited nothing; the URLs resolve nowhere, so the judges failed rubric item 4. Supported share 0.52. |
 
 S2's g2 2x2 on Qwen: prompt rule + guard 0/5 (the S2 Qwen row), prompt rule only 0/5, guard only and neither invalid (search was down). See decisions [007](docs/decisions/007-citations-prompt-rule-and-guard.md) and [008](docs/decisions/008-s2-measurement-arms.md).
 
-S3's g2 2x2 on Qwen (`s3-qwen-on`'s g2 plus the rule-only, guard-only and neither arms): pending, read as main effects with `run.py effects`, with each answer's supported-claim share beside pass/fail. Gemma's 2x2 is optional (decision [014](docs/decisions/014-s3-measurement-arms.md)).
+S3's g2 2x2 on Qwen ran under two search regimes (decision [013](docs/decisions/013-only-the-model-on-the-pod.md)):
+
+- **First regime** (SearXNG's default engines; arms `s3-qwen-on`, `s3-qwen-g2-rule-only`, `s3-qwen-g2-guard-only` and `s3-qwen-g2-neither`): DuckDuckGo and Google CSE stopped answering after about two g2 blocks. The canary marked the remaining trials `search_down`, and `s3-qwen-on` t3 and `s3-qwen-g2-neither` t3 ran with search failures, so they are invalid (`summarize` still counts both in n). The 8 valid trials, t1 and t2 of each arm, are reported as a separate batch: 0/8 passes. Supported claims per answer: rule and guard on 8/13 and 14/15, rule only 12/16 and 17/20, guard only 14/20 and 16/20, neither 11/18 and 3/14.
+- **Second regime** (bing and brave, searches 3 s apart with `search_interval_ms=3000`; arms `s3-qwen-g2b-*`, 5 trials per cell, seed 1, interleaved): all 20 trials valid. This is S3's g2 2x2, judged blind, majority of three on disputes:
+
+| Cell | Arm | Pass | Supported share (mean) |
+|---|---|---|---|
+| rule on, guard on | `s3-qwen-g2b-on` | 1/5 [0.04, 0.62] | 0.84 |
+| rule on, guard off | `s3-qwen-g2b-rule-only` | 1/5 [0.04, 0.62] | 0.69 |
+| rule off, guard on | `s3-qwen-g2b-guard-only` | 2/5 [0.12, 0.77] | 0.73 |
+| rule off, guard off | `s3-qwen-g2b-neither` | 0/5 [0.00, 0.43] | 0.71 |
+
+`run.py effects` (bootstrap 95%, 2,000 resamples, seed 0): pass rate rule +0.00 [-0.30, +0.30], guard +0.20 [-0.10, +0.50], interaction -0.40 [-1.00, +0.20]; supported share rule +0.04 [-0.20, +0.29], guard +0.08 [-0.16, +0.33], interaction +0.12 [-0.34, +0.65]. No main effect separates from zero at n=5. These are the first g2 passes in any stage. Gemma's g2 also ran on the second regime; its optional 2x2 was not run (decision [014](docs/decisions/014-s3-measurement-arms.md)).
 
 A difference is claimed only where the intervals separate.
 

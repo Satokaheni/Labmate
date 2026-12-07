@@ -82,6 +82,21 @@ Built (Tasks 5 and 6, plus controller rulings):
 
 ## Measurement
 
-What S3 will show: trials that compacted (the `compactions` column) and at which stage, any `blocked: context window full` ending, any overflow retry, and e1 with and without S3's features if the `s3-qwen-s2config` arm runs.
+S3 run, 2026-12-06 (Qwen3.8-27B: arms `s3-qwen-on` and `s3-qwen-s2config` at 7a46574, 3 e1 trials each, interleaved; one RTX A6000, 65,536-token slot).
 
-Measurement: pending the S3 run.
+- **e1: S3 on 2/3 [0.21, 0.94], S2 config 0/3 [0.00, 0.56].** The intervals overlap, so at n=3 this does not separate.
+  - All three S2-config trials ended `model_error`. t1 and t2 were context overflows: requests of 65,622 and 66,376 tokens against the 65,536-token slot.
+  - S3 on: t1 passed (901 s, 47 calls, 3 trims) and t3 passed (491 s, 36 calls, 1 trim). t2 ended `blocked` on the loop guard (below). No S3 trial ended on an overflow.
+  - The arm bundles all of S3's features, but the traces point at the context budget: two S2-config trials ended on the overflow it exists to prevent, and the symbol tools were never called.
+- **Trim passes (stage 1):**
+  - e1: 6 in `s3-qwen-on` (3 in t1, 1 in t3, 2 in t2);
+  - g2, second search regime (decision 013): 7, 7, 10 and 2 (rule and guard on, rule only, guard only, neither);
+  - g2, first regime: 4 in `s3-qwen-on`, all in its invalid t3, and 1 in guard-only t1;
+  - none in any code goal, and none in Gemma's arm.
+- **Stage 2,** the model-written summary, never fired on Qwen or Gemma: every trim got the run under the trigger. As the second independent view expected, the backstop is still unmeasured.
+
+**The loop-guard bug** (the final review's parked Minor 3). In e1 t2, two trims masked 17 file reads. A masked read stops counting for read-before-edit, and the stub tells the model to read the file again. Qwen did, and the loop guard counted the identical re-reads: 3 nudges, then a stop at the fourth read, before any edit. The same bug ended the second regime's guard-only g2 t1 (re-fetches after a trim). Its rule-only t1 was a genuine loop: a repeated failing fetch before any trim. The bug ended one of the three S3 e1 trials and one of the five guard-only g2 trials, and both failed.
+
+**First follow-up for S3.5 / S4:** the loop guard must not count a re-read whose earlier result was masked by a trim. Then re-measure e1 and g2.
+
+Reading: two of the S2 configuration's three e1 trials ran out of window; S3's ran out in none and passed twice. Its one miss was the interaction of two S3 features, trimming and the loop guard, not the window. n=3 cannot separate 2/3 from 0/3.
