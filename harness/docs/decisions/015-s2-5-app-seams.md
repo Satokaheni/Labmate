@@ -65,8 +65,8 @@ How should each one work? Calls A-I below are the choices the plan made. For eac
 - DS: approval is asked in `tools/pre-execute`, before the execution wrappers that hold the timeouts.
 - PA: not covered.
 - CC: some prompts appear in every mode, even bypass (explicit ask rules, a critical-path `rm`).
-- Independent view: mode refusal, then the guards' before-call checks, then the ask, then the remaining deadline recomputed (the deadline's remaining time is computed after any approval wait).
-- Pick: mode refusal, then the guard checks, then the ask. A call a guard denies is never put to the user. A refused or rejected call still goes through loop detection. A `run_tests` call whose arguments are invalid is not asked about: its approval preview fails, so it runs and fails on its own.
+- Independent view: mode refusal, then the guards' before-call checks, then the ask, then the remaining deadline recomputed.
+- Pick: mode refusal, then the guard checks, then the ask. A call a guard denies is never put to the user. The deadline's remaining time is computed after any approval wait. A refused or rejected call still goes through loop detection. A `run_tests` call whose arguments are invalid is not asked about: its approval preview fails, so it runs and fails on its own.
 
 ### G. Resume
 
