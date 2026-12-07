@@ -73,12 +73,24 @@ fn back_up(conn: &Connection, path: &Path) -> Result<(), StoreError> {
     }
     match conn.execute("VACUUM INTO ?1", [bak.to_string_lossy().as_ref()]) {
         Ok(_) => Ok(()),
-        Err(_) if bak.exists() => Ok(()),
-        Err(source) => Err(StoreError::Sqlite {
-            context: "back up schema 0",
-            source,
-        }),
+        Err(source) if is_racing_copy(&source) => Ok(()),
+        Err(source) => {
+            // A partial copy must not pass for a finished backup on the next open.
+            let _ = std::fs::remove_file(&bak);
+            Err(StoreError::Sqlite {
+                context: "back up schema 0",
+                source,
+            })
+        }
     }
+}
+
+/// True only when the copy failed because a racing open already wrote the backup file.
+fn is_racing_copy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(_, Some(msg)) if msg.contains("output file already exists")
+    )
 }
 
 /// Gives each session with no conversation its own one-turn conversation. A no-op once done.
@@ -137,4 +149,24 @@ fn backfill(tx: &Transaction) -> Result<(), StoreError> {
         .map_err(sql("link backfilled session"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_already_exists_error_counts_as_a_racing_copy() {
+        let exists = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(1),
+            Some("output file already exists".into()),
+        );
+        let full = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(13),
+            Some("database or disk is full".into()),
+        );
+        assert!(is_racing_copy(&exists));
+        assert!(!is_racing_copy(&full));
+        assert!(!is_racing_copy(&rusqlite::Error::InvalidQuery));
+    }
 }

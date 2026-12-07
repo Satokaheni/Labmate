@@ -145,11 +145,17 @@ fn mark_interrupted_only_touches_running_sessions_after_the_turn() {
 fn conversations_list_newest_first() {
     let (_d, p) = temp_db();
     let store = Store::open(&p).unwrap();
-    let b = store.new_conversation("b", "ws", "m").unwrap();
-    sleep_ms();
-    let c = store.new_conversation("c", "ws", "m").unwrap();
-    sleep_ms();
     let a = store.new_conversation("a", "ws", "m").unwrap();
+    let b = store.new_conversation("b", "ws", "m").unwrap();
+    let c = store.new_conversation("c", "ws", "m").unwrap();
+    // Saving in the order b, c, a makes updated_at differ from creation order (a, b, c).
+    for conv in [&b, &c, &a] {
+        sleep_ms();
+        let s = store.new_session(conv, 1, "goal", "m", "h").unwrap();
+        store
+            .finish_turn(&s, "done", conv, 0, "m", "history")
+            .unwrap();
+    }
 
     let ids: Vec<_> = store
         .conversations()

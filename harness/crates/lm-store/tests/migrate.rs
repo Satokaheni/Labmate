@@ -149,6 +149,54 @@ fn migrating_a_schema_0_store_leaves_a_backup() {
 }
 
 #[test]
+fn an_existing_backup_does_not_block_the_migration() {
+    let (d, p) = temp_db();
+    schema_0_store(&p);
+    let backup = d.path().join("events.db.schema0.bak");
+    std::fs::write(&backup, b"an earlier copy").unwrap();
+
+    let store = Store::open(&p).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.conversations().unwrap().len(), 2);
+    assert_eq!(std::fs::read(&backup).unwrap(), b"an earlier copy");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_backup_fails_the_open_and_leaves_the_store_at_schema_0() {
+    let (d, p) = temp_db();
+    schema_0_store(&p);
+    // A dangling symlink: the backup path looks absent, yet the copy cannot create its target.
+    let backup = d.path().join("events.db.schema0.bak");
+    std::os::unix::fs::symlink(d.path().join("missing/dir/copy.db"), &backup).unwrap();
+
+    let err = Store::open(&p)
+        .err()
+        .expect("a failed backup must fail the open");
+    assert!(matches!(
+        err,
+        StoreError::Sqlite {
+            context: "back up schema 0",
+            ..
+        }
+    ));
+
+    let conn = Connection::open(&p).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 0);
+    let conversation_column: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'conversation_id'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(conversation_column, 0);
+}
+
+#[test]
 fn fresh_store_makes_no_backup() {
     let (d, p) = temp_db();
     let _store = Store::open(&p).unwrap();
