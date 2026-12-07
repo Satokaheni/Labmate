@@ -356,13 +356,15 @@ impl Agent {
             .store
             .conversation(&id)?
             .ok_or_else(|| ResumeError::NotFound(key.to_string()))?;
-        let Some(text) = saved else {
-            return Err(ResumeError::NoHistory(id.0));
+        let history = match saved {
+            Some(text) => conversation::decode(&text).map_err(|error| ResumeError::Corrupt {
+                id: id.0.clone(),
+                error,
+            })?,
+            // Created, but its first turn never finished: there is nothing to carry over.
+            None if row.turns == 0 => Vec::new(),
+            None => return Err(ResumeError::NoHistory(id.0)),
         };
-        let history = conversation::decode(&text).map_err(|error| ResumeError::Corrupt {
-            id: id.0.clone(),
-            error,
-        })?;
         let workspace = PathBuf::from(row.workspace);
         let mut allowed = AllowList::default();
         for ev in self.store.conversation_events(&id, EventKind::Approval)? {
@@ -804,6 +806,7 @@ impl Agent {
         );
         stats.tool_calls += 1;
         let t0 = Instant::now();
+        let paused0 = clock.paused();
 
         let raw = if tc.arguments.trim().is_empty() {
             "{}"
@@ -936,7 +939,7 @@ impl Agent {
             "is_error": out.is_error,
             "content": content,
             "meta": out.meta,
-            "duration_ms": t0.elapsed().as_millis() as u64,
+            "duration_ms": t0.elapsed().saturating_sub(clock.paused().saturating_sub(paused0)).as_millis() as u64,
         });
         let full_chars = out.content.chars().count();
         if full_chars > self.cfg.tool_result_chars {

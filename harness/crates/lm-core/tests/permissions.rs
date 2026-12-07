@@ -432,6 +432,52 @@ async fn the_deadline_pauses_while_waiting() {
     let end = env.events(&r, EventKind::End);
     let waited = end[0].payload["stats"]["approval_wait_s"].as_f64().unwrap();
     assert!(waited >= 1.4, "waited {waited}");
+    // The call itself is instant: its duration leaves out the approval wait.
+    let result = env.events(&r, EventKind::ToolResult);
+    let duration_ms = result[0].payload["duration_ms"].as_u64().unwrap();
+    assert!(
+        duration_ms < 500,
+        "duration_ms {duration_ms} includes the wait"
+    );
+}
+
+/// Reads the session's timeline from the store when asked, and records whether the approval
+/// request is already there.
+struct Inspecting {
+    db: std::path::PathBuf,
+    seen: Mutex<Vec<bool>>,
+}
+
+#[async_trait::async_trait]
+impl Approver for Inspecting {
+    async fn ask(&self, req: &ApprovalRequest) -> Option<ApprovalAnswer> {
+        let store = Store::open(&self.db).unwrap();
+        let session = store.latest_session().unwrap().unwrap();
+        let stored = store.timeline(&session).unwrap().events.iter().any(|e| {
+            e.kind == EventKind::Approval
+                && e.payload["phase"].as_str() == Some("request")
+                && e.payload["call_id"].as_str() == Some(req.call_id.as_str())
+        });
+        self.seen.lock().unwrap().push(stored);
+        Some(ApprovalAnswer::AllowOnce)
+    }
+}
+
+#[tokio::test]
+async fn an_approval_request_is_stored_before_the_wait() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![shell("echo hi"), finish("ok")]);
+    let approver = Arc::new(Inspecting {
+        db: env.db(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let agent = env.agent(model, Some(approver.clone()));
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::WorkspaceWrite);
+    let r = agent
+        .run_turn(&mut conv, "goal", CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done);
+    assert_eq!(*approver.seen.lock().unwrap(), vec![true]);
 }
 
 #[tokio::test]

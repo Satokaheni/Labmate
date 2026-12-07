@@ -432,6 +432,10 @@ async fn resume_ambiguous_prefix_is_refused() {
 async fn resume_migrated_session_has_no_history() {
     let env = Env::new();
     let id = env.store().new_conversation("old", "w", "m").unwrap();
+    // A migrated row is one that completed a turn before histories were saved.
+    env.raw()
+        .execute("UPDATE conversations SET turns = 1 WHERE id = ?1", [&id.0])
+        .unwrap();
     let err = env
         .agent(FakeModel::new(vec![]))
         .resume(&id.0, PermissionMode::FullAccess)
@@ -445,6 +449,44 @@ async fn resume_migrated_session_has_no_history() {
             id.0
         )
     );
+}
+
+#[tokio::test]
+async fn resume_after_an_unfinished_first_turn_starts_fresh() {
+    let env = Env::new();
+    let id = env.store().new_conversation("cut", "w", "m").unwrap();
+    env.raw()
+        .execute(
+            "INSERT INTO sessions (id, goal, model, config_hash, status, started_at, conversation_id, turn) \
+             VALUES ('orphan', 'crashed', 'fake-model', 'h', 'running', 0, ?1, 1)",
+            [&id.0],
+        )
+        .unwrap();
+    let mut conv = env
+        .agent(FakeModel::new(vec![]))
+        .resume(&id.0, PermissionMode::FullAccess)
+        .unwrap();
+    assert!(conv.history.is_empty());
+    assert_eq!(conv.turns, 0);
+    let status: String = env
+        .raw()
+        .query_row("SELECT status FROM sessions WHERE id = 'orphan'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(status, "interrupted");
+    let r = env
+        .agent(FakeModel::new(vec![finish("ok")]))
+        .run_turn(&mut conv, "again", CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done);
+    let (row, text) = env
+        .store()
+        .conversation(&lm_store::ConversationId(id.0.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.turns, 1);
+    assert!(text.is_some());
 }
 
 #[tokio::test]
