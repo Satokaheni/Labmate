@@ -297,8 +297,9 @@ impl Guards {
 
     /// Stops counting a call toward the loop guard: compaction took its result out of view, so
     /// calling it again is not a repeat. An unknown or already forgotten id changes nothing.
-    /// A loop whose copies never pile up in view (one result big enough to set off compaction
-    /// every turn) only gets nudges; the iteration and time limits end it.
+    /// A loop whose copies never pile up in view only gets nudges, and the iteration and time
+    /// limits end it: compaction masks each copy before the next repeat when one result is big
+    /// enough to set off a pass by itself, or when big calls alternate (A, B, A, B).
     pub fn forget_call(&mut self, call_id: &str) {
         if let Some(key) = self.calls.remove(call_id)
             && let Some(n) = self.signatures.get_mut(&key)
