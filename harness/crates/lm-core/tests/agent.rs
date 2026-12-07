@@ -171,7 +171,11 @@ impl Env {
         )
     }
     fn timeline(&self, r: &lm_core::agent::RunResult) -> Vec<lm_store::EventRow> {
-        Store::open(&self.db).unwrap().timeline(&r.session).unwrap()
+        Store::open(&self.db)
+            .unwrap()
+            .timeline(&r.session)
+            .unwrap()
+            .events
     }
 }
 

@@ -568,6 +568,32 @@ fn trace_prints_latest_session() {
 }
 
 #[test]
+fn trace_notes_skipped_unknown_kinds() {
+    let env = Env::new(5, vec![text("unused")]);
+    std::fs::create_dir_all(env.store().parent().unwrap()).unwrap();
+    let store = lm_store::Store::open(&env.store()).unwrap();
+    let conv = store.new_conversation("goal", "ws", "m").unwrap();
+    let s = store.new_session(&conv, 1, "goal", "m", "h").unwrap();
+    store
+        .append(&s, lm_store::EventKind::Goal, json!({"goal": "goal"}))
+        .unwrap();
+    store.finish(&s, "done").unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(env.store()).unwrap();
+    db.execute(
+        "INSERT INTO events (session_id, seq, ts, kind, payload) VALUES (?1, 2, 0.0, 'jobs', '{}')",
+        [&s.0],
+    )
+    .unwrap();
+
+    let t = trace(&env);
+    assert!(
+        t.ends_with("note: skipped 1 event of a kind this labmate doesn't know (jobs)\n"),
+        "{t}"
+    );
+}
+
+#[test]
 fn chat_keeps_history_across_lines() {
     let env = Env::new(5, vec![text("first answer"), text("second answer")]);
     let out = env

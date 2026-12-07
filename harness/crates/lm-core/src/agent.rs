@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use lm_model::{
     ChatRequest, ChatResponse, Finish, Message, ModelClient, ModelError, ToolCall, ToolSpec, Usage,
 };
-use lm_store::{EventKind, SessionId, Store};
+use lm_store::{EventKind, SessionId, Store, title_from_goal};
 use lm_tools::{Registry, ToolCtx, ToolOutput, cap};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -263,10 +263,18 @@ impl Agent {
         let goal_start = history.len();
         history.push(Message::User { text: goal.into() });
 
+        // Interim: one conversation per call. Task 2 keeps a conversation across turns.
         let session = match self
             .store
-            .new_session(goal, &self.model_name, &self.config_hash())
-        {
+            .new_conversation(
+                &title_from_goal(goal),
+                &ws.display().to_string(),
+                &self.model_name,
+            )
+            .and_then(|conv| {
+                self.store
+                    .new_session(&conv, 1, goal, &self.model_name, &self.config_hash())
+            }) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("warning: could not create session in the event log ({e})");

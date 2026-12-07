@@ -1,4 +1,7 @@
-//! SQLite event log: every session, request, response and tool call.
+//! SQLite event log: conversations, their sessions, requests, responses and tool calls.
+
+mod conversations;
+mod migrate;
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -6,6 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, TransactionBehavior, params};
+
+pub use conversations::{ConversationId, ConversationRow, title_from_goal};
+
+/// The schema this build reads and writes. Files at a higher version are refused.
+pub const SCHEMA_VERSION: u32 = 1;
 
 const SCHEMA: &str = include_str!("schema.sql");
 const CROCKFORD: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
@@ -24,8 +32,10 @@ pub enum StoreError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("unknown event kind {0:?}")]
-    UnknownKind(String),
+    #[error(
+        "store schema {found} is newer than this labmate understands ({known}); use a newer labmate"
+    )]
+    NewerSchema { found: u32, known: u32 },
     #[error("store lock poisoned")]
     Poisoned,
 }
@@ -34,37 +44,36 @@ fn sql(context: &'static str) -> impl Fn(rusqlite::Error) -> StoreError {
     move |source| StoreError::Sqlite { context, source }
 }
 
-/// Time-ordered 26-character id: 10 chars of ms since epoch, 16 of randomness
+/// A fresh time-ordered id: 10 chars of ms since epoch, 16 of randomness
 /// (lowercase Crockford base32), so ids sort by creation time.
+fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let rand = |salt: u64| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(salt ^ COUNTER.fetch_add(1, Ordering::Relaxed));
+        h.finish()
+    };
+    let (r1, r2) = (rand(ms), rand(!ms));
+    let mut out = String::with_capacity(26);
+    for i in (0..10).rev() {
+        out.push(CROCKFORD[((ms >> (5 * i)) & 31) as usize] as char);
+    }
+    for r in [r1, r2] {
+        for i in (0..8).rev() {
+            out.push(CROCKFORD[((r >> (5 * i)) & 31) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Time-ordered id of one session (one run of the loop).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(pub String);
-
-impl SessionId {
-    fn generate() -> SessionId {
-        use std::hash::{BuildHasher, Hasher, RandomState};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let rand = |salt: u64| {
-            let mut h = RandomState::new().build_hasher();
-            h.write_u64(salt ^ COUNTER.fetch_add(1, Ordering::Relaxed));
-            h.finish()
-        };
-        let (r1, r2) = (rand(ms), rand(!ms));
-        let mut out = String::with_capacity(26);
-        for i in (0..10).rev() {
-            out.push(CROCKFORD[((ms >> (5 * i)) & 31) as usize] as char);
-        }
-        for r in [r1, r2] {
-            for i in (0..8).rev() {
-                out.push(CROCKFORD[((r >> (5 * i)) & 31) as usize] as char);
-            }
-        }
-        SessionId(out)
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventKind {
@@ -77,6 +86,7 @@ pub enum EventKind {
     Cancel,
     Guard,
     Compaction,
+    Approval,
     End,
 }
 
@@ -92,12 +102,14 @@ impl EventKind {
             EventKind::Cancel => "cancel",
             EventKind::Guard => "guard",
             EventKind::Compaction => "compaction",
+            EventKind::Approval => "approval",
             EventKind::End => "end",
         }
     }
 
-    fn parse(s: &str) -> Result<EventKind, StoreError> {
-        Ok(match s {
+    /// `None` for a kind this build does not know; readers skip those.
+    fn parse(s: &str) -> Option<EventKind> {
+        Some(match s {
             "goal" => EventKind::Goal,
             "model_request" => EventKind::ModelRequest,
             "model_response" => EventKind::ModelResponse,
@@ -107,8 +119,9 @@ impl EventKind {
             "cancel" => EventKind::Cancel,
             "guard" => EventKind::Guard,
             "compaction" => EventKind::Compaction,
+            "approval" => EventKind::Approval,
             "end" => EventKind::End,
-            other => return Err(StoreError::UnknownKind(other.to_string())),
+            _ => return None,
         })
     }
 }
@@ -122,6 +135,19 @@ pub struct EventRow {
     pub payload: serde_json::Value,
 }
 
+/// A session's events, with the rows whose kind this build does not know set aside.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Timeline {
+    pub events: Vec<EventRow>,
+    pub skipped: Vec<SkippedEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedEvent {
+    pub seq: i64,
+    pub kind: String,
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
@@ -133,14 +159,21 @@ fn now() -> f64 {
         .unwrap_or(0.0)
 }
 
+fn parse_payload(text: &str) -> Result<serde_json::Value, StoreError> {
+    serde_json::from_str(text).map_err(|source| StoreError::Json {
+        context: "parse payload",
+        source,
+    })
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store, StoreError> {
-        let conn = Connection::open(path).map_err(sql("open"))?;
+        let mut conn = Connection::open(path).map_err(sql("open"))?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))
             .map_err(sql("busy_timeout"))?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(sql("journal_mode"))?;
-        conn.execute_batch(SCHEMA).map_err(sql("create tables"))?;
+        migrate::migrate(&mut conn, path)?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -150,18 +183,27 @@ impl Store {
         self.conn.lock().map_err(|_| StoreError::Poisoned)
     }
 
+    pub fn schema_version(&self) -> Result<u32, StoreError> {
+        self.lock()?
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(sql("schema version"))
+    }
+
+    /// Starts turn `turn` of `conv`, with its goal.
     pub fn new_session(
         &self,
+        conv: &ConversationId,
+        turn: u32,
         goal: &str,
         model: &str,
         config_hash: &str,
     ) -> Result<SessionId, StoreError> {
-        let id = SessionId::generate();
+        let id = SessionId(new_id());
         self.lock()?
             .execute(
-                "INSERT INTO sessions (id, goal, model, config_hash, status, started_at) \
-                 VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
-                params![id.0, goal, model, config_hash, now()],
+                "INSERT INTO sessions (id, goal, model, config_hash, status, started_at, conversation_id, turn) \
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)",
+                params![id.0, goal, model, config_hash, now(), conv.0, i64::from(turn)],
             )
             .map_err(sql("new_session"))?;
         Ok(id)
@@ -212,7 +254,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn timeline(&self, s: &SessionId) -> Result<Vec<EventRow>, StoreError> {
+    pub fn timeline(&self, s: &SessionId) -> Result<Timeline, StoreError> {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare("SELECT seq, ts, kind, payload FROM events WHERE session_id = ?1 ORDER BY seq")
@@ -227,20 +269,21 @@ impl Store {
                 ))
             })
             .map_err(sql("query timeline"))?;
-        let mut out = Vec::new();
+        let mut events = Vec::new();
+        let mut skipped = Vec::new();
         for row in rows {
             let (seq, ts, kind, payload) = row.map_err(sql("read timeline row"))?;
-            out.push(EventRow {
-                seq,
-                ts,
-                kind: EventKind::parse(&kind)?,
-                payload: serde_json::from_str(&payload).map_err(|source| StoreError::Json {
-                    context: "parse payload",
-                    source,
-                })?,
-            });
+            match EventKind::parse(&kind) {
+                Some(kind) => events.push(EventRow {
+                    seq,
+                    ts,
+                    kind,
+                    payload: parse_payload(&payload)?,
+                }),
+                None => skipped.push(SkippedEvent { seq, kind }),
+            }
         }
-        Ok(out)
+        Ok(Timeline { events, skipped })
     }
 
     pub fn latest_session(&self) -> Result<Option<SessionId>, StoreError> {

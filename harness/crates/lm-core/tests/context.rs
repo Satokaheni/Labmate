@@ -524,6 +524,7 @@ impl Env {
             .unwrap()
             .timeline(&r.session)
             .unwrap()
+            .events
     }
 }
 
