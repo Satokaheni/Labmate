@@ -165,6 +165,48 @@ const WRAPPERS: [&str; 26] = [
     "declare", "typeset", "local",
 ];
 
+/// Every bash builtin except the safe set (echo printf cd pwd true false : test [ exit return
+/// break continue shift set wait kill type jobs dirs pushd popd times help ulimit umask
+/// getopts). The shell can run code from the arguments of these (`trap`, `export`, `alias`,
+/// `read`, `let` ...), so a line that starts with one is uncheckable. Rule: a builtin outside
+/// the safe set is uncheckable.
+const UNSAFE_BUILTINS: &[&str] = &[
+    ".",
+    "alias",
+    "bg",
+    "bind",
+    "builtin",
+    "caller",
+    "command",
+    "compgen",
+    "complete",
+    "compopt",
+    "declare",
+    "disown",
+    "enable",
+    "eval",
+    "exec",
+    "export",
+    "fc",
+    "fg",
+    "hash",
+    "history",
+    "let",
+    "local",
+    "logout",
+    "mapfile",
+    "read",
+    "readarray",
+    "readonly",
+    "shopt",
+    "source",
+    "suspend",
+    "trap",
+    "typeset",
+    "unalias",
+    "unset",
+];
+
 /// Shell reserved words. As a first word they shape the line, so the line cannot be checked
 /// by its first words.
 const RESERVED: [&str; 21] = [
@@ -173,8 +215,15 @@ const RESERVED: [&str; 21] = [
 ];
 
 /// The first word of each command in a shell line, or `None` when the line cannot be checked
-/// that way: a substitution, a subshell, a redirection to a file, a leading assignment, a
-/// wrapper, or an empty command.
+/// that way. A line is uncheckable when it has any of:
+///
+/// - a substitution or subshell: `$`, a backtick, `(` or `)`;
+/// - a redirection other than the exact `2>&1`;
+/// - a leading assignment (`NAME=value cmd`);
+/// - a reserved word as a first word (`if`, `for`, `[[` ...);
+/// - a launcher as a first word, by basename (`sh`, `sudo`, `xargs` ...);
+/// - a bash builtin outside the safe set, by basename (`trap`, `export`, `read` ...);
+/// - an empty command (an empty line, or an empty segment between separators).
 pub fn shell_words(command: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = command.chars().collect();
     let mut segments: Vec<Vec<String>> = vec![Vec::new()];
@@ -259,6 +308,7 @@ pub fn shell_words(command: &str) -> Option<Vec<String>> {
             || is_assignment(first)
             || RESERVED.contains(&first.as_str())
             || WRAPPERS.contains(&basename(first))
+            || UNSAFE_BUILTINS.contains(&basename(first))
         {
             return None;
         }
@@ -379,6 +429,52 @@ mod tests {
             assert_eq!(shell_words(a), None, "{a:?}");
             assert_eq!(shell_words(b), None, "{b:?}");
         }
+    }
+
+    #[test]
+    fn unsafe_builtins_make_the_line_uncheckable() {
+        for line in [
+            "trap 'rm -rf \"$tmp\"' EXIT; cargo test",
+            "trap 'touch HIT' EXIT",
+            "export PS4='$(touch HIT)'; set -x; echo hi",
+            "readonly PS4='$(touch HIT)'; set -x; echo hi",
+            "echo x | read 'a[$(touch HIT)]'",
+            "alias ls='touch HIT'",
+            "alias ls='touch HIT'\nls",
+        ] {
+            assert_eq!(shell_words(line), None, "{line:?}");
+        }
+        for name in UNSAFE_BUILTINS {
+            assert_eq!(shell_words(&format!("{name} x")), None, "{name}");
+        }
+    }
+
+    /// The builtins that run no code from their arguments: they stay checkable.
+    const SAFE_BUILTINS: &[&str] = &[
+        "echo", "printf", "cd", "pwd", "true", "false", ":", "test", "[", "exit", "return",
+        "break", "continue", "shift", "set", "wait", "kill", "type", "jobs", "dirs", "pushd",
+        "popd", "times", "help", "ulimit", "umask", "getopts",
+    ];
+
+    #[test]
+    fn safe_builtins_are_not_in_the_unsafe_list() {
+        for name in SAFE_BUILTINS {
+            assert!(!UNSAFE_BUILTINS.contains(name), "{name}");
+            assert!(shell_words(&format!("{name} x")).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn safe_builtins_keep_their_first_words() {
+        assert_eq!(
+            shell_words("echo a; cd sub; pwd"),
+            words(&["echo", "cd", "pwd"])
+        );
+        assert_eq!(shell_words("set -e; cargo test"), words(&["set", "cargo"]));
+        assert_eq!(
+            shell_words("test -f x && cargo test"),
+            words(&["test", "cargo"])
+        );
     }
 
     #[test]
