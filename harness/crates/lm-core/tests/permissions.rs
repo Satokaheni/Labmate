@@ -458,6 +458,30 @@ async fn always_on_a_reserved_word_line_does_not_cover_another_line() {
 }
 
 #[tokio::test]
+async fn always_on_a_double_bracket_line_does_not_cover_an_arithmetic_subscript() {
+    let env = Env::new();
+    let model = FakeModel::new(vec![
+        shell("[[ -f Cargo.toml ]]"),
+        shell("[[ 'a[$(touch marker)]' -eq 0 ]]"),
+        finish("ok"),
+    ]);
+    let approver = Scripted::new(vec![
+        Some(ApprovalAnswer::AlwaysAllow),
+        Some(ApprovalAnswer::Reject),
+    ]);
+    let agent = env.agent(model, Some(approver.clone()));
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::WorkspaceWrite);
+    agent
+        .run_turn(&mut conv, "goal", CancellationToken::new())
+        .await;
+    assert_eq!(
+        approver.commands(),
+        vec!["[[ -f Cargo.toml ]]", "[[ 'a[$(touch marker)]' -eq 0 ]]"]
+    );
+    assert!(!env.ws().join("marker").exists());
+}
+
+#[tokio::test]
 async fn cancel_while_waiting_ends_the_run_without_running_the_tool() {
     let env = Env::new();
     let model = FakeModel::new(vec![shell("touch marker"), finish("ok")]);

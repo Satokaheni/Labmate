@@ -159,16 +159,17 @@ impl AllowList {
 
 /// Wrappers that run another command. A line that starts with one cannot be checked by its
 /// first word.
-const WRAPPERS: [&str; 22] = [
+const WRAPPERS: [&str; 26] = [
     "sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "exec", "source", ".", "sudo", "doas",
-    "su", "env", "xargs", "timeout", "nohup", "nice", "time", "command", "builtin", "watch",
+    "su", "env", "xargs", "timeout", "nohup", "nice", "time", "command", "builtin", "watch", "let",
+    "declare", "typeset", "local",
 ];
 
 /// Shell reserved words. As a first word they shape the line, so the line cannot be checked
 /// by its first words.
-const RESERVED: [&str; 19] = [
+const RESERVED: [&str; 21] = [
     "!", "{", "}", "if", "then", "elif", "else", "fi", "for", "select", "while", "until", "do",
-    "done", "case", "esac", "function", "coproc", "in",
+    "done", "case", "esac", "function", "coproc", "in", "[[", "]]",
 ];
 
 /// The first word of each command in a shell line, or `None` when the line cannot be checked
@@ -352,6 +353,12 @@ mod tests {
             "echo hi 1>&2",
             "echo hi >&2",
             "echo hi &>out",
+            "[[ -f Cargo.toml ]] && cargo test",
+            "[[ 'a[$(touch p)]' -eq 0 ]]",
+            "let 'x=a[$(touch p)]'",
+            "declare -i 'x=a[$(touch p)]'",
+            "typeset x",
+            "local x",
         ] {
             assert_eq!(shell_words(line), None, "{line:?}");
         }
