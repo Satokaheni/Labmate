@@ -111,3 +111,5 @@ Fix b557c9a: the loop guard forgets a call when trim masks its result or a summa
 - **The cost of the fix: re-reading.** With nothing stopping them, S3 trials re-read masked files: 52 to 105 `read_file` calls per trial, 35 to 58 of them distinct, and 116 to 170 tool calls in all (36 to 65 before the fix). Median 1,811 s and 4.6M tokens per trial, against 453 s and 1.3M for S2 config.
 
 Reading: the fix removed the false stops, but S3's e1 advantage is not established. Trimming trades the S2 configuration's overflow for a re-read churn that ends on the iteration cap in 2 of 6 trials. The next question for S3.5 is what trim keeps: the e1 brief and the file being edited are masked and read again many times (the final review's Minor 4 already suggested sparing reads of goal-named files).
+
+**S3.5 follow-up:** what trim keeps (the task's files in the note, a read floor, stubs that name the file) is decision [016](016-trim-keeps-task-files.md): e1 5/6 at the default band, with median re-reads down from 80.5 to 21.5.
