@@ -116,7 +116,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 /// Lexically resolves `mention` against `ws`; `None` when it leaves the workspace.
-fn resolve_in_workspace(ws: &Path, mention: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_in_workspace(ws: &Path, mention: &str) -> Option<PathBuf> {
     let p = Path::new(mention);
     let full = if p.is_absolute() {
         p.to_path_buf()
@@ -587,7 +587,7 @@ impl Guards {
 }
 
 /// Hash of the file's bytes; `None` when it cannot be read. Only comparable within one process.
-fn file_hash(path: &Path) -> Option<u64> {
+pub(crate) fn file_hash(path: &Path) -> Option<u64> {
     let bytes = std::fs::read(path).ok()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut h);

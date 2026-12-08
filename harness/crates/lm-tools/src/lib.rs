@@ -18,6 +18,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 pub use cap::cap;
+pub use fs::numbered;
 pub use paths::resolve_in_workspace;
 
 /// The command a call would run, for an approval prompt: `shell`'s command, `run_tests`'s

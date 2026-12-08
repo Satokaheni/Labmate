@@ -28,6 +28,17 @@ fn arg<T>(r: Result<T, String>) -> Result<T, ToolOutput> {
     r.map_err(ToolOutput::err)
 }
 
+/// Lines `offset..offset+limit` (1-based) as "{:>6}\t{line}", joined by "\n".
+pub fn numbered(text: &str, offset: usize, limit: usize) -> String {
+    text.lines()
+        .enumerate()
+        .skip(offset.max(1) - 1)
+        .take(limit)
+        .map(|(i, l)| format!("{:>6}\t{l}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub struct ReadFile;
 
 #[async_trait::async_trait]
@@ -58,14 +69,7 @@ impl Tool for ReadFile {
         let limit = try_out!(arg(opt_uint_arg(&args, "limit"))).unwrap_or(usize::MAX);
         let resolved = try_out!(resolve(ctx, &path));
         let text = try_out!(read_text(&resolved));
-        let numbered: Vec<String> = text
-            .lines()
-            .enumerate()
-            .skip(offset - 1)
-            .take(limit)
-            .map(|(i, l)| format!("{:>6}\t{l}", i + 1))
-            .collect();
-        ToolOutput::ok(cap(&numbered.join("\n"), ctx.max_output_chars))
+        ToolOutput::ok(cap(&numbered(&text, offset, limit), ctx.max_output_chars))
     }
 }
 
