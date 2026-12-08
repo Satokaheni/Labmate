@@ -402,6 +402,42 @@ fn read_stub_ranges() {
 }
 
 #[test]
+fn read_stub_offset_zero_starts_at_line_one_and_huge_ranges_do_not_panic() {
+    let mut h = one_call(
+        "read_file",
+        "{\"path\":\"/ws/src/a.rs\",\"offset\":0,\"limit\":5}",
+        3000,
+    );
+    trim(&mut h, 2, &rules(2000, &[]), 0, &size, &reads("src/a.rs"));
+    assert!(
+        stub_of(&h)
+            .starts_with("[dropped to save context: read_file(src/a.rs, lines 1-5) returned"),
+        "{}",
+        stub_of(&h)
+    );
+    let mut h = one_call(
+        "read_file",
+        "{\"path\":\"/ws/src/a.rs\",\"offset\":18446744073709551615,\"limit\":18446744073709551615}",
+        3000,
+    );
+    trim(&mut h, 2, &rules(2000, &[]), 0, &size, &reads("src/a.rs"));
+    assert!(stub_of(&h).starts_with(STUB_PREFIX), "{}", stub_of(&h));
+}
+
+#[test]
+fn trim_masks_a_short_read_of_a_kept_file() {
+    let kept = ["a.rs".to_string()];
+    let mut h = floor_history("read_file");
+    let paths = HashMap::from([("r".to_string(), "a.rs".to_string())]);
+    let report = trim(&mut h, 2, &rules(2000, &kept), 0, &size, &paths);
+    let c = contents(&h);
+    // The kept file's short read goes (the note holds its text); the other tool result is a
+    // non-read, also masked; the floor spares nothing here.
+    assert!(c[0].starts_with(STUB_PREFIX), "{}", c[0]);
+    assert_eq!(report.floor_spared, 0);
+}
+
+#[test]
 fn stub_of_a_kept_file_points_at_the_note() {
     let kept = ["src/a.rs".to_string()];
     let mut h = one_call("read_file", "{\"path\":\"/ws/src/a.rs\"}", 3000);
@@ -1736,6 +1772,7 @@ async fn overflow_error_compacts_and_retries_once() {
             "{p}"
         );
         assert_eq!(p["summarized"], false);
+        assert_eq!(p["target"], 4500, "{p}");
         assert!(
             p["error"]
                 .as_str()
@@ -1952,6 +1989,58 @@ async fn trim_event_logs_kept_and_floor() {
         "{}",
         first.payload
     );
+}
+
+#[tokio::test]
+async fn trim_event_logs_the_target_before_the_note() {
+    let env = brief_env();
+    let model = brief_run(7);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let tl = env.timeline(&r);
+    // compact_to 0.45 of a prompt room of 10,000, before the kept block is subtracted.
+    for e in stage(&tl, "trim") {
+        assert_eq!(e.payload["target"], 4500, "{}", e.payload);
+    }
+}
+
+#[tokio::test]
+async fn a_pass_that_masks_nothing_leaves_history_alone_without_kept_files() {
+    let env = brief_env();
+    for i in 0..6 {
+        let text: String = (0..100).map(|_| "xxxxxxxxxxx\n").collect();
+        std::fs::write(env.ws().join(format!("s{i}.txt")), text).unwrap();
+    }
+    let mut script: Vec<_> = (0..6).map(big).collect();
+    script.extend((0..6).map(|i| read_call(&format!("s{i}.txt"), &format!("s{i}"))));
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let mut c = cfg();
+    c.context.keep_files = false;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    assert!(
+        matches!(r.status, Status::Done | Status::Blocked),
+        "{}",
+        r.answer
+    );
+    let tl = env.timeline(&r);
+    let trims = stage(&tl, "trim");
+    assert!(!trims.is_empty());
+    assert!(
+        trims.iter().all(|e| e.payload["masked_results"] != 0),
+        "a pass that masked nothing moved the note: {trims:?}"
+    );
+    assert_eq!(trims.len() as u32, r.stats.compactions);
 }
 
 #[tokio::test]

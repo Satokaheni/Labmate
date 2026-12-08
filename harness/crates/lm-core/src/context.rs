@@ -179,10 +179,13 @@ fn stub_for(
     let shown = match read_path {
         Some(path) if name == "read_file" => {
             let v: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
-            let offset = v.get("offset").and_then(Value::as_u64);
+            // read_file counts lines from 1, so offset 0 reads from line 1.
+            let offset = v.get("offset").and_then(Value::as_u64).map(|o| o.max(1));
             let limit = v.get("limit").and_then(Value::as_u64);
             let range = match (offset, limit) {
-                (Some(o), Some(l)) => format!(", lines {o}-{}", (o + l).saturating_sub(1)),
+                (Some(o), Some(l)) => {
+                    format!(", lines {o}-{}", o.saturating_add(l).saturating_sub(1))
+                }
                 (Some(o), None) => format!(", from line {o}"),
                 (None, Some(l)) => format!(", lines 1-{l}"),
                 (None, None) => String::new(),
@@ -284,11 +287,14 @@ pub fn trim(
             .get(call_id)
             .map_or(("?", ""), |(n, a)| (n.as_str(), a.as_str()));
         let chars = content.chars().count();
-        if matches!(name, "read_file" | "read_symbol") && chars < rules.min_read_chars {
+        let read_path = read_paths.get(call_id.as_str()).map(String::as_str);
+        // A kept file's old read is no longer spared: the note holds its current text.
+        let kept_read = read_path.is_some_and(|p| rules.kept.iter().any(|k| k == p));
+        if matches!(name, "read_file" | "read_symbol") && chars < rules.min_read_chars && !kept_read
+        {
             report.floor_spared += 1;
             continue;
         }
-        let read_path = read_paths.get(call_id.as_str()).map(String::as_str);
         let stub = stub_for(rules, name, args, read_path, chars);
         // A stub longer than what it replaces would only grow the prompt.
         if stub.chars().count() >= chars {

@@ -1161,7 +1161,8 @@ impl Caller<'_> {
 struct PassOutcome {
     report: TrimReport,
     block: KeptBlock,
-    /// True when the pass put a note back in history (it masked something or retired an old note).
+    /// True when the pass put a note in history (it masked something, or retired an old note to
+    /// put the kept files back).
     placed: bool,
 }
 
@@ -1223,6 +1224,7 @@ impl CtxRun<'_> {
                         "estimate_before": before,
                         "estimate_after": pass.report.estimate_after,
                         "limit": room.limit,
+                        "target": room.target,
                         "masked_results": pass.report.masked_results,
                         "masked_args": pass.report.masked_args,
                         "kept_files": files_json(&pass.block.kept),
@@ -1270,6 +1272,7 @@ impl CtxRun<'_> {
                 "estimate_before": before,
                 "estimate_after": self.estimate(history),
                 "limit": room.limit,
+                "target": room.target,
                 "masked_results": pass.report.masked_results,
                 "masked_args": pass.report.masked_args,
                 "kept_files": files_json(&pass.block.kept),
@@ -1302,7 +1305,9 @@ impl CtxRun<'_> {
         stats: &mut RunStats,
     ) -> PassOutcome {
         let block = self.kept_block(history);
-        let retired = retire_notes(history);
+        // The old note goes first only when a new one holding the kept files will replace it. With
+        // no kept block, a pass that masks nothing changes nothing, as in S3.
+        let retired = !block.text.is_empty() && retire_notes(history);
         let kept_paths: Vec<String> = block.kept.iter().map(|(p, _)| p.clone()).collect();
         let note_tokens = self.est.tokens_for(block.text.chars().count());
         let estimate = |m: &[Message]| self.est.estimate(request_chars(m, self.specs));

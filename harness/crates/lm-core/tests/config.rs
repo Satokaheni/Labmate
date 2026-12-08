@@ -90,6 +90,8 @@ fn shipped_config_has_every_s3_switch_on() {
         ),
         (0.70, 0.45, 3)
     );
+    assert!(h.context.keep_files);
+    assert_eq!(h.context.keep_files_share, 0.30);
     assert!(h.guards.enabled && h.guards.read_before_edit && h.guards.scope);
     assert_eq!(
         h.guards.failure_markers,
