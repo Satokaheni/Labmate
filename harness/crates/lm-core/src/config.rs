@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::permissions::PermissionMode;
 use lm_model::config::{ConfigError, file_label};
 use serde::Deserialize;
 
@@ -37,6 +38,9 @@ pub struct HarnessConfig {
     /// Extra system-prompt files (relative to the config dir), appended in order.
     #[serde(default)]
     pub prompt_rules: Vec<PathBuf>,
+    /// The permission mode for runs given no `--permission`; unset, the command decides.
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
 }
 
 /// Switches and limits for the run guards. Every guard defaults to on.

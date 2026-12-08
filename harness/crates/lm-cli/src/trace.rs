@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use lm_store::{EventKind, EventRow, SessionId, Store};
+use lm_store::{EventKind, EventRow, SessionId, SkippedEvent, Store};
 use serde_json::Value;
 
 use crate::paths;
@@ -57,6 +57,7 @@ fn summary(e: &EventRow) -> String {
             truncate(&s(&p["message"]), 100)
         ),
         EventKind::Compaction => compaction(p),
+        EventKind::Approval => approval(p),
         EventKind::End => {
             let st = &p["stats"];
             format!(
@@ -69,6 +70,35 @@ fn summary(e: &EventRow) -> String {
                 st["elapsed_s"].as_f64().unwrap_or(0.0)
             )
         }
+    }
+}
+
+fn approval(p: &Value) -> String {
+    match p["phase"].as_str() {
+        Some("request") => format!(
+            "request {}: {} (in {})",
+            s(&p["tool"]),
+            s(&p["command"]),
+            s(&p["folder"])
+        ),
+        Some("answer") => format!(
+            "{} after {:.1}s",
+            s(&p["answer"]),
+            p["waited_ms"].as_f64().unwrap_or(0.0) / 1000.0
+        ),
+        _ => s(&p["phase"]),
+    }
+}
+
+/// The note that follows a timeline when some of its events were of unknown kinds.
+fn skipped_note(skipped: &[SkippedEvent]) -> String {
+    let mut kinds: Vec<&str> = skipped.iter().map(|e| e.kind.as_str()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let kinds = kinds.join(", ");
+    match skipped.len() {
+        1 => format!("note: skipped 1 event of a kind this labmate doesn't know ({kinds})"),
+        n => format!("note: skipped {n} events of kinds this labmate doesn't know ({kinds})"),
     }
 }
 
@@ -135,12 +165,12 @@ fn try_trace(session: Option<String>, store: Option<PathBuf>) -> Result<(), Stri
             .map_err(|e| e.to_string())?
             .ok_or("the store has no sessions")?,
     };
-    let events = store.timeline(&id).map_err(|e| e.to_string())?;
-    if events.is_empty() {
+    let timeline = store.timeline(&id).map_err(|e| e.to_string())?;
+    if timeline.events.is_empty() && timeline.skipped.is_empty() {
         return Err(format!("unknown session {}", id.0));
     }
-    let t0 = events[0].ts;
-    for e in &events {
+    let t0 = timeline.events.first().map_or(0.0, |e| e.ts);
+    for e in &timeline.events {
         let line = format!(
             "{:<4} +{:.2}  {}  {}",
             e.seq,
@@ -149,6 +179,9 @@ fn try_trace(session: Option<String>, store: Option<PathBuf>) -> Result<(), Stri
             summary(e)
         );
         println!("{}", line.trim_end());
+    }
+    if !timeline.skipped.is_empty() {
+        println!("{}", skipped_note(&timeline.skipped));
     }
     Ok(())
 }
@@ -206,6 +239,57 @@ mod tests {
         assert_eq!(
             compaction(old),
             "summary: about 7600 -> 2300 tokens of 10000 (replaced 12 messages with a 56-char summary)"
+        );
+    }
+
+    #[test]
+    fn approval_lines_show_the_request_and_the_answer() {
+        let approval = |payload: Value| {
+            summary(&EventRow {
+                seq: 1,
+                ts: 0.0,
+                kind: EventKind::Approval,
+                payload,
+            })
+        };
+        let request = json!({"phase": "request", "call_id": "c1", "tool": "shell",
+            "command": "touch marker", "folder": "/work/ws"});
+        assert_eq!(
+            approval(request),
+            "request shell: touch marker (in /work/ws)"
+        );
+        let answer = json!({"phase": "answer", "call_id": "c1", "tool": "shell",
+            "command": "touch marker", "answer": "none", "waited_ms": 2600});
+        assert_eq!(approval(answer), "none after 2.6s");
+    }
+
+    #[test]
+    fn skipped_note_counts_events_and_lists_their_kinds_once() {
+        let one = vec![SkippedEvent {
+            seq: 2,
+            kind: "jobs".into(),
+        }];
+        assert_eq!(
+            skipped_note(&one),
+            "note: skipped 1 event of a kind this labmate doesn't know (jobs)"
+        );
+        let many = vec![
+            SkippedEvent {
+                seq: 2,
+                kind: "stream".into(),
+            },
+            SkippedEvent {
+                seq: 3,
+                kind: "jobs".into(),
+            },
+            SkippedEvent {
+                seq: 4,
+                kind: "stream".into(),
+            },
+        ];
+        assert_eq!(
+            skipped_note(&many),
+            "note: skipped 3 events of kinds this labmate doesn't know (jobs, stream)"
         );
     }
 }

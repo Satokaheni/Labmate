@@ -3,7 +3,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{Fake, cfg, fixture, req};
-use lm_model::{Finish, Message, ModelError, client_for};
+use lm_model::{Delta, Finish, Message, ModelError, client_for};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -298,4 +298,26 @@ async fn reply_without_structured_output_lists_top_level_keys() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn restart_is_signalled_before_each_retry() {
+    let f = Fake::new("fail", None);
+    let c = client_for(&cfg(&f.cmd)).unwrap();
+    let mut restarts = 0;
+    let mut cb = |d: Delta| {
+        if matches!(d, Delta::Restart) {
+            restarts += 1;
+        }
+    };
+    let e = c
+        .chat(
+            &req(vec![Message::User { text: "go".into() }]),
+            &CancellationToken::new(),
+            &mut cb,
+        )
+        .await;
+    assert!(matches!(e, Err(ModelError::Exhausted { attempts: 3, .. })));
+    // Three attempts: a restart before the second and the third, none before the first.
+    assert_eq!(restarts, 2);
 }

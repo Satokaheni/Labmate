@@ -1,6 +1,6 @@
 //! Provider-neutral chat types shared by every model client.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,14 +19,14 @@ pub struct ToolSpec {
 }
 
 /// `arguments` is the raw JSON text exactly as streamed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Message {
     System {
         text: String,
@@ -99,5 +99,11 @@ pub struct ChatResponse {
 pub enum Delta {
     Text(String),
     Reasoning(String),
-    ToolCallStart { index: usize, name: String },
+    ToolCallStart {
+        index: usize,
+        name: String,
+    },
+    /// The attempt that streamed the deltas before this failed, and a new attempt starts. Text
+    /// and reasoning from the failed attempt are not part of the reply.
+    Restart,
 }

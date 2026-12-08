@@ -12,6 +12,10 @@ default_model = "qwen38-27b"
 # Fallback rules, shipped off: prompts/fail_loudly.md (decision 011) and prompts/scope.md
 # (decision 012). Add one here, or per run with --set, if S3 shows its check failing.
 prompt_rules = ["prompts/cite_sources.md"]
+# Mode for runs without --permission: read-only, workspace-write or full-access. labmate run
+# defaults to full-access and chat to workspace-write. The benchmark reads this file, so leave
+# it unset: a value here would change its runs.
+# permission_mode = "workspace-write"
 
 [guards]
 enabled = true

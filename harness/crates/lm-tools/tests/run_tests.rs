@@ -275,3 +275,74 @@ async fn package_is_refused_for_pytest() {
     assert!(r.is_error, "{}", r.content);
     assert!(r.content.contains("cargo-only"), "{}", r.content);
 }
+
+#[test]
+fn preview_shows_the_cargo_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let preview = lm_tools::command_preview(
+        "run_tests",
+        &json!({"package": "lm-core", "filter": "agent"}),
+        dir.path(),
+    )
+    .unwrap();
+    assert_eq!(
+        preview,
+        format!(
+            "cargo test --no-fail-fast --message-format=json --manifest-path {}/Cargo.toml -p lm-core agent",
+            root.display()
+        )
+    );
+}
+
+#[test]
+fn preview_shows_the_pytest_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let preview =
+        lm_tools::command_preview("run_tests", &json!({"filter": "name or other"}), dir.path())
+            .unwrap();
+    assert_eq!(
+        preview,
+        format!(
+            "python3 -m pytest {} -q -p no:cacheprovider --junitxml=<report file> -k 'name or other'",
+            root.display()
+        )
+    );
+}
+
+#[test]
+fn preview_of_run_tests_refuses_what_the_call_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        lm_tools::command_preview("run_tests", &json!({"path": "../outside"}), dir.path()).is_err()
+    );
+    assert!(
+        lm_tools::command_preview("run_tests", &json!({"runner": "cargo"}), dir.path()).is_err(),
+        "no Cargo.toml"
+    );
+}
+
+#[test]
+fn preview_of_shell_is_the_command_and_other_tools_show_their_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        lm_tools::command_preview("shell", &json!({"command": "cargo test"}), dir.path()).unwrap(),
+        "cargo test"
+    );
+    assert!(lm_tools::command_preview("shell", &json!({}), dir.path()).is_err());
+    assert_eq!(
+        lm_tools::command_preview(
+            "write_file",
+            &json!({"path": "a.txt", "content": "x"}),
+            dir.path()
+        )
+        .unwrap(),
+        json!({"path": "a.txt", "content": "x"}).to_string()
+    );
+}

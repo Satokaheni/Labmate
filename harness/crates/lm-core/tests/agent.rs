@@ -6,6 +6,8 @@ use std::time::Duration;
 use common::*;
 use lm_core::agent::{Agent, Status};
 use lm_core::config::HarnessConfig;
+use lm_core::conversation::Conversation;
+use lm_core::permissions::PermissionMode;
 use lm_model::{Message, ToolSpec};
 use lm_store::{EventKind, Store};
 use lm_tools::{Registry, Tool, ToolCtx, ToolOutput};
@@ -117,6 +119,7 @@ fn cfg(max_iterations: u32, deadline_s: u64) -> HarnessConfig {
         guards: Default::default(),
         context: Default::default(),
         prompt_rules: vec![],
+        permission_mode: None,
     }
 }
 
@@ -171,7 +174,11 @@ impl Env {
         )
     }
     fn timeline(&self, r: &lm_core::agent::RunResult) -> Vec<lm_store::EventRow> {
-        Store::open(&self.db).unwrap().timeline(&r.session).unwrap()
+        Store::open(&self.db)
+            .unwrap()
+            .timeline(&r.session)
+            .unwrap()
+            .events
     }
 }
 
@@ -424,14 +431,14 @@ async fn calls_after_finish_in_same_turn_are_not_run() {
     let fin = r#"{"answer":"done"}"#;
     let model = FakeModel::new(vec![calls(&[("finish", fin), ("write_file", args)])]);
     let agent = env.agent(model, cfg(5, 60));
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Done);
     assert!(!env.ws().join("late.txt").exists());
-    assert_all_calls_answered(&history);
-    assert!(history.iter().any(|m| matches!(m,
+    assert_all_calls_answered(&conv.history);
+    assert!(conv.history.iter().any(|m| matches!(m,
         Message::ToolResult { call_id, content, .. } if call_id == "c1" && content.starts_with("not run:"))));
 }
 
@@ -476,24 +483,26 @@ async fn events_are_logged_in_order() {
 }
 
 #[tokio::test]
-async fn run_in_reuses_history_with_one_system_message() {
+async fn run_turn_reuses_history_with_one_system_message() {
     let env = Env::new();
     let model = FakeModel::new(vec![text("one"), text("two")]);
     let agent = env.agent(model.clone(), cfg(5, 60));
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r1 = agent
-        .run_in(&mut history, "first", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "first", CancellationToken::new())
         .await;
     let r2 = agent
-        .run_in(&mut history, "second", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "second", CancellationToken::new())
         .await;
     assert_ne!(r1.session, r2.session);
-    let systems = history
+    let systems = conv
+        .history
         .iter()
         .filter(|m| matches!(m, Message::System { .. }))
         .count();
     assert_eq!(systems, 1);
-    let users = history
+    let users = conv
+        .history
         .iter()
         .filter(|m| matches!(m, Message::User { .. }))
         .count();
@@ -505,12 +514,12 @@ async fn deadline_during_tool_pads_remaining_calls() {
     let env = Env::new();
     let model = FakeModel::new(vec![calls(&[("slow_tool", "{}"), ("list_dir", "{}")])]);
     let agent = env.agent_with(model, cfg(5, 1), |r| r.with_tool(Box::new(SlowTool)));
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Blocked);
-    assert_all_calls_answered(&history);
+    assert_all_calls_answered(&conv.history);
     let tl = env.timeline(&r);
     assert!(
         tl.iter()
@@ -526,19 +535,16 @@ async fn cancel_between_tool_calls_stops_and_pads() {
     let env = Env::new();
     let model = FakeModel::new(vec![calls(&[("slow_tool", "{}"), ("list_dir", "{}")])]);
     let agent = env.agent_with(model, cfg(5, 60), |r| r.with_tool(Box::new(SlowTool)));
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let cancel = CancellationToken::new();
     let c2 = cancel.clone();
     let canceller = async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
         c2.cancel();
     };
-    let (r, _) = tokio::join!(
-        agent.run_in(&mut history, "goal", env.ws(), cancel),
-        canceller
-    );
+    let (r, _) = tokio::join!(agent.run_turn(&mut conv, "goal", cancel), canceller);
     assert_eq!(r.status, Status::Cancelled);
-    assert_all_calls_answered(&history);
+    assert_all_calls_answered(&conv.history);
     let tl = env.timeline(&r);
     let tool_calls = tl.iter().filter(|e| e.kind == EventKind::ToolCall).count();
     assert_eq!(tool_calls, 1, "second call must not be dispatched");
@@ -562,13 +568,13 @@ async fn blocked_answer_lists_only_this_goals_real_calls() {
         calls(&[("list_dir", "{}")]),
     ]);
     let agent = env.agent(model, cfg(3, 60));
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r1 = agent
-        .run_in(&mut history, "one", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "one", CancellationToken::new())
         .await;
     assert_eq!(r1.status, Status::Done);
     let r2 = agent
-        .run_in(&mut history, "two", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "two", CancellationToken::new())
         .await;
     assert_eq!(r2.status, Status::Blocked);
     assert!(
@@ -622,15 +628,15 @@ async fn unverified_finish_is_refused_then_verified_finish_is_done() {
         finish("second"),
     ]));
     let agent = guarded_agent(&env, model.clone());
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Done);
     assert_eq!(r.answer, "second");
     assert_eq!(r.stats.guard_refusals, 1);
     assert_eq!(r.stats.failed_tool_calls, 0);
-    assert_all_calls_answered(&history);
+    assert_all_calls_answered(&conv.history);
     let refused = &tool_results(&model.requests()[2]);
     assert!(
         refused
@@ -684,9 +690,9 @@ async fn unverifiable_edit_ends_blocked_after_max_refusals() {
         finish("three"),
     ]));
     let agent = guarded_agent(&env, model.clone());
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Blocked);
     assert_eq!(r.stats.guard_refusals, 2);
@@ -698,7 +704,7 @@ async fn unverifiable_edit_ends_blocked_after_max_refusals() {
     );
     assert!(r.answer.contains("not verified"), "{}", r.answer);
     assert!(r.answer.contains("three"), "{}", r.answer);
-    assert_all_calls_answered(&history);
+    assert_all_calls_answered(&conv.history);
 }
 
 #[tokio::test]
@@ -741,9 +747,9 @@ async fn loop_stop_ends_blocked_with_reason() {
     let read = calls(&[("read_file", r#"{"path":"a.txt"}"#)]);
     let model = FakeModel::new(uniq(vec![read; 6]));
     let agent = loop_agent(&env, model.clone());
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Blocked);
     assert!(
@@ -753,7 +759,7 @@ async fn loop_stop_ends_blocked_with_reason() {
     );
     assert_eq!(r.stats.model_calls, 4);
     assert_eq!(r.stats.guard_refusals, 0);
-    assert_all_calls_answered(&history);
+    assert_all_calls_answered(&conv.history);
     let reqs = model.requests();
     let last = reqs[3].messages.last().cloned().unwrap();
     assert!(
@@ -787,13 +793,13 @@ async fn loop_stop_pads_remaining_calls_of_the_turn() {
     let three = calls(&[read, read, read]);
     let model = FakeModel::new(uniq(vec![two, three]));
     let agent = loop_agent(&env, model);
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Blocked);
     assert!(r.answer.contains("repeated 4 times"), "{}", r.answer);
-    assert_all_calls_answered(&history);
+    assert_all_calls_answered(&conv.history);
 }
 
 #[tokio::test]
@@ -807,12 +813,12 @@ async fn two_nudges_in_one_turn_are_one_combined_user_message() {
     ]);
     let model = FakeModel::new(uniq(vec![both.clone(), both.clone(), both, finish("ok")]));
     let agent = loop_agent(&env, model.clone());
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Done);
-    assert_all_calls_answered(&history);
+    assert_all_calls_answered(&conv.history);
     let last = model.requests()[3].messages.last().cloned().unwrap();
     let Message::User { text } = last else {
         panic!("expected a user message")
@@ -917,9 +923,9 @@ async fn denied_edit_is_a_failed_call_not_a_refusal() {
         finish("done"),
     ]));
     let agent = env.agent(model.clone(), cfg(5, 60));
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "goal", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "goal", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Done);
     assert_eq!(r.stats.failed_tool_calls, 1);
@@ -959,9 +965,9 @@ async fn out_of_scope_edit_is_denied_once_as_a_failed_call() {
         finish("done"),
     ]));
     let agent = env.agent(model.clone(), c);
-    let mut history = Vec::new();
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
     let r = agent
-        .run_in(&mut history, "Fix a.py", env.ws(), CancellationToken::new())
+        .run_turn(&mut conv, "Fix a.py", CancellationToken::new())
         .await;
     assert_eq!(r.status, Status::Done);
     assert_eq!(r.stats.failed_tool_calls, 1);

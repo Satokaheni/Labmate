@@ -490,6 +490,7 @@ fn cfg() -> HarnessConfig {
         guards: Default::default(),
         context: Default::default(),
         prompt_rules: vec![],
+        permission_mode: None,
     };
     c.context.keep_recent = 1;
     c
@@ -532,6 +533,7 @@ impl Env {
             .unwrap()
             .timeline(&r.session)
             .unwrap()
+            .events
     }
 }
 

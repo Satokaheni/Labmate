@@ -1,6 +1,8 @@
 //! `labmate`: run a goal, chat, or print a session trace.
 
+mod approve;
 mod chat;
+mod conversations;
 mod paths;
 mod run;
 mod trace;
@@ -32,6 +34,14 @@ enum Cmd {
     Chat {
         #[command(flatten)]
         common: run::Common,
+        /// Continue a saved conversation: a full id, a unique prefix, or `latest`.
+        #[arg(long, value_name = "ID")]
+        resume: Option<String>,
+    },
+    /// List saved conversations, newest first.
+    Conversations {
+        #[arg(long)]
+        store: Option<PathBuf>,
     },
     /// Print a session's event timeline.
     Trace {
@@ -78,10 +88,11 @@ async fn main() {
             install_signals(cancel.clone());
             run::run(&goal, &common, json, cancel).await
         }
-        Cmd::Chat { common } => {
+        Cmd::Chat { common, resume } => {
             install_signals(cancel.clone());
-            chat::chat(&common, cancel).await
+            chat::chat(&common, resume.as_deref(), cancel).await
         }
+        Cmd::Conversations { store } => conversations::conversations(store),
         Cmd::Trace { session, store } => trace::trace(session, store),
     };
     std::process::exit(code);

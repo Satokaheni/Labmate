@@ -53,6 +53,85 @@ Other keys: `guards.max_refusals` (default 2). The citation prompt rule has its 
 
 A tool that runs the project's tests (pytest, or `cargo test` for Rust) and returns pass/fail/skip counts plus the first failures with `file:line`. It is in the default `tools` list. Prefer it over `shell` for running tests. In a Cargo workspace, `package` tests one crate (`cargo test -p <package>`); without it every crate in the workspace is built and tested.
 
+## Conversations and resume
+
+`labmate chat` keeps one conversation: each line read from stdin is a turn, and the history carries across turns. The conversation is saved after every turn, including blocked, cancelled and failed turns.
+
+```bash
+labmate chat --workspace ./some-dir                  # starts a conversation; prints "[conversation <id>]"
+labmate conversations                                # ids, turn counts and titles, newest first
+labmate chat --resume <id|prefix|latest>             # continues it
+```
+
+- `--resume` takes a full id, a unique prefix, or `latest`. A prefix that matches more than one conversation is refused; use more of the id.
+- A conversation keeps its workspace. Without `--workspace`, `--resume` uses the recorded folder. A `--workspace` that differs from it is an error.
+- The model is `--model` if given, else the conversation's model. The model must still be defined in `models.toml`.
+- A conversation whose history was not saved is listed, but it cannot be continued. Such conversations come from sessions recorded before this change, and `labmate trace <id>` shows their events.
+- A conversation whose first turn never finished resumes from an empty history, and its unfinished session is marked interrupted. Its row is created when turn 1 starts and its history is saved only when a turn finishes, so such a conversation is listed with 0 turns. Every `labmate run` killed before it finishes leaves one, bench trials included.
+- Resuming marks a session of that conversation as `interrupted` when it is still `running` and its turn comes after the conversation's saved turns. A refused resume marks nothing.
+- Opening a store file from before conversations were added copies it to `<file>.schema0.bak` first, then migrates it. Each old session becomes a one-turn conversation.
+
+## Permission modes
+
+A permission mode sets what a run may do without asking.
+
+| Mode | Reads, search, web | `write_file`, `edit_file` | `shell`, `run_tests` |
+|---|---|---|---|
+| Read only | allowed | refused | refused |
+| Workspace write | allowed | allowed | ask |
+| Full access | allowed | allowed | allowed |
+
+- Names: `read-only`, `workspace-write`, `full-access`.
+- Defaults: `labmate run` and the benchmark use Full access, which is the behaviour before this change. `labmate chat` and the app use Workspace write.
+- Precedence: `--permission` beats `permission_mode` in `harness.toml`, which beats the command's default.
+
+```bash
+labmate chat --permission read-only
+```
+
+```toml
+# harness.toml
+permission_mode = "workspace-write"
+```
+
+File tools stay confined to the workspace in every mode.
+
+When a call must ask, the terminal shows:
+
+```text
+Allow shell `<command>` in <folder>? [y]es once, [n]o, [a]lways in this conversation:
+```
+
+- `y` runs this call once. `n` refuses it, and the model is told not to retry it.
+- `a` runs it and allows the same thing for the rest of the conversation. For `shell`, that covers the command's first words; a line that the harness cannot split safely is allowed only exactly. "Always" survives a restart, because resume rebuilds it from the saved answers.
+- The run waits for the answer, and the time limit does not run while it waits.
+- Lines typed before the question are discarded, with a note. They cannot answer it.
+- Where nothing can answer (`labmate run`, `--json`, or `labmate chat` with no terminal), a call that would ask is refused.
+- In workspace-write with no terminal, `shell` and `run_tests` are refused, and `labmate chat` warns about this when it starts. A coding goal then ends `blocked`, since its edits are never verified. Use `--permission full-access` to run tests unattended.
+
+## The event stream for embedders
+
+An embedder such as the app reads a live stream of a run. It gets it from `Agent::subscribe`:
+
+```rust
+let mut events = agent.subscribe();   // before the run starts; earlier events are not seen
+```
+
+It returns a `tokio::sync::broadcast::Receiver<lm_core::events::RunEvent>`. The channel holds 4,096 events (`STREAM_CAPACITY`). The loop never waits for a subscriber.
+
+- `RunEvent::Stored(Arc<StoredEvent>)`: everything the store logs, published after the store write. `seq` is the store sequence number within its session, or `None` if the write failed.
+- `RunEvent::Delta { session, delta }`: live model output (text, reasoning, tool-call starts, restarts). Deltas are never stored.
+
+Rules for a consumer:
+
+- On `Delta::Restart`, drop the text from that attempt. The reply is what comes after the restart.
+- If the last attempt fails partway through, no `Restart` and no `model_response` follow. Drop pending deltas when the next `Stored` event after a `model_request` arrives.
+- The `end` event is published before the turn is saved. Read the conversation after `run_turn` returns, not on `end`.
+- Deltas from a summary call are not the reply. A `model_request` with a `purpose` is a summary call. Attribute each delta to the `model_request` before it, and skip the deltas of a request that has a `purpose`.
+- A subscriber that falls behind gets `Lagged`. Then re-read the store for each session of the conversation (`Store::conversation_sessions`) from the last seq you saw for that session, and go on from there. `seq` counts within a session and restarts at 1 in each turn. Lost deltas are replaced by the stored `model_response`.
+- An approval request is stored before the loop waits for an answer. A subscriber that catches up finds the pending request in the store as an `approval` event.
+- A subscriber that stops reading still holds up to 4,096 events, and each `model_request` carries the full history. Drop the receiver when you stop reading.
+
 ## Benchmark
 
 `bench/` runs the same goals against any harness and any model.
@@ -217,6 +296,20 @@ caffeinate -i python bench/run.py run --harness labmate --model <model> --goals 
 
 Then delete the pod with `hard_stop.sh --now` (see "The pod").
 
+### S2.5 pod run
+
+S2.5 has one run, measured against S3's Qwen rows, with the harness defaults. Run it from `harness/` while `searxng.sh status` says `ok`. Only Qwen is served, so give `setup.sh` a lock file that holds just the Qwen line of `models.lock`. g2 runs at `search_interval_ms=3000`, as `s3-qwen-g2b-on` did. The code goals don't search, so the setting doesn't affect them. The run took 38 pod minutes and $0.41 on 2026-12-07.
+
+```bash
+caffeinate -i python bench/run.py run --harness labmate --model qwen38-27b --goals g1,g3,g4,g5,g2 --trials 5 \
+  --set search_interval_ms=3000 --out bench/runs/s25-qwen-on-<date> \
+  --server-info bench/.pod/server-info.json --price-per-hour <price>
+```
+
+Judge g2 blind as below. With 5 trials, two judges each grade all five, and a third settles any verdict they disagree on.
+
+`create_pod.sh` failed on 2026-12-07: `runpodctl pod create` needs `rest.runpod.io`, which had no DNS record. The legacy `runpodctl get pod` and `remove pod`, which the hard stop uses, still worked through `api.runpod.io`. So the pod was created through RunPod's API instead, and the hard stop was armed the way `create_pod.sh` arms it: `pod.id` written with noclobber, and `hard_stop.sh <id> <minutes>` started in its own session and checked alive. `runpodctl get cloud` shows "Reserved" for every GPU, even ones in stock, so check stock through RunPod's API or console.
+
 ### Judging g2 blind
 
 Start at the worktree root, not in `harness/`: the judge brief points at the rubrics by repo-relative path (`harness/bench/rubrics/...`).
@@ -266,6 +359,7 @@ Each cell is passes out of 5 (3 for e1) with the Wilson 95% interval. Run output
 | S2, guards on | Qwen3.8-27B UD-Q4_K_M | 3/5 [0.23, 0.88] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-qwen-on-2026-12-05` at 9e4afd3: llama.cpp b12942, 65,536-token slot, RTX A6000, 29 min. The g1 misses are scope creep (it also fixed the sibling files); no guard was involved. 0 verification refusals, 1 citations refusal. g2 by majority of three blind judges; 2 of 5 failed narrowly. |
 | S2, guards off | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-off-2026-12-05` (`guards.enabled=false`, no prompt rule), 14 min. g2 is invalid: the pod's search backend returned nothing (decision 008). |
 | S2, guards on | Gemma 4 26B-A4B UD-Q4_K_XL | 5/5 [0.57, 1.00] | invalid | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-05, run `s2-gemma-on-2026-12-05`, 25 min. 1 verification refusal (g1-t1; it ran its check again and passed). g2 is invalid, as above. |
+| S2.5, all on | Qwen3.8-27B UD-Q4_K_M | 5/5 [0.57, 1.00] | 0/5 [0.00, 0.43] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | not run | 2026-12-07, run `s25-qwen-on-2026-12-07` at 9df87e3 (S3 plus S2.5, before decision 010's loop-guard fix): llama.cpp b12942, 65,536-token slot, RTX A6000, 35 min. Measured after S3 against S3's Qwen rows; no goal dropped by 2 or more (decision [015](docs/decisions/015-s2-5-app-seams.md)). g2 on the second search regime, all 5 valid, judged blind by two judges who agreed on every verdict; every fail is rubric item 2. Supported share 0.79 (S3: 0.84). |
 | S3, all on | Qwen3.8-27B UD-Q4_K_M | 5/5 [0.57, 1.00] | 1/5 [0.04, 0.62] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 2/3 [0.21, 0.94] | 2026-12-06 at 7a46574: llama.cpp b12942, 65,536-token slot, RTX A6000. Arm `s3-qwen-on-2026-12-06` for g1, g3-g5 and e1; g2 from `s3-qwen-g2b-on-2026-12-06`, on the second search regime (below). g1: 6 scope denials, 0 scope misses. e1: 6 trim passes, no summary; t2 ended `blocked` on the loop guard, which counted re-reads of files a trim had masked (decision [010](docs/decisions/010-context-trim-then-summary.md)). 0 `find_symbol` or `read_symbol` calls. g2 judged blind, majority of three on disputes. |
 | S3, S2 config | Qwen3.8-27B UD-Q4_K_M | 4/5 [0.38, 0.96] | not in arm | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 5/5 [0.57, 1.00] | 0/3 [0.00, 0.56] | 2026-12-06, arm `s3-qwen-s2config-2026-12-06` (`bench/plans/s2-config.sets`), interleaved with `s3-qwen-on`: the same-day S2 baseline. The g1 miss (t1) is scope creep: it fixed all four files. e1: all three trials ended `model_error`; t1 and t2 overflowed the window (65,622 and 66,376 tokens). |
 | S3 + loop-guard fix, all on | Qwen3.8-27B UD-Q4_K_M | not in arm | not in arm | not in arm | not in arm | not in arm | 3/6 [0.19, 0.81] | 2026-12-06 to 07 at 8f2ab0e (fix b557c9a), arm `s3fix-qwen-on-2026-12-06`, interleaved with the row below: llama.cpp b12942, 65,536-token slot, NVIDIA L40. 6 of 10 planned trials: a cutoff stopped the run to stay inside the approved cost. Loop guard: 2 nudges, 0 stops. Every trial trimmed (8-16 passes); the summary fired in 4. t4 and t5 used up the 150-call budget re-reading masked files (decision [010](docs/decisions/010-context-trim-then-summary.md)). |
@@ -293,5 +387,5 @@ A difference is claimed only where the intervals separate.
 ## Links
 
 - Design: [docs/superpowers/specs/2026-12-04-rust-harness-design.md](../docs/superpowers/specs/2026-12-04-rust-harness-design.md)
-- Plans: [S0 and S1](../docs/superpowers/plans/2026-12-04-rust-harness-s0-s1.md), [S2](../docs/superpowers/plans/2026-12-05-rust-harness-s2.md), [S3](../docs/superpowers/plans/2026-12-06-rust-harness-s3.md)
-- Decisions: `docs/decisions/` ([001](docs/decisions/001-rewrite-from-scratch.md), [002](docs/decisions/002-rust-over-typescript.md), [003](docs/decisions/003-native-json-tools.md), [004](docs/decisions/004-thinking-budget-on-every-request.md), [005](docs/decisions/005-claude-for-plumbing-tests.md), [006](docs/decisions/006-what-counts-as-verified.md), [007](docs/decisions/007-citations-prompt-rule-and-guard.md), [008](docs/decisions/008-s2-measurement-arms.md), [009](docs/decisions/009-pod-side-backstop.md), [010](docs/decisions/010-context-trim-then-summary.md), [011](docs/decisions/011-failure-text-blocks-verification.md), [012](docs/decisions/012-edit-time-scope-check.md), [013](docs/decisions/013-only-the-model-on-the-pod.md), [014](docs/decisions/014-s3-measurement-arms.md))
+- Plans: [S0 and S1](../docs/superpowers/plans/2026-12-04-rust-harness-s0-s1.md), [S2](../docs/superpowers/plans/2026-12-05-rust-harness-s2.md), [S3](../docs/superpowers/plans/2026-12-06-rust-harness-s3.md), [S2.5](../docs/superpowers/plans/2026-12-06-rust-harness-s2-5.md)
+- Decisions: `docs/decisions/` ([001](docs/decisions/001-rewrite-from-scratch.md), [002](docs/decisions/002-rust-over-typescript.md), [003](docs/decisions/003-native-json-tools.md), [004](docs/decisions/004-thinking-budget-on-every-request.md), [005](docs/decisions/005-claude-for-plumbing-tests.md), [006](docs/decisions/006-what-counts-as-verified.md), [007](docs/decisions/007-citations-prompt-rule-and-guard.md), [008](docs/decisions/008-s2-measurement-arms.md), [009](docs/decisions/009-pod-side-backstop.md), [010](docs/decisions/010-context-trim-then-summary.md), [011](docs/decisions/011-failure-text-blocks-verification.md), [012](docs/decisions/012-edit-time-scope-check.md), [013](docs/decisions/013-only-the-model-on-the-pod.md), [014](docs/decisions/014-s3-measurement-arms.md), [015](docs/decisions/015-s2-5-app-seams.md))
