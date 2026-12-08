@@ -120,6 +120,7 @@ fn shipped_config_has_every_s3_switch_on() {
         "compact_at",
         "compact_to",
         "keep_recent",
+        "min_read_chars",
         "summary_max_tokens",
         "summary_prompt",
     ] {
@@ -418,6 +419,17 @@ fn context_defaults_and_set_overrides() {
     let h = load_harness_with(&d, &sets).unwrap();
     assert!(!h.context.enabled);
     assert_eq!(h.context.keep_recent, 5);
+}
+
+#[test]
+fn context_min_read_chars_defaults_and_parses() {
+    let d = minimal_dir();
+    assert_eq!(load_harness(&d).unwrap().context.min_read_chars, 2000);
+    let sets = ["context.min_read_chars=500".to_string()];
+    assert_eq!(
+        load_harness_with(&d, &sets).unwrap().context.min_read_chars,
+        500
+    );
 }
 
 #[test]

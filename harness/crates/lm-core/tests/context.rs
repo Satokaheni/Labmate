@@ -6,7 +6,7 @@ use common::*;
 use lm_core::agent::{Agent, RunResult, Status};
 use lm_core::config::HarnessConfig;
 use lm_core::context::{
-    Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUMMARY_LABEL, SUPERSEDED, place_note,
+    Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUMMARY_LABEL, SUPERSEDED, TrimRules, place_note,
     request_chars, summary_request, trim,
 };
 use lm_model::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
@@ -88,7 +88,14 @@ fn contents(h: &[Message]) -> Vec<String> {
 fn trim_masks_oldest_results_and_keeps_recent() {
     let mut h = history_of(6);
     // 6 results of 250 "tokens" each (1,500 in all); masking two leaves about 1,090.
-    let report = trim(&mut h, 2, 2, 1100, &size, &HashMap::new());
+    let report = trim(
+        &mut h,
+        2,
+        &TrimRules::keep_recent(2),
+        1100,
+        &size,
+        &HashMap::new(),
+    );
     let c = contents(&h);
     assert_eq!(report.masked_results, 2);
     assert_eq!(
@@ -103,14 +110,28 @@ fn trim_masks_oldest_results_and_keeps_recent() {
 
     // Even with a target of zero, the last `keep_recent` stay whole.
     let mut h = history_of(6);
-    let report = trim(&mut h, 2, 2, 0, &size, &HashMap::new());
+    let report = trim(
+        &mut h,
+        2,
+        &TrimRules::keep_recent(2),
+        0,
+        &size,
+        &HashMap::new(),
+    );
     let c = contents(&h);
     assert_eq!(report.masked_results, 4);
     assert!(c[..4].iter().all(|s| s.starts_with(STUB_PREFIX)));
     assert!(c[4..].iter().all(|s| s.len() == 1000));
 
     // A second pass does not mask a stub again.
-    let again = trim(&mut h, 2, 2, 0, &size, &HashMap::new());
+    let again = trim(
+        &mut h,
+        2,
+        &TrimRules::keep_recent(2),
+        0,
+        &size,
+        &HashMap::new(),
+    );
     assert_eq!(again.masked_results, 0);
 }
 
@@ -122,7 +143,14 @@ fn trim_stops_at_goal_start_and_skips_placeholders_and_short_results() {
     h[5] = result("c1", "not run: the run stopped");
     h[7] = result("c2", "ok");
     let before = h.clone();
-    let report = trim(&mut h, 4, 1, 0, &size, &HashMap::new());
+    let report = trim(
+        &mut h,
+        4,
+        &TrimRules::keep_recent(1),
+        0,
+        &size,
+        &HashMap::new(),
+    );
     assert_eq!(report.masked_results, 0);
     assert_eq!(h, before);
 }
@@ -152,7 +180,7 @@ fn trim_does_not_unread_a_path_that_a_kept_read_still_shows() {
         .into_iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
-    let report = trim(&mut h, 2, 1, 0, &size, &reads);
+    let report = trim(&mut h, 2, &TrimRules::keep_recent(1), 0, &size, &reads);
     assert_eq!(report.masked_results, 3);
     // a.txt was read again by c3, which is kept.
     assert_eq!(report.unread_paths, vec!["b.txt"]);
@@ -165,14 +193,21 @@ fn trim_reports_the_paths_of_masked_reads() {
         .into_iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect();
-    let report = trim(&mut h, 2, 1, 0, &size, &reads);
+    let report = trim(&mut h, 2, &TrimRules::keep_recent(1), 0, &size, &reads);
     assert_eq!(report.unread_paths, vec!["f0.txt", "f1.txt"]);
 }
 
 #[test]
 fn trim_reports_the_call_ids_of_masked_results() {
     let mut h = history_of(4);
-    let report = trim(&mut h, 2, 1, 0, &size, &HashMap::new());
+    let report = trim(
+        &mut h,
+        2,
+        &TrimRules::keep_recent(1),
+        0,
+        &size,
+        &HashMap::new(),
+    );
     assert_eq!(report.masked_results, 3);
     assert_eq!(report.masked_calls, vec!["c0", "c1", "c2"]);
 }
@@ -188,7 +223,14 @@ fn trimmed_history_keeps_every_tool_call_answered() {
             _ => None,
         })
         .collect();
-    trim(&mut h, 2, 3, 0, &size, &HashMap::new());
+    trim(
+        &mut h,
+        2,
+        &TrimRules::keep_recent(3),
+        0,
+        &size,
+        &HashMap::new(),
+    );
     assert_eq!(h.len(), before_len);
     // Same order, same ids, and each assistant call is answered by the next message.
     let ids_after: Vec<String> = h
@@ -229,7 +271,14 @@ fn trim_shrinks_large_old_tool_call_arguments_to_valid_json() {
         result("w2", "created c.py"),
     ];
     // Weighs argument chars only, so only shrinking the arguments can reach the target.
-    let report = trim(&mut h, 2, 1, 200, &size, &HashMap::new());
+    let report = trim(
+        &mut h,
+        2,
+        &TrimRules::keep_recent(1),
+        200,
+        &size,
+        &HashMap::new(),
+    );
     assert_eq!(report.masked_results, 0, "short results are not masked");
     assert_eq!(report.masked_args, 4);
     let arg = |i: usize| match &h[i] {
@@ -248,6 +297,154 @@ fn trim_shrinks_large_old_tool_call_arguments_to_valid_json() {
     }
     // The newest call's turn is the last kept result's, so its arguments stay whole.
     assert_eq!(arg(6), args);
+}
+
+// ---- pure: read floor and stubs that name the file ---------------------------------------
+
+fn rules<'a>(min_read_chars: usize, kept: &'a [String]) -> TrimRules<'a> {
+    TrimRules {
+        keep_recent: 0,
+        min_read_chars,
+        workspace: "/ws",
+        kept,
+    }
+}
+
+/// goal, then one old call `c1` of `name` with `args` and a `chars`-char result.
+fn one_call(name: &str, args: &str, chars: usize) -> Vec<Message> {
+    vec![
+        Message::System { text: "sys".into() },
+        Message::User {
+            text: "goal".into(),
+        },
+        assistant(vec![call("c1", name, args)]),
+        result("c1", &"x".repeat(chars)),
+    ]
+}
+
+fn reads(path: &str) -> HashMap<String, String> {
+    HashMap::from([("c1".to_string(), path.to_string())])
+}
+
+fn stub_of(h: &[Message]) -> String {
+    contents(h).remove(0)
+}
+
+fn floor_history(read: &str) -> Vec<Message> {
+    vec![
+        Message::System { text: "sys".into() },
+        Message::User {
+            text: "goal".into(),
+        },
+        assistant(vec![call("r", read, "{\"path\":\"/ws/a.rs\"}")]),
+        result("r", &"x".repeat(1999)),
+        assistant(vec![call("o", "big_tool", "{}")]),
+        result("o", &"y".repeat(1999)),
+    ]
+}
+
+#[test]
+fn trim_never_masks_a_read_under_the_floor() {
+    let mut h = floor_history("read_file");
+    let report = trim(&mut h, 2, &rules(2000, &[]), 0, &size, &HashMap::new());
+    let c = contents(&h);
+    assert_eq!(c[0], "x".repeat(1999));
+    assert!(c[1].starts_with(STUB_PREFIX));
+    assert_eq!(report.floor_spared, 1);
+    assert_eq!(report.masked_results, 1);
+}
+
+#[test]
+fn read_symbol_counts_as_a_read_for_the_floor() {
+    let mut h = floor_history("read_symbol");
+    let report = trim(&mut h, 2, &rules(2000, &[]), 0, &size, &HashMap::new());
+    assert_eq!(contents(&h)[0], "x".repeat(1999));
+    assert_eq!(report.floor_spared, 1);
+}
+
+#[test]
+fn read_stub_names_the_relative_path_and_range() {
+    let mut h = one_call(
+        "read_file",
+        "{\"path\":\"/ws/src/a.rs\",\"offset\":200,\"limit\":200}",
+        3000,
+    );
+    trim(&mut h, 2, &rules(2000, &[]), 0, &size, &reads("src/a.rs"));
+    assert_eq!(
+        stub_of(&h),
+        "[dropped to save context: read_file(src/a.rs, lines 200-399) returned 3000 chars; call it again if you need it]"
+    );
+}
+
+#[test]
+fn read_stub_ranges() {
+    for (args, shown) in [
+        ("{\"path\":\"/ws/src/a.rs\"}", "src/a.rs"),
+        (
+            "{\"path\":\"/ws/src/a.rs\",\"offset\":50}",
+            "src/a.rs, from line 50",
+        ),
+        (
+            "{\"path\":\"/ws/src/a.rs\",\"limit\":80}",
+            "src/a.rs, lines 1-80",
+        ),
+    ] {
+        let mut h = one_call("read_file", args, 3000);
+        trim(&mut h, 2, &rules(2000, &[]), 0, &size, &reads("src/a.rs"));
+        assert!(
+            stub_of(&h).starts_with(&format!(
+                "[dropped to save context: read_file({shown}) returned"
+            )),
+            "{}",
+            stub_of(&h)
+        );
+    }
+}
+
+#[test]
+fn stub_of_a_kept_file_points_at_the_note() {
+    let kept = ["src/a.rs".to_string()];
+    let mut h = one_call("read_file", "{\"path\":\"/ws/src/a.rs\"}", 3000);
+    trim(&mut h, 2, &rules(2000, &kept), 0, &size, &reads("src/a.rs"));
+    assert!(
+        stub_of(&h)
+            .ends_with("returned 3000 chars; its current text is in the latest context note]"),
+        "{}",
+        stub_of(&h)
+    );
+}
+
+#[test]
+fn stub_strips_the_workspace_from_other_arguments() {
+    let mut h = one_call(
+        "shell",
+        "{\"command\":\"cd /ws/engine && cargo test\"}",
+        3000,
+    );
+    trim(&mut h, 2, &rules(2000, &[]), 0, &size, &HashMap::new());
+    assert!(
+        stub_of(&h).contains("shell({\"command\":\"cd engine && cargo test\"})"),
+        "{}",
+        stub_of(&h)
+    );
+}
+
+#[test]
+fn read_stub_outside_the_workspace_shows_the_path_as_written() {
+    let mut h = one_call("read_file", "{\"path\":\"/elsewhere/b.rs\"}", 3000);
+    trim(
+        &mut h,
+        2,
+        &rules(2000, &[]),
+        0,
+        &size,
+        &reads("/elsewhere/b.rs"),
+    );
+    assert!(
+        stub_of(&h).contains("read_file(/elsewhere/b.rs)"),
+        "{}",
+        stub_of(&h)
+    );
 }
 
 // ---- pure: estimator, facts, note placement ----------------------------------------------
@@ -785,7 +982,7 @@ async fn masked_read_is_forgotten_by_read_before_edit() {
     };
     let (read, _) = find("rd");
     assert!(read.starts_with(STUB_PREFIX), "{read}");
-    assert!(read.contains("read_file({\"path\":\"a.txt\"})"));
+    assert!(read.contains("read_file(a.txt)"), "{read}");
     let (edit, is_error) = find("ed");
     assert!(is_error);
     assert_eq!(

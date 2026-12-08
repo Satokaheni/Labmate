@@ -18,13 +18,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::{ContextConfig, HarnessConfig};
 use crate::context::{
-    Estimator, Facts, Limits, NOT_RUN, TrimReport, count_masked, kept_turns_start, place_note,
-    replace_with_summary, request_chars, summary_request, trim,
+    Estimator, Facts, Limits, NOT_RUN, TrimReport, TrimRules, count_masked, kept_turns_start,
+    place_note, replace_with_summary, request_chars, summary_request, trim,
 };
 use crate::conversation::{self, Conversation, ResumeError};
 use crate::events::{RunEvent, STREAM_CAPACITY, StoredEvent};
 use crate::finish;
-use crate::guards::{Guards, LoopSignal, Verdict};
+use crate::guards::{Guards, LoopSignal, Verdict, workspace_relative};
 use crate::permissions::{
     Access, AllowList, ApprovalAnswer, ApprovalRequest, Approver, NoApprover, PermissionMode,
     access,
@@ -97,6 +97,8 @@ struct CtxRun<'a> {
     /// The model's limits; `None` when context management is off for this run.
     limits: Option<Limits>,
     cfg: &'a ContextConfig,
+    /// The workspace path, as text.
+    workspace: String,
     /// The stage 2 instruction; `None` turns stage 2 off.
     summary_prompt: Option<&'a str>,
     /// Index of this run's goal message.
@@ -104,7 +106,7 @@ struct CtxRun<'a> {
     specs: &'a [ToolSpec],
     est: Estimator,
     facts: Facts,
-    /// Call id -> workspace path, for each successful `read_file` and `read_symbol`.
+    /// Call id -> workspace-relative path (as written when outside the workspace), for each successful `read_file` and `read_symbol`.
     read_paths: HashMap<String, String>,
     /// The estimate when the last pass ended.
     last_pass_end: Option<u64>,
@@ -624,6 +626,7 @@ impl Agent {
         let mut cx = CtxRun {
             limits: self.context_limits(),
             cfg: &self.cfg.context,
+            workspace: ws.to_string_lossy().into_owned(),
             summary_prompt: self.summary_prompt.as_deref(),
             goal_start,
             specs: &specs,
@@ -920,7 +923,9 @@ impl Agent {
                     _ => None,
                 };
                 if let Some(p) = path {
-                    cx.read_paths.insert(tc.id.clone(), p.to_string());
+                    let p = workspace_relative(Path::new(&cx.workspace), p)
+                        .unwrap_or_else(|| p.to_string());
+                    cx.read_paths.insert(tc.id.clone(), p);
                 }
             }
         }
@@ -1253,7 +1258,12 @@ impl CtxRun<'_> {
         let mut report = trim(
             history,
             self.goal_start,
-            self.cfg.keep_recent,
+            &TrimRules {
+                keep_recent: self.cfg.keep_recent,
+                min_read_chars: self.cfg.min_read_chars,
+                workspace: &self.workspace,
+                kept: &[],
+            },
             target,
             &estimate,
             &self.read_paths,

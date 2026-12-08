@@ -113,6 +113,31 @@ impl Estimator {
     }
 }
 
+/// What `trim` may and may not mask, and what its stubs show.
+#[derive(Debug, Clone, Copy)]
+pub struct TrimRules<'a> {
+    /// The last this-many tool results are never masked.
+    pub keep_recent: usize,
+    /// `read_file` and `read_symbol` results shorter than this are never masked.
+    pub min_read_chars: usize,
+    /// The workspace path; every `"{workspace}/"` is removed from the arguments a stub shows.
+    pub workspace: &'a str,
+    /// Workspace-relative paths whose current text the context note holds.
+    pub kept: &'a [String],
+}
+
+impl TrimRules<'static> {
+    /// `keep_recent` only: no floor, no workspace, no kept paths (S3's behaviour).
+    pub fn keep_recent(n: usize) -> TrimRules<'static> {
+        TrimRules {
+            keep_recent: n,
+            min_read_chars: 0,
+            workspace: "",
+            kept: &[],
+        }
+    }
+}
+
 /// What `trim` did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrimReport {
@@ -122,6 +147,8 @@ pub struct TrimReport {
     pub unread_paths: Vec<String>,
     /// Call ids of the masked tool results, oldest first.
     pub masked_calls: Vec<String>,
+    /// Reads left whole because they are under the floor.
+    pub floor_spared: usize,
     pub estimate_after: u64,
 }
 
@@ -129,11 +156,43 @@ fn is_stub(content: &str) -> bool {
     content.starts_with(STUB_PREFIX)
 }
 
-fn stub_for(name: &str, arguments: &str, returned_chars: usize) -> String {
-    let args: String = arguments.chars().take(STUB_ARG_CHARS).collect();
-    format!(
-        "{STUB_PREFIX} {name}({args}) returned {returned_chars} chars; call it again if you need it]"
-    )
+/// The stub for a masked result. `read_path` is the workspace path of a successful read.
+fn stub_for(
+    rules: &TrimRules,
+    name: &str,
+    arguments: &str,
+    read_path: Option<&str>,
+    returned_chars: usize,
+) -> String {
+    let shown = match read_path {
+        Some(path) if name == "read_file" => {
+            let v: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+            let offset = v.get("offset").and_then(Value::as_u64);
+            let limit = v.get("limit").and_then(Value::as_u64);
+            let range = match (offset, limit) {
+                (Some(o), Some(l)) => format!(", lines {o}-{}", (o + l).saturating_sub(1)),
+                (Some(o), None) => format!(", from line {o}"),
+                (None, Some(l)) => format!(", lines 1-{l}"),
+                (None, None) => String::new(),
+            };
+            format!("{path}{range}")
+        }
+        _ => {
+            let args = if rules.workspace.is_empty() {
+                arguments.to_string()
+            } else {
+                arguments.replace(&format!("{}/", rules.workspace), "")
+            };
+            args.chars().take(STUB_ARG_CHARS).collect()
+        }
+    };
+    let kept = read_path.is_some_and(|p| rules.kept.iter().any(|k| k == p));
+    let tail = if kept {
+        "its current text is in the latest context note"
+    } else {
+        "call it again if you need it"
+    };
+    format!("{STUB_PREFIX} {name}({shown}) returned {returned_chars} chars; {tail}]")
 }
 
 /// Replaces every string over `BIG_ARG_CHARS` chars, at any depth. Returns how many.
@@ -156,12 +215,12 @@ fn shrink_strings(v: &mut Value) -> usize {
 
 /// Masks old tool results, oldest first, until `estimate` is at or under `target`; then shrinks
 /// big arguments of old tool calls the same way. Walks only messages from `goal_start`, spares
-/// the last `keep_recent` tool results, and never removes or reorders a message.
+/// the last `rules.keep_recent` tool results and reads under `rules.min_read_chars`, and never removes or reorders a message.
 /// `read_paths` maps a call id to the workspace path of a successful read.
 pub fn trim(
     history: &mut [Message],
     goal_start: usize,
-    keep_recent: usize,
+    rules: &TrimRules,
     target: u64,
     estimate: &dyn Fn(&[Message]) -> u64,
     read_paths: &HashMap<String, String>,
@@ -172,7 +231,7 @@ pub fn trim(
         .filter(|(_, m)| matches!(m, Message::ToolResult { .. }))
         .map(|(i, _)| i)
         .collect();
-    let keep_from = result_at.len().saturating_sub(keep_recent);
+    let keep_from = result_at.len().saturating_sub(rules.keep_recent);
 
     // Call id -> (tool name, raw arguments), as the assistant wrote them.
     let mut calls: HashMap<String, (String, String)> = HashMap::new();
@@ -189,6 +248,7 @@ pub fn trim(
         masked_args: 0,
         unread_paths: Vec::new(),
         masked_calls: Vec::new(),
+        floor_spared: 0,
         estimate_after: 0,
     };
 
@@ -212,7 +272,12 @@ pub fn trim(
             .get(call_id)
             .map_or(("?", ""), |(n, a)| (n.as_str(), a.as_str()));
         let chars = content.chars().count();
-        let stub = stub_for(name, args, chars);
+        if matches!(name, "read_file" | "read_symbol") && chars < rules.min_read_chars {
+            report.floor_spared += 1;
+            continue;
+        }
+        let read_path = read_paths.get(call_id.as_str()).map(String::as_str);
+        let stub = stub_for(rules, name, args, read_path, chars);
         // A stub longer than what it replaces would only grow the prompt.
         if stub.chars().count() >= chars {
             continue;

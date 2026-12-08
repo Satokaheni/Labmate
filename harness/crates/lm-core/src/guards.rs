@@ -100,16 +100,10 @@ pub fn normalize_url(url: &str) -> String {
     format!("{host}{rest}")
 }
 
-/// Lexically resolves `mention` against `ws`; `None` when it leaves the workspace.
-fn resolve_in_workspace(ws: &Path, mention: &str) -> Option<PathBuf> {
-    let p = Path::new(mention);
-    let full = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        ws.join(p)
-    };
+/// `path` with `.` and `..` folded away, without touching the filesystem.
+fn lexical_normalize(path: &Path) -> PathBuf {
     let mut norm = PathBuf::new();
-    for c in full.components() {
+    for c in path.components() {
         match c {
             Component::ParentDir => {
                 norm.pop();
@@ -118,17 +112,26 @@ fn resolve_in_workspace(ws: &Path, mention: &str) -> Option<PathBuf> {
             other => norm.push(other.as_os_str()),
         }
     }
-    let mut ws_norm = PathBuf::new();
-    for c in ws.components() {
-        match c {
-            Component::ParentDir => {
-                ws_norm.pop();
-            }
-            Component::CurDir => {}
-            other => ws_norm.push(other.as_os_str()),
-        }
-    }
-    norm.starts_with(&ws_norm).then_some(norm)
+    norm
+}
+
+/// Lexically resolves `mention` against `ws`; `None` when it leaves the workspace.
+fn resolve_in_workspace(ws: &Path, mention: &str) -> Option<PathBuf> {
+    let p = Path::new(mention);
+    let full = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        ws.join(p)
+    };
+    let norm = lexical_normalize(&full);
+    norm.starts_with(lexical_normalize(ws)).then_some(norm)
+}
+
+/// `path` relative to the workspace, lexically normalized; `None` when it leaves the workspace.
+pub fn workspace_relative(ws: &Path, path: &str) -> Option<String> {
+    let full = resolve_in_workspace(ws, path)?;
+    let rel = full.strip_prefix(lexical_normalize(ws)).ok()?;
+    Some(rel.to_string_lossy().into_owned())
 }
 
 /// What the guards say about a final answer.

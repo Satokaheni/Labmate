@@ -105,6 +105,8 @@ pub struct ContextConfig {
     pub compact_to: f64,
     /// The last this-many tool results are never masked.
     pub keep_recent: usize,
+    /// `read_file` and `read_symbol` results shorter than this are never masked.
+    pub min_read_chars: usize,
     /// Token cap of the stage 2 summary call.
     pub summary_max_tokens: u32,
     /// Prompt file for the stage 2 summary call (relative to the config dir).
@@ -118,6 +120,7 @@ impl Default for ContextConfig {
             compact_at: 0.70,
             compact_to: 0.45,
             keep_recent: 3,
+            min_read_chars: 2000,
             summary_max_tokens: 2048,
             summary_prompt: PathBuf::from("prompts/summary.md"),
         }
