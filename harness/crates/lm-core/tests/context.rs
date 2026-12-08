@@ -7,7 +7,7 @@ use lm_core::agent::{Agent, RunResult, Status};
 use lm_core::config::HarnessConfig;
 use lm_core::context::{
     Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUMMARY_LABEL, SUPERSEDED, TrimRules, place_note,
-    request_chars, retire_notes, summary_request, trim,
+    request_chars, summary_request, trim,
 };
 use lm_model::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use lm_store::{EventKind, EventRow, Store};
@@ -1344,7 +1344,6 @@ async fn summary_request_reuses_the_history_prefix() {
     let reqs = model.requests();
     let at = summary_at(&reqs);
     assert!(at.len() >= 2, "{} summaries", at.len());
-    let mut reused = 0;
     for &i in &at {
         let (prev, sum) = (&reqs[i - 1], &reqs[i]);
         // The loop request before it keeps the model's own settings.
@@ -1355,22 +1354,17 @@ async fn summary_request_reuses_the_history_prefix() {
         );
         let n = prev.messages.len();
         assert!(sum.messages.len() > n);
-        if sum.messages[..n] == prev.messages[..] {
-            reused += 1;
-        } else {
-            // A prompt over the room is trimmed before it is summarized, and that retires the
-            // old note: nothing else may differ.
-            let mut retired = prev.messages.clone();
-            assert!(retire_notes(&mut retired));
-            assert_eq!(sum.messages[..n], retired[..], "only the old note changed");
-        }
+        assert_eq!(
+            sum.messages[..n],
+            prev.messages[..],
+            "the summary request starts with the last request"
+        );
         assert_eq!(sum.tools, prev.tools);
         match sum.messages.last() {
             Some(Message::User { text }) => assert!(text.ends_with(SUMMARY_PROMPT), "{text}"),
             other => panic!("expected the instruction last, got {other:?}"),
         }
     }
-    assert!(reused >= 1, "{reused} summaries reused the last request");
     // Logged as model calls, marked as summaries.
     let tl = env.timeline(&r);
     let marked = |kind: EventKind| {
@@ -2133,12 +2127,13 @@ async fn summary_note_carries_the_kept_files() {
 #[tokio::test]
 async fn kept_files_near_the_target_do_not_underflow() {
     let env = Env::new();
-    // 500 lines, 8,500 chars numbered: just under 0.44 of the room at 2 chars a token.
-    std::fs::write(env.ws().join("brief.md"), brief_text(500)).unwrap();
+    // 520 lines, 8,840 chars numbered: just under the 8,980-char budget (0.449 of the room at 2
+    // chars a token), so the intro and header push the note past the 4,500-token target.
+    std::fs::write(env.ws().join("brief.md"), brief_text(520)).unwrap();
     let model = brief_run(8);
     let mut c = cfg();
     c.context.compact_to = 0.45;
-    c.context.keep_files_share = 0.44;
+    c.context.keep_files_share = 0.449;
     let agent = env
         .agent(model.clone(), c)
         .with_context_limits(12_000, 2_000, 0);

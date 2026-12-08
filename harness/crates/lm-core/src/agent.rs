@@ -1232,7 +1232,9 @@ impl CtxRun<'_> {
                 );
             }
             if self.estimate(history) > room.trigger {
-                let base = (before <= room.limit).then_some(untrimmed.as_slice());
+                // A pass that masked nothing leaves the request as the last one was, plus this turn.
+                let masked = pass.report.masked_results + pass.report.masked_args > 0;
+                let base = (before <= room.limit || !masked).then_some(untrimmed.as_slice());
                 self.summarize(history, base, caller, stats, guards).await?;
             }
         }
