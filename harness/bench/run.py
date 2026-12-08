@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from labbench import blind, judge
+from labbench.churn import churn_text
 from labbench.matrix import run_matrix
 from labbench.runner import run_trials
 from labbench.stats import effects_text, summary_text
@@ -115,6 +116,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     eff.add_argument("--goal", default="g2")
 
+    chn = sub.add_parser("churn", help="re-read churn per trial, and the median per run dir")
+    chn.add_argument("runs", nargs="+", type=Path)
+    chn.add_argument("--goal", default=None, help="only trials of this goal, e.g. e1")
+    chn.add_argument("--brief", default="E1_TASK.md", help="the brief file, relative to ws")
+
     args = parser.parse_args(argv)
 
     try:
@@ -171,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             print(" ".join(blind.blind(args.out, args.runs, args.goal)))
         elif args.cmd == "unblind":
             print(f"recorded {blind.unblind(args.verdicts, args.map, args.judge)} verdicts")
+        elif args.cmd == "churn":
+            print(churn_text(args.runs, args.goal, args.brief), end="")
         elif args.cmd == "effects":
             print(effects_text(args.runs, args.goal), end="")
     except KeyboardInterrupt:

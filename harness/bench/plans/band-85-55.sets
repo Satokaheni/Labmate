@@ -1,0 +1,3 @@
+# The S3.5 band arm: trim starts at 0.85 of the prompt room and aims for 0.55.
+context.compact_at=0.85
+context.compact_to=0.55

@@ -1,0 +1,16 @@
+# S3.5 e1 run, Qwen only: S3.5 context trimming (keeps the task's files in a context note) at
+# the default thresholds against the same with the 0.85/0.55 band. Six e1 trials per arm,
+# interleaved. NOT RUN: it waits on Zach's go after a cost quote. From harness/:
+#   python bench/run.py matrix bench/plans/s35-e1.toml --runs-dir bench/runs --date <date> ...
+model = "qwen38-27b"
+seed = 3
+trials = 6
+
+[[arm]]
+name = "s35-qwen-keep"
+goals = ["e1"]
+
+[[arm]]
+name = "s35-qwen-keep-band"
+goals = ["e1"]
+sets_file = "band-85-55.sets"

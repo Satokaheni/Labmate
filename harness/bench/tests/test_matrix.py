@@ -400,3 +400,12 @@ def test_run_py_matrix_exits_1_on_a_model_error_abort(env, monkeypatch, capsys):
     )
     assert code == 1
     assert "ABORTED" in capsys.readouterr().out
+
+
+def test_s35_plan_loads():
+    plan = load_plan(Path(__file__).resolve().parents[1] / "plans" / "s35-e1.toml")
+    assert plan.trials == 6 and plan.model == "qwen38-27b" and plan.seed == 3
+    assert [a.name for a in plan.arms] == ["s35-qwen-keep", "s35-qwen-keep-band"]
+    assert plan.arms[0].sets == []
+    assert "context.compact_at=0.85" in plan.arms[1].sets
+    assert "context.compact_to=0.55" in plan.arms[1].sets
