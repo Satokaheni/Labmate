@@ -204,6 +204,7 @@ The harness features below, except the bug fixes, are set in `harness.toml`, and
 
 - **A context budget** (`[context]`, decision [010](docs/decisions/010-context-trim-then-summary.md)). The prompt room is `context_window - max_tokens`.
   - Above `compact_at` (0.70) of it, old tool results become stubs until the estimate is down to `compact_to` (0.45). The last `keep_recent` (3) stay whole, and a `[context note]` lists the files changed, the last test run and the sources seen.
+  - `keep_files` (true) keeps the task's own files in view: at each pass and after a summary, the note also holds the current text of the files the goal names and the files the run changed, up to `keep_files_share` (0.30) of the prompt room; a file over the budget is listed by path only. Such a file's old read result becomes a stub that points at the note, and the read-before-edit guard counts the note's copy as a read. Reads shorter than `min_read_chars` (2000) are never stubbed.
   - If that isn't enough, one model call writes a summary from `prompts/summary.md`, using `summary_budget` and `summary_max_tokens`. A reply with no text, or a summary no shorter than the turns it would replace, is not applied (`applied: false` in its `compaction` event), and the run goes on.
   - A server overflow error compacts once and retries the turn.
   - Each pass is a `compaction` event, and `labmate run --json` reports `compactions` and `summaries`. A summary call is a model call: it counts toward `max_iterations`. `context.enabled = false` sends history unchanged, as in S2.

@@ -113,6 +113,18 @@ impl Estimator {
     }
 }
 
+impl Estimator {
+    /// Tokens `chars` characters cost at the current ratio, rounded.
+    pub fn tokens_for(&self, chars: usize) -> u64 {
+        (chars as f64 * self.ratio).round() as u64
+    }
+
+    /// Characters `tokens` tokens hold at the current ratio, rounded down.
+    pub fn chars_for(&self, tokens: u64) -> usize {
+        (tokens as f64 / self.ratio) as usize
+    }
+}
+
 /// What `trim` may and may not mask, and what its stubs show.
 #[derive(Debug, Clone, Copy)]
 pub struct TrimRules<'a> {
@@ -430,9 +442,9 @@ pub fn replace_with_summary(
     unread
 }
 
-/// Puts `note` in front of the model: it replaces the text of an earlier note, then goes at the
-/// end of the last message if that is a user message, or in a new user message after it.
-pub fn place_note(history: &mut Vec<Message>, note: &str) {
+/// Replaces the text of every earlier note with SUPERSEDED; true when it replaced any.
+pub fn retire_notes(history: &mut [Message]) -> bool {
+    let mut any = false;
     for m in history.iter_mut() {
         if let Message::User { text } = m {
             let at = if text.starts_with(NOTE_PREFIX) {
@@ -443,9 +455,29 @@ pub fn place_note(history: &mut Vec<Message>, note: &str) {
             if let Some(at) = at {
                 text.truncate(at);
                 text.push_str(SUPERSEDED);
+                any = true;
             }
         }
     }
+    any
+}
+
+/// Call ids of the last `n` tool results, oldest first.
+pub fn recent_results(history: &[Message], n: usize) -> Vec<String> {
+    let ids: Vec<String> = history
+        .iter()
+        .filter_map(|m| match m {
+            Message::ToolResult { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect();
+    ids[ids.len().saturating_sub(n)..].to_vec()
+}
+
+/// Puts `note` in front of the model: it replaces the text of an earlier note, then goes at the
+/// end of the last message if that is a user message, or in a new user message after it.
+pub fn place_note(history: &mut Vec<Message>, note: &str) {
+    retire_notes(history);
     push_user(history, note);
 }
 

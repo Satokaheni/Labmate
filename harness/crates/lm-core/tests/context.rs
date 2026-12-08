@@ -7,7 +7,7 @@ use lm_core::agent::{Agent, RunResult, Status};
 use lm_core::config::HarnessConfig;
 use lm_core::context::{
     Estimator, Facts, NOTE_PREFIX, STUB_PREFIX, SUMMARY_LABEL, SUPERSEDED, TrimRules, place_note,
-    request_chars, summary_request, trim,
+    request_chars, retire_notes, summary_request, trim,
 };
 use lm_model::{ChatRequest, ChatResponse, Message, ToolCall, ToolSpec};
 use lm_store::{EventKind, EventRow, Store};
@@ -1344,6 +1344,7 @@ async fn summary_request_reuses_the_history_prefix() {
     let reqs = model.requests();
     let at = summary_at(&reqs);
     assert!(at.len() >= 2, "{} summaries", at.len());
+    let mut reused = 0;
     for &i in &at {
         let (prev, sum) = (&reqs[i - 1], &reqs[i]);
         // The loop request before it keeps the model's own settings.
@@ -1354,17 +1355,22 @@ async fn summary_request_reuses_the_history_prefix() {
         );
         let n = prev.messages.len();
         assert!(sum.messages.len() > n);
-        assert_eq!(
-            sum.messages[..n],
-            prev.messages[..],
-            "the summary request starts with the last request"
-        );
+        if sum.messages[..n] == prev.messages[..] {
+            reused += 1;
+        } else {
+            // A prompt over the room is trimmed before it is summarized, and that retires the
+            // old note: nothing else may differ.
+            let mut retired = prev.messages.clone();
+            assert!(retire_notes(&mut retired));
+            assert_eq!(sum.messages[..n], retired[..], "only the old note changed");
+        }
         assert_eq!(sum.tools, prev.tools);
         match sum.messages.last() {
             Some(Message::User { text }) => assert!(text.ends_with(SUMMARY_PROMPT), "{text}"),
             other => panic!("expected the instruction last, got {other:?}"),
         }
     }
+    assert!(reused >= 1, "{reused} summaries reused the last request");
     // Logged as model calls, marked as summaries.
     let tl = env.timeline(&r);
     let marked = |kind: EventKind| {
@@ -1833,4 +1839,320 @@ async fn second_overflow_ends_blocked() {
         tl.iter()
             .any(|e| e.kind == EventKind::Budget && e.payload["reason"] == reason)
     );
+}
+
+// ---- kept files ------------------------------------------------------------------------------
+
+/// `n` lines of 9 chars each: numbered, 17 chars a line.
+fn brief_text(n: usize) -> String {
+    (1..=n).map(|i| format!("brief {i:03}\n")).collect()
+}
+
+fn numbered_brief(n: usize) -> String {
+    lm_tools::numbered(&brief_text(n), 1, usize::MAX)
+}
+
+fn read_call(path: &str, id: &str) -> ChatResponse {
+    with_call_id(
+        calls(&[("read_file", &format!("{{\"path\":\"{path}\"}}"))]),
+        id,
+    )
+}
+
+/// Reads `brief.md` (300 lines), then `n` big_tool calls, then finish.
+fn brief_run(n: usize) -> FakeModel {
+    let mut script = vec![read_call("brief.md", "rd")];
+    script.extend((0..n).map(big));
+    script.push(finish("done"));
+    FakeModel::new(script).with_chars_per_token(2)
+}
+
+const BRIEF_GOAL: &str = "Read brief.md, then work.";
+
+fn brief_env() -> Env {
+    let env = Env::new();
+    std::fs::write(env.ws().join("brief.md"), brief_text(300)).unwrap();
+    env
+}
+
+fn user_texts(req: &ChatRequest) -> Vec<&str> {
+    req.messages
+        .iter()
+        .filter_map(|m| match m {
+            Message::User { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn kept_copies(req: &ChatRequest) -> usize {
+    user_texts(req)
+        .iter()
+        .map(|t| t.matches("[kept file: brief.md").count())
+        .sum()
+}
+
+fn result_of(req: &ChatRequest, id: &str) -> String {
+    req.messages
+        .iter()
+        .find_map(|m| match m {
+            Message::ToolResult {
+                call_id, content, ..
+            } if call_id == id => Some(content.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The first request that carries a live context note.
+fn after_first_pass(reqs: &[ChatRequest]) -> &ChatRequest {
+    reqs.iter()
+        .find(|r| user_texts(r).iter().any(|t| t.contains(NOTE_PREFIX)))
+        .expect("a pass ran")
+}
+
+#[tokio::test]
+async fn kept_files_ride_in_the_note_after_a_pass() {
+    let env = brief_env();
+    let model = brief_run(7);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let reqs = model.requests();
+    let req = after_first_pass(&reqs);
+    assert!(
+        result_of(req, "rd").ends_with("its current text is in the latest context note]"),
+        "{}",
+        result_of(req, "rd")
+    );
+    let last = *user_texts(req).last().unwrap();
+    assert!(last.contains("[kept file: brief.md, 300 lines]"), "{last}");
+    assert!(last.contains(numbered_brief(300).lines().last().unwrap()));
+    assert_eq!(kept_copies(req), 1);
+}
+
+#[tokio::test]
+async fn trim_event_logs_kept_and_floor() {
+    let env = brief_env();
+    let model = brief_run(7);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let tl = env.timeline(&r);
+    let first = stage(&tl, "trim")[0];
+    assert_eq!(
+        first.payload["kept_files"],
+        json!([{"path": "brief.md", "chars": numbered_brief(300).chars().count()}])
+    );
+    assert_eq!(first.payload["listed_files"], json!([]));
+    assert!(
+        first.payload["floor_spared"].is_number(),
+        "{}",
+        first.payload
+    );
+}
+
+#[tokio::test]
+async fn kept_files_off_sends_no_kept_block() {
+    let env = brief_env();
+    let model = brief_run(7);
+    let mut c = cfg();
+    c.context.keep_files = false;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.compactions >= 1);
+    for req in model.requests() {
+        assert!(
+            user_texts(&req).iter().all(|t| !t.contains("[kept file:")),
+            "kept block sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_edited_file_is_kept_with_its_current_text() {
+    let env = Env::new();
+    let mut script = vec![
+        with_call_id(
+            calls(&[("write_file", "{\"path\":\"new.rs\",\"content\":\"v1\"}")]),
+            "wr",
+        ),
+        with_call_id(
+            calls(&[(
+                "edit_file",
+                "{\"path\":\"new.rs\",\"old_string\":\"v1\",\"new_string\":\"v2\"}",
+            )]),
+            "ed",
+        ),
+    ];
+    script.extend((0..8).map(big));
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let mut c = cfg();
+    c.guards.verification = false;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent.run("goal", env.ws(), CancellationToken::new()).await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    let reqs = model.requests();
+    let last = *user_texts(after_first_pass(&reqs)).last().unwrap();
+    assert!(
+        last.contains("[kept file: new.rs, 1 lines]\n     1\tv2"),
+        "{last}"
+    );
+}
+
+#[tokio::test]
+async fn the_note_copy_counts_as_read_for_read_before_edit() {
+    let env = Env::new();
+    let text: String = (1..=300).map(|i| format!("line {i:03}\n")).collect();
+    std::fs::write(env.ws().join("a.txt"), &text).unwrap();
+    let mut script = vec![read_call("a.txt", "rd")];
+    script.extend((0..5).map(big));
+    script.push(with_call_id(
+        calls(&[(
+            "edit_file",
+            "{\"path\":\"a.txt\",\"old_string\":\"line 007\",\"new_string\":\"LINE 007\"}",
+        )]),
+        "ed",
+    ));
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run("Edit a.txt.", env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    // The read was masked, but its text rode in the note.
+    let reqs = model.requests();
+    let last = reqs.last().unwrap();
+    assert!(result_of(last, "rd").starts_with(STUB_PREFIX));
+    assert!(
+        std::fs::read_to_string(env.ws().join("a.txt"))
+            .unwrap()
+            .contains("LINE 007")
+    );
+    let tl = env.timeline(&r);
+    assert!(
+        !tl.iter()
+            .any(|e| e.kind == EventKind::Guard && e.payload["guard"] == "read_before_edit"),
+        "read_before_edit fired"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_that_masks_nothing_still_puts_the_kept_files_back() {
+    let env = brief_env();
+    for i in 0..6 {
+        // 100 lines of 11 chars: 1,900 chars numbered, under the 2,000 floor.
+        let text: String = (0..100).map(|_| "xxxxxxxxxxx\n").collect();
+        std::fs::write(env.ws().join(format!("s{i}.txt")), text).unwrap();
+    }
+    let mut script: Vec<_> = (0..6).map(big).collect();
+    script.extend((0..6).map(|i| read_call(&format!("s{i}.txt"), &format!("s{i}"))));
+    script.push(finish("done"));
+    let model = FakeModel::new(script).with_chars_per_token(2);
+    let agent = env
+        .agent(model.clone(), cfg())
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    // The reads may fill the room in the end; the passes before that are what counts.
+    assert!(
+        matches!(r.status, Status::Done | Status::Blocked),
+        "{}",
+        r.answer
+    );
+    let tl = env.timeline(&r);
+    let trims = stage(&tl, "trim");
+    assert!(
+        trims.len() >= 2 && trims[0].payload["masked_results"].as_u64() > Some(0),
+        "{trims:?}"
+    );
+    assert!(
+        trims[1..].iter().any(|e| e.payload["masked_results"] == 0),
+        "no pass that masked nothing: {trims:?}"
+    );
+    let reqs = model.requests();
+    let at = reqs
+        .iter()
+        .position(|r| user_texts(r).iter().any(|t| t.contains(NOTE_PREFIX)))
+        .unwrap();
+    for req in &reqs[at..] {
+        assert_eq!(kept_copies(req), 1);
+    }
+}
+
+#[tokio::test]
+async fn summary_note_carries_the_kept_files() {
+    let env = brief_env();
+    let mut script = vec![read_call("brief.md", "rd")];
+    script.extend((0..24).map(chatty));
+    script.push(finish("done"));
+    let model = FakeModel::new(script)
+        .with_chars_per_token(2)
+        .with_summary(text(SUMMARY_TEXT));
+    let mut c = cfg();
+    c.context.keep_recent = 9;
+    let r = summarizing(&env, model.clone(), c)
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done, "{}", r.answer);
+    assert!(r.stats.summaries >= 1);
+    let tl = env.timeline(&r);
+    let sum = stage(&tl, "summary")[0];
+    assert_eq!(sum.payload["applied"], true);
+    assert_eq!(sum.payload["kept_files"][0]["path"], "brief.md");
+    let reqs = model.requests();
+    let next = &reqs[summary_at(&reqs)[0] + 1];
+    let last = *user_texts(next).last().unwrap();
+    assert!(
+        last.contains("replaced earlier turns with a summary"),
+        "{last}"
+    );
+    assert!(last.contains("[kept file: brief.md"), "{last}");
+}
+
+#[tokio::test]
+async fn kept_files_near_the_target_do_not_underflow() {
+    let env = Env::new();
+    // 500 lines, 8,500 chars numbered: just under 0.44 of the room at 2 chars a token.
+    std::fs::write(env.ws().join("brief.md"), brief_text(500)).unwrap();
+    let model = brief_run(8);
+    let mut c = cfg();
+    c.context.compact_to = 0.45;
+    c.context.keep_files_share = 0.44;
+    let agent = env
+        .agent(model.clone(), c)
+        .with_context_limits(12_000, 2_000, 0);
+    let r = agent
+        .run(BRIEF_GOAL, env.ws(), CancellationToken::new())
+        .await;
+    assert!(
+        matches!(r.status, Status::Done | Status::Blocked),
+        "{:?} {}",
+        r.status,
+        r.answer
+    );
+    let tl = env.timeline(&r);
+    let trims = stage(&tl, "trim");
+    assert!(!trims.is_empty());
+    assert_eq!(trims[0].payload["kept_files"][0]["path"], "brief.md");
 }

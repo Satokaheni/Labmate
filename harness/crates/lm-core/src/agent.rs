@@ -19,12 +19,14 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{ContextConfig, HarnessConfig};
 use crate::context::{
     Estimator, Facts, Limits, NOT_RUN, TrimReport, TrimRules, count_masked, kept_turns_start,
-    place_note, replace_with_summary, request_chars, summary_request, trim,
+    place_note, recent_results, replace_with_summary, request_chars, retire_notes, summary_request,
+    trim,
 };
 use crate::conversation::{self, Conversation, ResumeError};
 use crate::events::{RunEvent, STREAM_CAPACITY, StoredEvent};
 use crate::finish;
 use crate::guards::{Guards, LoopSignal, Verdict, workspace_relative};
+use crate::keep::{KeptBlock, KeptFiles};
 use crate::permissions::{
     Access, AllowList, ApprovalAnswer, ApprovalRequest, Approver, NoApprover, PermissionMode,
     access,
@@ -108,6 +110,8 @@ struct CtxRun<'a> {
     facts: Facts,
     /// Call id -> workspace-relative path (as written when outside the workspace), for each successful `read_file` and `read_symbol`.
     read_paths: HashMap<String, String>,
+    /// The task's own files, kept in the context note; `None` when keeping is off.
+    kept: Option<KeptFiles>,
     /// The estimate when the last pass ended.
     last_pass_end: Option<u64>,
 }
@@ -440,6 +444,8 @@ impl Agent {
             elapsed_s: 0.0,
         };
         let mut guards = Guards::new(&self.cfg.guards, goal, &ws);
+        let kept = (self.cfg.context.enabled && self.cfg.context.keep_files)
+            .then(|| KeptFiles::new(goal, &ws));
         let outcome = self
             .drive(
                 &mut conv.history,
@@ -452,6 +458,7 @@ impl Agent {
                 &log,
                 &mut stats,
                 &mut guards,
+                kept,
             )
             .await;
         let history = &conv.history;
@@ -601,6 +608,7 @@ impl Agent {
         log: &Log<'_>,
         stats: &mut RunStats,
         guards: &mut Guards,
+        kept: Option<KeptFiles>,
     ) -> Result<String, Stop> {
         let deadline = Duration::from_secs(self.cfg.deadline_s);
         // Cancelled by the parent, or by us when the deadline expires mid-call.
@@ -633,6 +641,7 @@ impl Agent {
             est: Estimator::new(),
             facts: Facts::new(),
             read_paths: HashMap::new(),
+            kept,
             last_pass_end: None,
         };
         let mut nudged = false;
@@ -931,6 +940,9 @@ impl Agent {
         }
 
         let content = cap(&out.content, self.cfg.tool_result_chars);
+        if let (Some(args), Some(kept)) = (&observed, cx.kept.as_mut()) {
+            kept.observe(&tc.id, &tc.name, args, &out, &content);
+        }
         if out.is_error
             && !refused
             && !cancelled
@@ -1145,6 +1157,23 @@ impl Caller<'_> {
     }
 }
 
+/// What a stage 1 pass did, for the log.
+struct PassOutcome {
+    report: TrimReport,
+    block: KeptBlock,
+    /// True when the pass put a note back in history (it masked something or retired an old note).
+    placed: bool,
+}
+
+fn files_json(files: &[(String, usize)]) -> Value {
+    Value::Array(
+        files
+            .iter()
+            .map(|(path, chars)| json!({ "path": path, "chars": chars }))
+            .collect(),
+    )
+}
+
 impl CtxRun<'_> {
     fn enabled(&self) -> bool {
         self.limits.is_some()
@@ -1185,17 +1214,20 @@ impl CtxRun<'_> {
             // The last request the server saw plus this turn. While it fits the room, the
             // summary is asked about it, so the server reuses its whole cached prompt.
             let untrimmed = history.clone();
-            let report = self.trim_pass(history, room.target, guards, stats);
-            if report.masked_results + report.masked_args > 0 {
+            let pass = self.trim_pass(history, room.target, guards, stats);
+            if pass.placed {
                 caller.log.event(
                     EventKind::Compaction,
                     json!({
                         "stage": "trim",
                         "estimate_before": before,
-                        "estimate_after": report.estimate_after,
+                        "estimate_after": pass.report.estimate_after,
                         "limit": room.limit,
-                        "masked_results": report.masked_results,
-                        "masked_args": report.masked_args,
+                        "masked_results": pass.report.masked_results,
+                        "masked_args": pass.report.masked_args,
+                        "kept_files": files_json(&pass.block.kept),
+                        "listed_files": files_json(&pass.block.listed),
+                        "floor_spared": pass.report.floor_spared,
                     }),
                 );
             }
@@ -1222,7 +1254,7 @@ impl CtxRun<'_> {
             return Ok(());
         };
         let before = self.estimate(history);
-        let report = self.trim_pass(history, room.target, guards, stats);
+        let pass = self.trim_pass(history, room.target, guards, stats);
         let summarized = if self.estimate(history) > room.trigger {
             self.summarize(history, None, caller, stats, guards).await?
         } else {
@@ -1236,24 +1268,41 @@ impl CtxRun<'_> {
                 "estimate_before": before,
                 "estimate_after": self.estimate(history),
                 "limit": room.limit,
-                "masked_results": report.masked_results,
-                "masked_args": report.masked_args,
+                "masked_results": pass.report.masked_results,
+                "masked_args": pass.report.masked_args,
+                "kept_files": files_json(&pass.block.kept),
+                "listed_files": files_json(&pass.block.listed),
+                "floor_spared": pass.report.floor_spared,
                 "summarized": summarized,
             }),
         );
         self.check_fits(history, room)
     }
 
+    /// The kept files' block for a note, within the share of the room they may use.
+    fn kept_block(&self, history: &[Message]) -> KeptBlock {
+        let (Some(kept), Some(room)) = (&self.kept, self.room()) else {
+            return KeptBlock::default();
+        };
+        let share = (self.cfg.keep_files_share * room.limit as f64) as u64;
+        let recent = recent_results(history, self.cfg.keep_recent);
+        kept.block(&recent, self.est.chars_for(share))
+    }
+
     /// Stage 1: masks old tool results down to `target`, then forgets the reads that left the
-    /// view and places a note. A pass that masks nothing changes nothing. `estimate_after`
-    /// includes the note.
+    /// view and places a note holding the kept files. A pass that masks nothing and finds no
+    /// earlier note changes nothing. `estimate_after` includes the note.
     fn trim_pass(
         &mut self,
         history: &mut Vec<Message>,
         target: u64,
         guards: &mut Guards,
         stats: &mut RunStats,
-    ) -> TrimReport {
+    ) -> PassOutcome {
+        let block = self.kept_block(history);
+        let retired = retire_notes(history);
+        let kept_paths: Vec<String> = block.kept.iter().map(|(p, _)| p.clone()).collect();
+        let note_tokens = self.est.tokens_for(block.text.chars().count());
         let estimate = |m: &[Message]| self.est.estimate(request_chars(m, self.specs));
         let mut report = trim(
             history,
@@ -1262,25 +1311,41 @@ impl CtxRun<'_> {
                 keep_recent: self.cfg.keep_recent,
                 min_read_chars: self.cfg.min_read_chars,
                 workspace: &self.workspace,
-                kept: &[],
+                kept: &kept_paths,
             },
-            target,
+            target.saturating_sub(note_tokens),
             &estimate,
             &self.read_paths,
         );
-        if report.masked_results + report.masked_args > 0 {
-            for p in &report.unread_paths {
-                guards.forget_read(p);
+        for p in &report.unread_paths {
+            guards.forget_read(p);
+        }
+        for id in &report.masked_calls {
+            guards.forget_call(id);
+        }
+        let masked = report.masked_results + report.masked_args > 0;
+        let placed = masked || retired;
+        if placed {
+            let mut note = self.facts.note(count_masked(history));
+            if !block.text.is_empty() {
+                note.push_str("\n\n");
+                note.push_str(&block.text);
             }
-            for id in &report.masked_calls {
-                guards.forget_call(id);
+            place_note(history, &note);
+            for p in &kept_paths {
+                guards.note_read(p);
             }
-            place_note(history, &self.facts.note(count_masked(history)));
-            stats.compactions += 1;
+            if masked {
+                stats.compactions += 1;
+            }
             report.estimate_after = self.estimate(history);
             self.last_pass_end = Some(report.estimate_after);
         }
-        report
+        PassOutcome {
+            report,
+            block,
+            placed,
+        }
     }
 
     /// Stage 2: the model summarizes the work so far, and its summary replaces every turn
@@ -1326,6 +1391,7 @@ impl CtxRun<'_> {
         // An empty summary, or one no shorter than what it replaces, frees nothing: this pass
         // skips stage 2. The trim already ran, and `check_fits` still guards the window.
         let applied = summary_chars > 0 && summary_chars < replaced_chars;
+        let mut kept_json = (json!([]), json!([]));
         if applied {
             let removed: Vec<String> = history[self.goal_start + 1..keep_from]
                 .iter()
@@ -1347,8 +1413,18 @@ impl CtxRun<'_> {
             for id in &removed {
                 guards.forget_call(id);
             }
-            place_note(history, &self.facts.summary_note());
+            let block = self.kept_block(history);
+            let mut note = self.facts.summary_note();
+            if !block.text.is_empty() {
+                note.push_str("\n\n");
+                note.push_str(&block.text);
+            }
+            place_note(history, &note);
+            for (p, _) in &block.kept {
+                guards.note_read(p);
+            }
             stats.summaries += 1;
+            kept_json = (files_json(&block.kept), files_json(&block.listed));
         }
         let after = self.estimate(history);
         // Any summary pass sets the baseline, or one would run on every turn above the trigger.
@@ -1365,6 +1441,8 @@ impl CtxRun<'_> {
                 "replaced_chars": replaced_chars,
                 "untrimmed": untrimmed.is_some(),
                 "summary_chars": summary_chars,
+                "kept_files": kept_json.0,
+                "listed_files": kept_json.1,
             }),
         );
         Ok(applied)

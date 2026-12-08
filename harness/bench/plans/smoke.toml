@@ -18,9 +18,9 @@ sets_file = "s2-config.sets"
 [[arm]]
 name = "smoke-trim"
 goals = ["g2"]
-sets = ["context.compact_at=0.30", "context.compact_to=0.15"]
+sets = ["context.compact_at=0.30", "context.compact_to=0.15", "context.keep_files_share=0.10"]
 
 [[arm]]
 name = "smoke-summary"
 goals = ["g2"]
-sets = ["context.compact_at=0.02", "context.compact_to=0.01", "context.keep_recent=1"]
+sets = ["context.compact_at=0.02", "context.compact_to=0.01", "context.keep_files_share=0.0", "context.keep_recent=1"]

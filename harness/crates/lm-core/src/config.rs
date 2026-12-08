@@ -107,6 +107,10 @@ pub struct ContextConfig {
     pub keep_recent: usize,
     /// `read_file` and `read_symbol` results shorter than this are never masked.
     pub min_read_chars: usize,
+    /// Keep the task's own files (goal-named, then changed) in the context note.
+    pub keep_files: bool,
+    /// Fraction of the prompt room the kept files may use.
+    pub keep_files_share: f64,
     /// Token cap of the stage 2 summary call.
     pub summary_max_tokens: u32,
     /// Prompt file for the stage 2 summary call (relative to the config dir).
@@ -121,6 +125,8 @@ impl Default for ContextConfig {
             compact_to: 0.45,
             keep_recent: 3,
             min_read_chars: 2000,
+            keep_files: true,
+            keep_files_share: 0.30,
             summary_max_tokens: 2048,
             summary_prompt: PathBuf::from("prompts/summary.md"),
         }
@@ -212,6 +218,15 @@ pub fn load_harness_with(dir: &Path, sets: &[String]) -> Result<HarnessConfig, C
             message: format!(
                 "context: need 0 < compact_to < compact_at < 1, got compact_to = {} and compact_at = {}",
                 c.compact_to, c.compact_at
+            ),
+        });
+    }
+    if !(0.0 <= c.keep_files_share && c.keep_files_share < c.compact_to) {
+        return Err(ConfigError::Invalid {
+            file,
+            message: format!(
+                "context: need 0 <= keep_files_share < compact_to, got keep_files_share = {} and compact_to = {}",
+                c.keep_files_share, c.compact_to
             ),
         });
     }

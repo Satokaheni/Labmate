@@ -45,5 +45,9 @@ compact_to = 0.45
 keep_recent = 3
 # Reads shorter than this many chars are never masked.
 min_read_chars = 2000
+# Keep the task's own files (named in the goal, then changed) in the context note.
+keep_files = true
+# Fraction of the prompt room the kept files may use.
+keep_files_share = 0.30
 summary_max_tokens = 2048
 summary_prompt = "prompts/summary.md"

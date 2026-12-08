@@ -1181,6 +1181,20 @@ mod read_before_edit {
     }
 
     #[test]
+    fn note_read_lets_a_forgotten_file_be_edited() {
+        let (dir, mut g) = setup(GuardConfig::default());
+        read_file(&mut g, "a.py");
+        g.forget_read("a.py");
+        assert!(edit_through(&mut g, dir.path(), "a.py", "mid").is_some());
+        g.note_read("a.py");
+        assert_eq!(edit_through(&mut g, dir.path(), "a.py", "new"), None);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.py")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
     fn read_before_edit_off_allows_an_unread_edit() {
         let cfg = GuardConfig {
             read_before_edit: false,

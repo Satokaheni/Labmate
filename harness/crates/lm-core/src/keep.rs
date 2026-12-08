@@ -15,6 +15,7 @@ pub const KEPT_HEADER: &str = "[kept file: ";
 const NOTE_INTRO: &str = "Kept files: the harness keeps a current copy of each file below, as of this note. \
 A file you edit after this note has changed; read it again before relying on it.";
 
+#[derive(Default)]
 pub struct KeptBlock {
     /// Note text to append; empty when no file is kept or listed.
     pub text: String,

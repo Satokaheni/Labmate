@@ -450,6 +450,23 @@ fn context_thresholds_must_satisfy_0_lt_to_lt_at_lt_1() {
 }
 
 #[test]
+fn context_keep_files_defaults_and_validation() {
+    let d = minimal_dir();
+    let c = load_harness(&d).unwrap().context;
+    assert_eq!((c.keep_files, c.keep_files_share), (true, 0.30));
+    let load = |v: &str| load_harness_with(&d, &[format!("context.keep_files_share={v}")]);
+    let e = load("0.45").unwrap_err();
+    assert!(
+        e.to_string().contains(
+            "context: need 0 <= keep_files_share < compact_to, got keep_files_share = 0.45 and compact_to = 0.45"
+        ),
+        "{e}"
+    );
+    assert!(load("-0.1").is_err());
+    assert_eq!(load("0.0").unwrap().context.keep_files_share, 0.0);
+}
+
+#[test]
 fn permission_mode_parses() {
     use lm_core::permissions::PermissionMode;
     let dir = minimal_dir();

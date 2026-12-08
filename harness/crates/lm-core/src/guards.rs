@@ -320,6 +320,22 @@ impl Guards {
         }
     }
 
+    /// Records the file's current content as read (the note holds it): read-before-edit passes,
+    /// and the file is no longer "forgotten". No-op when read_before_edit is off or the path does
+    /// not resolve.
+    pub fn note_read(&mut self, path: &str) {
+        if !self.cfg.read_before_edit {
+            return;
+        }
+        let Some(p) = resolve_in_workspace(&self.workspace, path) else {
+            return;
+        };
+        if let Some(h) = file_hash(&p) {
+            self.forgotten.remove(&p);
+            self.read.insert(p, h);
+        }
+    }
+
     /// Refuses an edit or overwrite of an existing file the model has not read since it last
     /// changed. Anything it cannot resolve or read is left to the tool to report.
     fn check_read_before_edit(&self, name: &str, args: &Value) -> Option<(&'static str, String)> {

@@ -249,6 +249,7 @@ fn run_json_reports_summaries() {
         .run_cmd("make files")
         .args(["--set", "context.compact_at=0.02"])
         .args(["--set", "context.compact_to=0.01"])
+        .args(["--set", "context.keep_files_share=0.0"])
         .args(["--set", "context.keep_recent=1"])
         .output()
         .unwrap();
