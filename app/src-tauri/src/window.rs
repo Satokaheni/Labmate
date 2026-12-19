@@ -26,10 +26,12 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
 /// `javascript:` or `about:` URL).
 ///
 /// - The bundled app, `tauri://localhost`, is always its own page.
-/// - `http(s)://tauri.localhost` is the bundled app on Windows and Linux, so it is allowed only
-///   off macOS, where the page is `tauri://localhost`.
-/// - The dev server is allowed only in a dev build, and only when its address is given. In a
-///   release build the address is never passed, so a dev server on the same port is refused.
+/// - `http(s)://tauri.localhost` is the bundled app on Windows and Android, so it is allowed
+///   only off macOS, where the page is `tauri://localhost`. (Linux uses `tauri://localhost`,
+///   so the rule adds nothing there and does no harm.)
+/// - The dev server is allowed only in a dev build (`is_dev`), and only when its address is
+///   given. `open_main` passes the address in every build, so `is_dev` is what refuses it in a
+///   release build.
 pub fn allowed_address(url: &Url, macos: bool, is_dev: bool, dev: Option<&Url>) -> bool {
     if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
         return true;

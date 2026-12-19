@@ -122,11 +122,44 @@ fn a_shell_call_shows_its_first_line_and_keeps_the_whole_command() {
     let args = json!({ "command": command }).to_string();
     let c = only_call(stored(EventKind::ToolCall, call("s", "shell", &args)));
     assert_eq!(c.label, "Ran");
-    assert_eq!(c.detail, "cargo test -p calc");
+    assert_eq!(c.detail, "cargo test -p calc …");
     assert!(
         c.arguments.contains("echo echo"),
         "arguments keep the whole command"
     );
+}
+
+fn shell_detail(command: &str) -> String {
+    let args = json!({ "command": command }).to_string();
+    only_call(stored(EventKind::ToolCall, call("s", "shell", &args))).detail
+}
+
+#[test]
+fn a_one_line_shell_command_shows_no_ellipsis() {
+    assert_eq!(shell_detail("cargo test -p calc"), "cargo test -p calc");
+}
+
+#[test]
+fn a_shell_command_with_a_trailing_line_break_shows_no_ellipsis() {
+    assert_eq!(shell_detail("cargo test\n"), "cargo test");
+    assert_eq!(shell_detail("cargo test\n\n  \n"), "cargo test");
+}
+
+#[test]
+fn a_multi_line_shell_command_shows_the_ellipsis_after_its_first_line() {
+    // The screen showed only `python3 -c "` for a script that went on for many lines.
+    assert_eq!(
+        shell_detail("python3 -c \"\nimport sys\nprint(1)\n\""),
+        "python3 -c \" …"
+    );
+}
+
+#[test]
+fn a_long_first_line_with_more_lines_stays_within_200_characters_with_the_ellipsis() {
+    let command = format!("{}\nprint(1)", "x".repeat(500));
+    let detail = shell_detail(&command);
+    assert_eq!(detail.chars().count(), 200);
+    assert!(detail.ends_with(" …"), "{detail}");
 }
 
 #[test]

@@ -590,7 +590,7 @@
           "id": "yAoHM5OdNPcHaWnblCGSHWAn0iFAL7ex",
           "name": "shell",
           "label": "Ran",
-          "detail": "python3 -c \"",
+          "detail": "python3 -c \" …",
           "added": null,
           "removed": null,
           "arguments": "{\"command\":\"python3 -c \\\"\\nimport sys\\nsys.path.insert(0, '.')\\nfrom ab_factorial import factorial\\nexpected = 3041409320171337804361260816698239952160766024608025342917333759812491353536000000\\ngot = factorial(50)\\nprint('match:', got == expected)\\nprint('expected:', expected)\\nprint('got:     ', got)\\nimport math\\nprint('math:    ', math.factorial(50))\\nprint('len exp:', len(str(expected)), 'len got:', len(str(got)))\\n\\\"\"}"
@@ -616,7 +616,7 @@
         "id": "yAoHM5OdNPcHaWnblCGSHWAn0iFAL7ex",
         "name": "shell",
         "label": "Ran",
-        "detail": "python3 -c \"",
+        "detail": "python3 -c \" …",
         "added": null,
         "removed": null,
         "arguments": "{\"command\":\"python3 -c \\\"\\nimport sys\\nsys.path.insert(0, '.')\\nfrom ab_factorial import factorial\\nexpected = 3041409320171337804361260816698239952160766024608025342917333759812491353536000000\\ngot = factorial(50)\\nprint('match:', got == expected)\\nprint('expected:', expected)\\nprint('got:     ', got)\\nimport math\\nprint('math:    ', math.factorial(50))\\nprint('len exp:', len(str(expected)), 'len got:', len(str(got)))\\n\\\"\"}"

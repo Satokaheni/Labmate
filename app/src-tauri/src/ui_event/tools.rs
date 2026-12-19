@@ -60,13 +60,7 @@ fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, Stri
         ),
         "find_symbol" => ("Searched", str_of(args, "name")),
         "glob" | "grep" => ("Searched", str_of(args, "pattern")),
-        "shell" => (
-            "Ran",
-            clip(
-                str_of(args, "command").lines().next().unwrap_or(""),
-                DETAIL_CAP,
-            ),
-        ),
+        "shell" => ("Ran", shell_detail(&str_of(args, "command"))),
         "run_tests" => ("Ran tests", path()),
         "web_search" => ("Searched the web", str_of(args, "query")),
         "web_fetch" => ("Fetched", str_of(args, "url")),
@@ -74,6 +68,19 @@ fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, Stri
         other => return (other.to_string(), String::new()),
     };
     (label.to_string(), clip(&detail, DETAIL_CAP))
+}
+
+/// A shell command's first line. When more non-blank lines follow, ` …` is added, so a script
+/// does not look like a one-line command. The result is at most `DETAIL_CAP` characters.
+fn shell_detail(command: &str) -> String {
+    let mut lines = command.lines();
+    let first = lines.next().unwrap_or("");
+    let more = lines.any(|line| !line.trim().is_empty());
+    if more {
+        format!("{} …", clip(first, DETAIL_CAP - 2))
+    } else {
+        clip(first, DETAIL_CAP)
+    }
 }
 
 /// A path inside the workspace is shown relative to it, the workspace itself as `.`. Any other

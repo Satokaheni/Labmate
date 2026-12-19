@@ -83,11 +83,6 @@ fn between(bytes: &[u8]) -> Option<&[u8]> {
     Some(&rest[..end])
 }
 
-/// The text between the markers, or `None` when either is missing or the text is not UTF-8.
-pub fn between_markers(text: &str) -> Option<&str> {
-    std::str::from_utf8(between(text.as_bytes())?).ok()
-}
-
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }

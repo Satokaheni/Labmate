@@ -179,12 +179,9 @@ fn ask(app: &AppHandle, sessions: Sessions) {
             "Keep running".into(),
         ))
         .show(move |stop| {
-            // The stop is marked before the question is cleared, so a close in between waits
-            // rather than asking again.
-            if stop {
-                begin_stop(&handle, sessions, true);
-            }
-            handle.state::<Quit>().asking.store(false, Ordering::SeqCst);
+            settle(&handle.state::<Quit>(), stop, || {
+                begin_stop(&handle, sessions, true)
+            });
         });
 }
 
@@ -206,6 +203,15 @@ fn begin_stop(app: &AppHandle, sessions: Sessions, then_exit: bool) {
             handle.exit(0);
         }
     });
+}
+
+/// Records the answer to the question. "Stop and quit" starts the stop first, and only then is the
+/// question cleared, so a close in between waits rather than asking again.
+fn settle(quit: &Quit, stop: bool, stop_action: impl FnOnce()) {
+    if stop {
+        stop_action();
+    }
+    quit.asking.store(false, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -241,16 +247,39 @@ mod tests {
     }
 
     #[test]
-    fn keep_running_leaves_the_next_request_to_ask_again() {
-        // The answer "Keep running" clears the question and changes nothing else: the stage stays
-        // Running, so a later close or quit asks again rather than waiting.
+    fn keep_running_clears_the_question_and_starts_no_stop() {
         let quit = Quit::default();
         quit.asking.store(true, Ordering::SeqCst);
-        quit.asking.store(false, Ordering::SeqCst);
+        let mut stopped = false;
+        settle(&quit, false, || stopped = true);
+        assert!(!stopped);
+        assert!(!quit.asking.load(Ordering::SeqCst));
         assert_eq!(quit.stage(), Stage::Running);
+        // The next close or quit asks again.
         assert_eq!(
             decide(quit.stage(), quit.asking.load(Ordering::SeqCst), true),
             Action::Ask
+        );
+    }
+
+    #[test]
+    fn stop_and_quit_starts_the_stop_while_the_question_is_still_open() {
+        let quit = Quit::default();
+        quit.asking.store(true, Ordering::SeqCst);
+        let mut asking_during_stop = None;
+        settle(&quit, true, || {
+            asking_during_stop = Some(quit.asking.load(Ordering::SeqCst));
+            quit.set_stage(Stage::Stopping);
+        });
+        assert_eq!(
+            asking_during_stop,
+            Some(true),
+            "the stop runs before the question clears"
+        );
+        assert!(!quit.asking.load(Ordering::SeqCst));
+        assert_eq!(
+            decide(quit.stage(), quit.asking.load(Ordering::SeqCst), true),
+            Action::Wait
         );
     }
 

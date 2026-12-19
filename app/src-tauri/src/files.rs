@@ -1,9 +1,9 @@
 //! The `@`-file picker's search: the files of a workspace that a query's letters match, best
 //! first. Walks the folder with `ignore`, so the workspace's own `.gitignore` is respected, and
-//! hidden files are skipped. Symlinks are not followed. The `.gitignore` files of parent folders
-//! apply too (a repo's root ignores still count from a subfolder). If they leave nothing at all,
-//! the walk is repeated without them, so a parent ignore that hides the whole workspace cannot
-//! empty the picker.
+//! hidden files are skipped. Symlinks are not followed. Inside a git repo, the `.gitignore` files
+//! of the folders above the workspace apply too, as git's do. If the first walk finds nothing,
+//! a second walk reads the workspace's own `.gitignore` only, so a parent ignore that hides the
+//! whole workspace cannot leave the picker empty.
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -22,20 +22,26 @@ pub const MAX_RESULTS: usize = 20;
 /// Relative paths, `/`-separated, best match first. An empty query gives the most recently
 /// changed files.
 pub fn search(workspace: &Path, query: &str) -> Vec<String> {
-    search_limited(workspace, query, MAX_ENTRIES, MAX_TIME)
+    search_limited(workspace, query, MAX_ENTRIES, MAX_TIME / 2, MAX_TIME / 2)
 }
 
-/// `search` with its limits given: at most `entries` entries, and at most `time` of walking.
+/// `search` with its limits given. The first walk may take `first` of time. Only if it finds
+/// nothing does the second walk run, with its own `second`; it ignores the parent folders'
+/// `.gitignore` files, so a parent ignore that hides the whole workspace cannot leave the picker
+/// empty. `search` gives each walk half of the second.
 pub fn search_limited(
     workspace: &Path,
     query: &str,
     entries: usize,
-    time: Duration,
+    first: Duration,
+    second: Duration,
 ) -> Vec<String> {
-    let deadline = Instant::now() + time;
-    let mut files = walk(workspace, entries, deadline, true);
+    // Parent rules apply only inside a repo, as git's do: a repo's root ignores count from a
+    // subfolder, and a folder outside any repo reads only its own `.gitignore`.
+    let in_repo = workspace.ancestors().any(|p| p.join(".git").exists());
+    let mut files = walk(workspace, entries, Instant::now() + first, in_repo);
     if files.is_empty() {
-        files = walk(workspace, entries, deadline, false);
+        files = walk(workspace, entries, Instant::now() + second, false);
     }
     if query.trim().is_empty() {
         let mut dated: Vec<(SystemTime, String)> = files;
@@ -93,15 +99,15 @@ fn walk(
     workspace: &Path,
     entries: usize,
     deadline: Instant,
-    parents: bool,
+    repo_rules: bool,
 ) -> Vec<(SystemTime, String)> {
     let mut out = Vec::new();
     let walker = WalkBuilder::new(workspace)
         .follow_links(false)
-        // A chat's folder need not be a git repo, and its own .gitignore still applies.
-        .require_git(false)
-        // Whether the .gitignore files of the folders above the workspace apply too.
-        .parents(parents)
+        // The workspace's own .gitignore applies even outside a git repo. Git's rules for
+        // folders above it (the repo's root ignores) apply only when it is inside a repo.
+        .require_git(repo_rules)
+        .parents(repo_rules)
         .build();
     for (seen, entry) in walker.flatten().filter(|e| e.depth() > 0).enumerate() {
         if seen >= entries || Instant::now() >= deadline {
@@ -213,7 +219,10 @@ mod tests {
         let names: Vec<String> = (0..10).map(|i| format!("g{i}.txt")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let dir = tree(&refs);
-        assert_eq!(search_limited(dir.path(), "g", 4, MAX_TIME).len(), 4);
+        assert_eq!(
+            search_limited(dir.path(), "g", 4, MAX_TIME, Duration::ZERO).len(),
+            4
+        );
     }
 
     #[test]
@@ -246,16 +255,18 @@ mod tests {
         let names: Vec<String> = (0..10).map(|i| format!("d{i}/f.txt")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let dir = tree(&refs);
-        let got = search_limited(dir.path(), "", 4, MAX_TIME);
+        let got = search_limited(dir.path(), "", 4, MAX_TIME, Duration::ZERO);
         assert!(got.len() <= 2, "{got:?}");
     }
 
     #[test]
     fn the_walk_stops_when_its_time_is_up() {
         let dir = tree(&["a.txt", "b.txt", "c.txt"]);
-        assert!(search_limited(dir.path(), "", MAX_ENTRIES, Duration::ZERO).is_empty());
+        assert!(
+            search_limited(dir.path(), "", MAX_ENTRIES, Duration::ZERO, Duration::ZERO).is_empty()
+        );
         assert_eq!(
-            search_limited(dir.path(), "", MAX_ENTRIES, MAX_TIME).len(),
+            search_limited(dir.path(), "", MAX_ENTRIES, MAX_TIME, Duration::ZERO).len(),
             3
         );
     }
@@ -267,7 +278,56 @@ mod tests {
             "app/src-tauri/target/debug/build.rs",
         ]);
         fs::write(dir.path().join(".gitignore"), "target/\n").unwrap();
+        // The root's ignores count inside a repo, so the root is one.
+        fs::create_dir(dir.path().join(".git")).unwrap();
         let sub = dir.path().join("app/src-tauri");
         assert_eq!(search(&sub, ""), vec!["src/main.rs"]);
+    }
+
+    #[test]
+    fn a_parent_star_with_a_negation_still_lists_the_workspace() {
+        // With and without the workspace's own .git: a parent `*` must not hide its files.
+        for with_git in [false, true] {
+            let root = tree(&["ws/.env.example", "ws/src/main.rs", "ws/README.md"]);
+            fs::write(root.path().join(".gitignore"), "*\n").unwrap();
+            fs::write(root.path().join("ws/.gitignore"), "!.env.example\n").unwrap();
+            if with_git {
+                fs::create_dir(root.path().join("ws/.git")).unwrap();
+            }
+            let hits = search(&root.path().join("ws"), "");
+            assert!(
+                hits.contains(&"src/main.rs".to_string()),
+                "git {with_git}: {hits:?}"
+            );
+            assert!(
+                hits.contains(&"README.md".to_string()),
+                "git {with_git}: {hits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_walk_given_no_time_leaves_the_second_to_find_the_files() {
+        let dir = tree(&["a.txt", "b.txt"]);
+        let hits = search_limited(dir.path(), "", MAX_ENTRIES, Duration::ZERO, MAX_TIME);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+    }
+
+    #[test]
+    fn a_repo_root_target_rule_applies_whether_git_is_a_folder_or_a_file() {
+        for git_is_file in [false, true] {
+            let dir = tree(&[
+                "app/src-tauri/src/main.rs",
+                "app/src-tauri/target/debug/build.rs",
+            ]);
+            fs::write(dir.path().join(".gitignore"), "target/\n").unwrap();
+            if git_is_file {
+                fs::write(dir.path().join(".git"), "gitdir: /nowhere\n").unwrap();
+            } else {
+                fs::create_dir(dir.path().join(".git")).unwrap();
+            }
+            let hits = search(&dir.path().join("app/src-tauri"), "");
+            assert_eq!(hits, vec!["src/main.rs"], "git as file: {git_is_file}");
+        }
     }
 }

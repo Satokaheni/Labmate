@@ -98,9 +98,13 @@ fn an_empty_or_unmarked_result_changes_nothing() {
 
 #[test]
 fn markers_are_parsed_out_of_a_noisy_start_up() {
+    // Text before the start marker and after the end marker is ignored, so PATH comes only from
+    // between the markers.
     let noisy = format!("welcome!\nWarning: slow\n{BEGIN}PATH=/a:/b\0{END}\nbye\n");
-    assert_eq!(between_markers(&noisy), Some("PATH=/a:/b\0"));
-    assert_eq!(between_markers("no markers here"), None);
+    let set = decide(false, &noisy, &[pair("PATH", "/usr/bin")]);
+    assert_eq!(get(&set, "PATH"), Some("/a:/b:/usr/bin"));
+    // A start-up without the markers changes nothing.
+    assert!(decide(false, "PATH=/x\0", &[pair("PATH", "/usr/bin")]).is_empty());
 }
 
 #[test]
