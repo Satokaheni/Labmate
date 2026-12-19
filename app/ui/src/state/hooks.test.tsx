@@ -88,3 +88,35 @@ describe('kept fresh chats in the view', () => {
     expect(screen.getByTestId('kept').textContent).toBe('/work');
   });
 });
+
+describe('kept fresh chats order', () => {
+  it('the newest kept fresh chat is listed first', async () => {
+    let store: Store | null = null;
+    function Grab() {
+      store = useStore();
+      return null;
+    }
+    function Order() {
+      const kept = useFreshChats();
+      return <span data-testid="order">{kept.map((f) => f.workspace).join(',')}</span>;
+    }
+    const api = createReplayApi({ spec: null, wait: async () => {} });
+    render(
+      <ApiProvider api={api}>
+        <StoreProvider>
+          <Grab />
+          <Order />
+        </StoreProvider>
+      </ApiProvider>,
+    );
+    await waitFor(() => expect(store).not.toBeNull());
+    act(() => {
+      store!.newChat('/a');
+      store!.setDraft('one');
+      store!.newChat('/b');
+      store!.setDraft('two');
+      store!.newChat('/c');
+    });
+    expect(screen.getByTestId('order').textContent).toBe('/b,/a');
+  });
+});

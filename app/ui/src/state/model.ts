@@ -13,6 +13,8 @@ export interface FreshChat {
   draft: string;
   pending: string | null;
   error: string | null;
+  /** Sends that came while the chat was starting, in order. They move to the chat when it starts. */
+  queue: string[];
 }
 
 /** What is on screen: a chat, or a fresh chat (by its token). */

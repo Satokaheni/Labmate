@@ -157,13 +157,15 @@ describe('replaying a recorded run live', () => {
   it('an event is stamped with the time it is played, not the time recorded', async () => {
     const { api, clock } = clocked('stream&rate=1000');
     await api.bootstrap();
-    let playedAt = 0;
+    // The events are read after the run, not in the callback: a failed check inside it would not fail the test.
+    const seen: Array<{ type: string; at: number; now: number }> = [];
     await api.attachRun('conv-stream', (batch) => {
-      if (batch[0].event.type === 'turn_started') playedAt = clock() / 1000;
-      if (batch[0].event.type === 'turn_started') expect(batch[0].at).toBe(playedAt);
+      for (const e of batch) seen.push({ type: e.event.type, at: e.at, now: clock() / 1000 });
     });
     await tick();
-    expect(playedAt).toBeGreaterThan(1000);
+    const started = seen.find((s) => s.type === 'turn_started');
+    expect(started).toBeDefined();
+    expect(started!.at).toBe(started!.now);
   });
 
   it('stopping cancels the playback and stores the turn as cancelled', async () => {
@@ -174,7 +176,7 @@ describe('replaying a recorded run live', () => {
     await api.stopRun('conv-stream');
     await tick();
     expect(got.some((e) => e.event.type === 'ended' && e.event.status === 'cancelled')).toBe(true);
-    expect(got.at(-1)?.event).toEqual({ type: 'run_closed', saved: false });
+    expect(got.at(-1)?.event).toEqual({ type: 'run_closed', saved: true });
     const view = await api.openConversation('conv-stream');
     expect(view.events.some((e: UiEnvelope) => e.event.type === 'ended' && e.event.status === 'cancelled')).toBe(true);
   });
@@ -205,6 +207,79 @@ describe('an approval in replay', () => {
     expect(await api.stopRun('conv-approval')).toBe(true);
     await tick();
     expect(got.at(-1)?.event.type).toBe('run_closed');
+  });
+});
+
+describe('approval replay', () => {
+  const ends = (got: UiEnvelope[]) => got.filter((e) => e.event.type === 'ended');
+  const answers = (got: UiEnvelope[]) => got.filter((e) => e.event.type === 'approval_answered');
+
+  it('each event gets the next seq of its turn as it plays, and the stored turn has the same numbers', async () => {
+    const { api } = clocked('stream&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-stream', (batch) => got.push(...batch));
+    await tick();
+    const numbered = got.filter((e) => e.seq !== null).map((e) => e.seq);
+    expect(numbered).toEqual(numbered.map((_, i) => i + 1));
+    const view = await api.openConversation('conv-stream');
+    const stored = view.events.filter((e: UiEnvelope) => e.session === got[0].session);
+    expect(stored.map((e: UiEnvelope) => e.seq)).toEqual(numbered);
+  });
+
+  it('a recorded answer carries the user choice, and no second answer is added', async () => {
+    const { api } = clocked('approval&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-approval', (batch) => got.push(...batch));
+    await tick();
+    await api.answerApproval('conv-approval', 'call-3', 'a command', 'reject');
+    await tick();
+    expect(answers(got)).toHaveLength(1);
+    expect(answers(got)[0].event).toMatchObject({ type: 'approval_answered', answer: 'reject' });
+  });
+
+  it('allowing the question plays on: the tool is done ok, the model says so, and the turn ends done', async () => {
+    const { api } = clocked('approval&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-approval', (batch) => got.push(...batch));
+    await tick();
+    await api.answerApproval('conv-approval', 'call-3', 'a command', 'allow_once');
+    await tick();
+    const after = got.slice(got.findIndex((e) => e.event.type === 'approval_answered') + 1).map((e) => e.event.type);
+    expect(after).toEqual(['tool_done', 'model_reply', 'ended', 'run_closed']);
+    expect(got.slice(got.findIndex((e) => e.event.type === 'approval_answered')).find((e) => e.event.type === 'tool_done')?.event).toMatchObject({ type: 'tool_done', id: 'call-3', ok: true });
+    expect(ends(got).at(-1)?.event).toMatchObject({ type: 'ended', status: 'done' });
+    expect(got.at(-1)?.event).toEqual({ type: 'run_closed', saved: true });
+  });
+
+  it('rejecting the question plays on to a refused tool and a turn that ends done, with no reply', async () => {
+    const { api } = clocked('approval&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-approval', (batch) => got.push(...batch));
+    await tick();
+    await api.answerApproval('conv-approval', 'call-3', 'a command', 'reject');
+    await tick();
+    const after = got.slice(got.findIndex((e) => e.event.type === 'approval_answered') + 1).map((e) => e.event.type);
+    expect(after).toEqual(['tool_done', 'ended', 'run_closed']);
+    expect(got.slice(got.findIndex((e) => e.event.type === 'approval_answered')).find((e) => e.event.type === 'tool_done')?.event).toMatchObject({ type: 'tool_done', ok: false });
+    expect(ends(got).at(-1)?.event).toMatchObject({ type: 'ended', status: 'done' });
+  });
+
+  it('stopping after the turn has ended adds no second end', async () => {
+    const { api } = clocked('approval&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-approval', (batch) => got.push(...batch));
+    await tick();
+    await api.answerApproval('conv-approval', 'call-3', 'a command', 'allow_once');
+    await tick();
+    // The turn has ended and its close is what is left: a stop now does not end it again.
+    await api.stopRun('conv-approval');
+    await tick();
+    expect(ends(got)).toHaveLength(1);
   });
 });
 

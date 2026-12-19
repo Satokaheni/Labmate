@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ConversationView } from '../bindings/ConversationView';
 import { ev, ended, harness, settle, turnStarted, viewOf } from './storeHarness';
 
 describe('a fresh chat the user leaves', () => {
@@ -121,11 +122,14 @@ describe('a fresh chat the user leaves', () => {
 describe('a chat the engine will not attach to', () => {
   it('a refused attach stops the running flag, drops the card, and reads the chat again', async () => {
     const id = 'c1';
-    const h = harness({ running: [id], views: { c1: viewOf(id) }, refuseAttach: true });
+    // The view is read through a getter, so each read of the chat is counted: a reload is a second read.
+    let reads = 0;
+    const h = harness({ running: [id], views: { get c1() { reads++; return viewOf(id); } }, refuseAttach: true });
     await h.store.start();
     await settle();
     const chat = h.store.getState().chats[id];
-    expect(chat).toMatchObject({ running: false, approval: undefined, error: 'NotRunning' });
+    expect(chat).toMatchObject({ running: false, approval: undefined, error: null });
+    expect(reads).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -194,6 +198,9 @@ describe('a deleted chat', () => {
     await h.store.start();
     await settle();
     const onEvents = h.attaches[0].onEvents;
+    // The run ends first: a delete waits for a run in flight.
+    onEvents([ev(id, { type: 'run_closed', saved: true } as never)]);
+    h.frames.run();
     await h.store.remove(id);
     onEvents([ev(id, turnStarted(), { seq: null })]);
     h.frames.run();
@@ -261,5 +268,139 @@ describe('a queued message going out', () => {
     await settle();
     expect(h.sends).toHaveLength(2);
     expect(h.store.getState().chats[id].draft).toBe('typed');
+  });
+});
+
+// ---- round 3: nothing typed is lost, reads and attaches that are over do nothing
+
+const unreadable = (id: string) =>
+  viewOf(id, [ev(id, turnStarted(), { session: 's1' }), ev(id, { type: 'incomplete' }, { session: 's1' })]);
+
+describe('round 3 store rules', () => {
+  it('starting a fresh chat refreshes the chat list', async () => {
+    const h = harness();
+    await h.store.start();
+    const before = h.calls.lists;
+    h.store.newChat('/work');
+    const sending = h.store.send('first');
+    h.sends[0].resolve({ conversation: 'c7', session: 's7', turn: 1 });
+    await sending;
+    await settle();
+    expect(h.calls.lists).toBeGreaterThan(before);
+  });
+
+  it('a draft typed while a fresh chat starts moves with it into the chat it becomes', async () => {
+    const h = harness();
+    await h.store.start();
+    h.store.newChat('/work');
+    const sending = h.store.send('first');
+    h.store.setDraft('typing the next one');
+    h.sends[0].resolve({ conversation: 'c7', session: 's7', turn: 1 });
+    await sending;
+    await settle();
+    expect(h.store.getState().chats.c7.draft).toBe('typing the next one');
+  });
+
+  it('a send to a chat still loading shows its line before the load answers, and is sent once', async () => {
+    const h = harness({ listed: ['c2'], manualOpen: true });
+    await h.store.start();
+    h.store.openChat('c2');
+    void h.store.send('hello');
+    await settle();
+    expect(h.store.getState().chats.c2.pending).toBe('hello');
+    h.opens[0].resolve(viewOf('c2'));
+    // The engine's reply to the send is not part of this test: the send is only counted.
+    await settle();
+    expect(h.sends).toHaveLength(1);
+  });
+
+  it('a second send while the first starts waits behind it, and a failed start gives both back', async () => {
+    const h = harness();
+    await h.store.start();
+    h.store.newChat('/work');
+    const first = h.store.send('first');
+    const second = h.store.send('second');
+    await settle();
+    h.sends[0].reject(new Error('The engine said no.'));
+    await first;
+    await second;
+    await settle();
+    expect(Object.values(h.store.getState().fresh)[0]?.draft).toBe('first\n\nsecond');
+  });
+
+  it('a failed load keeps the events that came meanwhile, and the next open applies them', async () => {
+    // Reads: 1 starts the chat, 2 and 3 fail (the reload, then its retry), 4 succeeds.
+    let reads = 0;
+    const view = unreadable('c1');
+    const views = {
+      get c1() {
+        reads++;
+        return reads === 2 || reads === 3 ? undefined : view;
+      },
+    } as Record<string, ConversationView>;
+    const h = harness({ running: ['c1'], views });
+    await h.store.start();
+    await settle();
+    // Queued before the reload, so it is delivered while the chat is not loaded.
+    h.attaches[0].onEvents([ev('c1', turnStarted('first'), { session: 's2' })]);
+    h.store.openChat('c1');
+    await settle();
+    h.frames.run();
+    await settle();
+    h.store.openChat('c1');
+    await settle();
+    expect(h.store.getState().chats.c1.turns.some((t) => t.goal === 'first')).toBe(true);
+  });
+
+  it('a chat that could not be read is read again when it is opened, and keeps the draft typed in it', async () => {
+    let reads = 0;
+    const view = unreadable('c1');
+    const views = {
+      get c1() {
+        reads++;
+        return view;
+      },
+    } as Record<string, ConversationView>;
+    const h = harness({ running: ['c1'], views });
+    await h.store.start();
+    await settle();
+    h.store.setDraft('keep me');
+    const before = reads;
+    h.store.openChat('c1');
+    await settle();
+    expect(reads).toBeGreaterThan(before);
+    expect(h.store.getState().chats.c1.draft).toBe('keep me');
+  });
+
+  it('an attach from before a reload delivers nothing', async () => {
+    const h = harness({ running: ['c1'], views: { c1: unreadable('c1') } });
+    await h.store.start();
+    await settle();
+    h.store.openChat('c1');
+    await settle();
+    h.attaches[0].onEvents([ev('c1', turnStarted('old'), { session: 'old' })]);
+    h.frames.run();
+    await settle();
+    expect(h.store.getState().chats.c1.turns.some((t) => t.goal === 'old')).toBe(false);
+  });
+
+  it('a reload attaches the run again', async () => {
+    const h = harness({ running: ['c1'], views: { c1: unreadable('c1') } });
+    await h.store.start();
+    await settle();
+    h.store.openChat('c1');
+    await settle();
+    expect(h.attaches).toHaveLength(2);
+  });
+
+  it('a chat deleted while its load is in flight does not come back when the load answers', async () => {
+    const h = harness({ listed: ['c2'], manualOpen: true });
+    await h.store.start();
+    h.store.openChat('c2');
+    await settle();
+    await h.store.remove('c2');
+    h.opens[0].resolve(viewOf('c2'));
+    await settle();
+    expect(h.store.getState().chats.c2).toBeUndefined();
   });
 });

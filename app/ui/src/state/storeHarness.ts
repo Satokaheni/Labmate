@@ -55,6 +55,8 @@ export interface HarnessOptions {
   failFirstSave?: boolean;
   /** The first bootstrap fails. */
   failFirstBoot?: boolean;
+  /** Chats in the list that are not running. */
+  listed?: string[];
 }
 
 export function harness(opts: HarnessOptions = {}) {
@@ -66,6 +68,7 @@ export function harness(opts: HarnessOptions = {}) {
   const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0 };
   const views = opts.views ?? {};
   const boot = bootstrapWith(opts.running ?? [], opts.settings);
+  for (const id of opts.listed ?? []) boot.conversations.push({ id, title: id, workspace: '/w', workspace_exists: true, model: 'm1', updated_at: 0, turns: 0 });
   let openFailures = opts.failOpens ?? 0;
   let saveFailures = opts.failFirstSave ? 1 : 0;
   let bootFailures = opts.failFirstBoot ? 1 : 0;
@@ -137,5 +140,3 @@ export function viewOf(id: string, events: UiEnvelope[] = []): ConversationView 
 export function shown(chat: Chat) {
   return { turns: chat.turns.map(({ saved: _saved, ...t }) => t), approval: chat.approval };
 }
-
-// ---- start

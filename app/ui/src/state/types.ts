@@ -7,7 +7,7 @@ import type { Facts } from '../bindings/Facts';
  * drafting: the model is writing the call. waiting: the reply lists it, it has not started.
  * skipped: the turn ended before it ran.
  */
-export type ToolState = 'drafting' | 'waiting' | 'running' | 'ok' | 'error' | 'skipped';
+export type ToolState = 'drafting' | 'waiting' | 'running' | 'ok' | 'error' | 'skipped' | 'unfinished';
 
 export type Step =
   | { kind: 'think'; text: string; ms?: number; live: boolean }

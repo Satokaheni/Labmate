@@ -5,7 +5,7 @@ import type { Core } from './core';
 import type { OpenChat } from './model';
 import type { Loading } from './loading';
 import { emptyChat } from './types';
-import { errorText, restoreDraft, runDefaults } from './helpers';
+import { errorText, runDefaults } from './helpers';
 import { afterRunClosed } from './queue';
 
 export interface Sending {
@@ -14,56 +14,71 @@ export interface Sending {
   answer(callId: string, answer: AnswerChoice): Promise<void>;
 }
 
+/** The text and what was queued behind it come back: the draft gets them in order, above what is typed. */
+function gather(text: string, queue: string[], draft: string) {
+  return afterRunClosed({ queue: [text, ...queue], draft }, undefined);
+}
+
 export function createSending(core: Core, loading: Loading): Sending {
   const starting = new Map<number, Promise<string>>();
 
-  function failChat(id: string, text: string, e: unknown, user: boolean, wasRunning: boolean) {
+  /** A send that could not go. `restoreRunning` is the running flag from before the send; undefined keeps the current one. */
+  function failChat(id: string, text: string, e: unknown, restoreRunning?: boolean) {
     core.patchChat(id, (c) => {
-      if (!user) {
-        // A queued message that could not go: the queue is gathered into the draft, as any other ending.
-        const step = afterRunClosed({ queue: [text, ...c.queue], draft: c.draft }, undefined);
-        return { ...c, pending: null, running: wasRunning, queue: step.queue, draft: step.draft, error: errorText(e) };
-      }
-      return { ...c, pending: null, running: wasRunning, draft: restoreDraft(text, c.draft), error: errorText(e) };
+      const step = gather(text, c.queue, c.draft);
+      return { ...c, pending: null, running: restoreRunning ?? c.running, queue: step.queue, draft: step.draft, error: errorText(e) };
     });
   }
 
   async function sendTo(id: string, text: string, user: boolean): Promise<void> {
-    const wasRunning = (core.state().chats[id] ?? emptyChat(id)).running;
+    const loaded = core.metaOf(id).loaded;
+    // A chat still loading shows the line at once, before the wait.
+    if (!loaded) core.patchChat(id, (c) => ({ ...c, pending: text }));
     try {
-      // A loaded chat sends at once; a chat still loading waits for its stored events first.
-      if (!core.metaOf(id).loaded) await loading.ensureLoaded(id);
+      if (!loaded) await loading.ensureLoaded(id);
     } catch (e) {
-      failChat(id, text, e, user, wasRunning);
+      failChat(id, text, e);
       return;
     }
     if (core.isGone(id)) return;
+    const cur = core.state().chats[id] ?? emptyChat(id);
+    // A run that started while this waited (a second send, say) takes the text as its next message.
+    if (user && cur.running) {
+      core.patchChat(id, (c) => ({
+        ...c,
+        pending: c.pending === text ? null : c.pending,
+        queue: [...c.queue, text],
+        draft: c.draft.trim() === text.trim() ? '' : c.draft,
+      }));
+      return;
+    }
     const workspace = core.state().list.find((c) => c.id === id)?.workspace ?? '';
-    core.patchChat(id, (c) => ({ ...c, pending: text, error: null, running: true, draft: user ? '' : c.draft }));
+    core.patchChat(id, (c) => ({
+      ...c,
+      pending: text,
+      error: null,
+      running: true,
+      draft: user && c.draft.trim() === text.trim() ? '' : c.draft,
+    }));
     try {
       await core.api.sendMessage({ conversation: id, workspace, goal: text, ...runDefaults(core.state().bootstrap) }, core.onEvents(null));
     } catch (e) {
-      failChat(id, text, e, user, wasRunning);
+      failChat(id, text, e, cur.running);
     }
   }
 
-  /** A fresh chat's send failed: its text and error go to that fresh chat, open or not. `open` does not move. */
+  /** A fresh chat's start failed: its text and the sends queued behind it come back to that fresh chat. */
   function failFresh(token: number, text: string, e: unknown) {
-    core.patchFresh(token, (f) => ({ ...f, pending: null, draft: restoreDraft(text, f.draft), error: errorText(e) }));
+    core.patchFresh(token, (f) => {
+      const step = gather(text, f.queue, f.draft);
+      return { ...f, pending: null, queue: [], draft: step.draft, error: errorText(e) };
+    });
   }
 
   async function sendFresh(token: number, text: string): Promise<void> {
-    const first = starting.get(token);
-    if (first) {
-      // A send while the chat is starting waits for its id. A run that is already going takes it in the queue.
-      const id = await first.catch(() => null);
-      if (id === null) {
-        failFresh(token, text, new Error('The chat could not be started.'));
-      } else if (core.state().chats[id]?.running) {
-        core.patchChat(id, (c) => ({ ...c, queue: [...c.queue, text] }));
-      } else {
-        await sendTo(id, text, true);
-      }
+    if (starting.has(token)) {
+      // The first send's start decides what happens to this one: it waits in the fresh chat's queue.
+      core.patchFresh(token, (f) => ({ ...f, queue: [...f.queue, text] }));
       return;
     }
     const entry = core.state().fresh[token];

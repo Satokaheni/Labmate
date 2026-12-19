@@ -32,7 +32,6 @@ export interface Core {
   forget(id: string): void;
   push(item: Item): void;
   onEvents(token: number | null): OnEvents;
-  newToken(): number;
   refreshList(): Promise<void>;
 }
 

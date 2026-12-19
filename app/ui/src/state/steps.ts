@@ -3,7 +3,7 @@
 // reopened chat end up with the same steps.
 import type { UiEvent } from '../bindings/UiEvent';
 import type { CallView } from '../bindings/CallView';
-import type { Step, Turn } from './types';
+import type { Chat, Step, Turn } from './types';
 import { findLast } from './helpers';
 
 /** The harness's answer tool. It is shown as the answer, never as a row. */
@@ -78,13 +78,34 @@ function guardStep(t: Turn, e: Extract<Event, { type: 'guard' }>): Turn {
 }
 
 /** Calls that never ran or never finished are shown as skipped once the turn has ended. */
+/**
+ * Calls still open when a turn is over: one that never started is `skipped`; one that started and
+ * has no result recorded is `unfinished`.
+ */
 function settleCalls(steps: Step[]): Step[] {
-  return steps.map((s) => (s.kind === 'tool' && (s.state === 'waiting' || s.state === 'running') ? { ...s, state: 'skipped' as const } : s));
+  return steps.map((s) => {
+    if (s.kind !== 'tool') return s;
+    if (s.state === 'waiting') return { ...s, state: 'skipped' as const };
+    if (s.state === 'running') return { ...s, state: 'unfinished' as const };
+    return s;
+  });
+}
+
+/** A turn that is over (its run closed, or the next turn began) settles its open calls. */
+export function settleTurn(t: Turn): Turn {
+  const steps = settleCalls(t.steps);
+  return steps.every((s, i) => s === t.steps[i]) ? t : { ...t, steps };
+}
+
+/** A chat that has no run going settles the open calls of every turn in it. */
+export function settleChat(chat: Chat): Chat {
+  return { ...chat, turns: chat.turns.map(settleTurn) };
 }
 
 const COMPACTION_NOTES: Record<string, string> = {
   trim: 'Older tool results trimmed to make room',
   summary: 'Earlier steps summarised to make room',
+  overflow: "The request was too long for the model's limit, so earlier steps were condensed",
 };
 
 /** The budget's reason in plain words; a reason it does not know is shown as it is. */
@@ -137,7 +158,10 @@ export function turnStep(t: Turn, e: Event): Turn {
       if (e.call.name === FINISH) return t;
       const row: Step = { kind: 'tool', id: e.id, call: e.call, state: 'running' };
       if (!hasTool(t.steps, e.id)) return { ...t, steps: [...t.steps, row] };
-      return { ...t, steps: withTool(t.steps, e.id, () => row) };
+      // The first row still waiting with this id is the one that starts: a repeated id has one row each.
+      const waiting = t.steps.findIndex((s) => s.kind === 'tool' && s.id === e.id && s.state === 'waiting');
+      const at = waiting >= 0 ? waiting : toolIndex(t.steps, e.id);
+      return { ...t, steps: t.steps.map((s, j) => (j === at ? row : s)) };
     }
     case 'tool_done':
       if (!hasTool(t.steps, e.id)) return t;
@@ -158,7 +182,8 @@ export function turnStep(t: Turn, e: Event): Turn {
     case 'compacted':
       return { ...t, steps: [...t.steps, { kind: 'note', text: COMPACTION_NOTES[e.stage] ?? `Compacted (${e.stage}).` }] };
     case 'budget':
-      return { ...t, steps: [...dropStreamed(t.steps), { kind: 'note', text: budgetNote(e.reason) }], answering: false };
+      // A budget stop has no finish answer: a half-streamed one goes, so live and reopened agree.
+      return { ...t, steps: [...dropStreamed(t.steps), { kind: 'note', text: budgetNote(e.reason) }], answer: '', answering: false };
     case 'cancelled':
       return { ...t, steps: dropStreamed(t.steps), answer: '', answering: false };
     case 'restarted':
