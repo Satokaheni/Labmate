@@ -79,6 +79,13 @@ pub fn config_state(dir: &Path, s: &Settings) -> ConfigState {
         Some(m) if models.contains_key(m) => m.clone(),
         _ => cfg.default_model.clone(),
     };
+    if !models.contains_key(&default_model) {
+        let defined: Vec<&str> = models.keys().map(String::as_str).collect();
+        return invalid(format!(
+            "harness.toml's default_model is {default_model}, but models.toml doesn't define it. It defines: {}.",
+            defined.join(", ")
+        ));
+    }
     let default_mode = s
         .mode
         .as_deref()
@@ -278,5 +285,52 @@ mod tests {
                 message: "models.toml defines no models.".into()
             }
         );
+    }
+
+    #[test]
+    fn a_default_model_that_models_toml_does_not_define_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_shipped_config(dir.path());
+        let harness = dir.path().join("harness.toml");
+        let text = fs::read_to_string(&harness).unwrap();
+        fs::write(
+            &harness,
+            text.replace(
+                "default_model = \"qwen38-27b\"",
+                "default_model = \"ghost\"",
+            ),
+        )
+        .unwrap();
+        match config_state(dir.path(), &Settings::default()) {
+            ConfigState::Invalid { message } => {
+                assert_eq!(
+                    message,
+                    "harness.toml's default_model is ghost, but models.toml doesn't define it. It defines: claude-code-haiku, claude-code-opus, gemma4-26b-a4b, qwen38-27b."
+                );
+            }
+            other => panic!("expected invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_setting_that_names_a_defined_model_makes_the_config_ready_again() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_shipped_config(dir.path());
+        let harness = dir.path().join("harness.toml");
+        let text = fs::read_to_string(&harness).unwrap();
+        fs::write(
+            &harness,
+            text.replace(
+                "default_model = \"qwen38-27b\"",
+                "default_model = \"ghost\"",
+            ),
+        )
+        .unwrap();
+        let s = Settings {
+            model: Some("gemma4-26b-a4b".into()),
+            ..Settings::default()
+        };
+        let (_, default_model, _) = ready(dir.path(), &s);
+        assert_eq!(default_model, "gemma4-26b-a4b");
     }
 }

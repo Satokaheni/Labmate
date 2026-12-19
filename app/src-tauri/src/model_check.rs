@@ -24,36 +24,52 @@ pub struct ModelCheck {
     pub detail: String,
 }
 
-/// Checks the model `name` from the config folder `dir`.
+/// Checks the model `name` from the config folder `dir`. The file is read on a blocking thread.
 pub async fn check_named(dir: &Path, name: &str) -> Result<ModelCheck, String> {
-    let models =
-        load_models(&dir.join("models.toml")).map_err(|e| setup_message(&e.to_string()))?;
-    let cfg = models
-        .get(name)
-        .ok_or_else(|| format!("models.toml doesn't define {name}."))?;
-    Ok(check_model(cfg).await)
+    let file = dir.join("models.toml");
+    let wanted = name.to_string();
+    let cfg = tokio::task::spawn_blocking(move || {
+        let models = load_models(&file).map_err(|e| setup_message(&e.to_string()))?;
+        models
+            .get(&wanted)
+            .cloned()
+            .ok_or_else(|| format!("models.toml doesn't define {wanted}."))
+    })
+    .await
+    .map_err(|_| "Labmate stopped part way through.".to_string())??;
+    Ok(check_model(&cfg).await)
 }
 
 pub async fn check_model(cfg: &ModelConfig) -> ModelCheck {
     match cfg.provider {
         Provider::OpenAi => check_http(cfg).await,
-        Provider::ClaudeCli => check_cli(&cfg.cli_command),
+        Provider::ClaudeCli => {
+            let command = cfg.cli_command.clone();
+            tokio::task::spawn_blocking(move || check_cli(&command))
+                .await
+                .unwrap_or_else(|_| ModelCheck {
+                    answers: false,
+                    detail: "Labmate stopped part way through.".into(),
+                })
+        }
     }
 }
 
 async fn check_http(cfg: &ModelConfig) -> ModelCheck {
-    let Some(shown) = display_base(&cfg.base_url) else {
+    let Some(shown) = shown_base(&cfg.base_url) else {
         return ModelCheck {
             answers: false,
             detail: format!(
-                "The base address {} isn't a valid web address.",
-                cfg.base_url
+                "The base_url of {} in models.toml isn't a web address.",
+                cfg.name
             ),
         };
     };
     let client = match reqwest::Client::builder()
         .timeout(LIMIT)
         .connect_timeout(LIMIT)
+        // A redirect would send the request to an address the config does not name.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(client) => client,
@@ -66,28 +82,42 @@ async fn check_http(cfg: &ModelConfig) -> ModelCheck {
     };
     let url = format!("{}/models", cfg.base_url.trim_end_matches('/'));
     let mut request = client.get(&url);
-    if let Auth::ApiKey { value } = &cfg.auth {
-        request = request.bearer_auth(value);
-    } else if let Auth::ApiKeyEnv { var } = &cfg.auth
-        && let Some(value) = std::env::var(var).ok().filter(|v| !v.is_empty())
-    {
-        request = request.bearer_auth(value);
+    let mut unset_note = String::new();
+    match &cfg.auth {
+        Auth::ApiKey { value } => request = request.bearer_auth(value),
+        Auth::ApiKeyEnv { var } => match std::env::var(var).ok().filter(|v| !v.is_empty()) {
+            Some(value) => request = request.bearer_auth(value),
+            None => {
+                // Named only when it looks like a variable name, so a stray value is never echoed.
+                unset_note = if looks_like_variable(var) {
+                    format!(" The variable {var} isn't set, so no key was sent.")
+                } else {
+                    " The variable for the key isn't set, so no key was sent.".to_string()
+                };
+            }
+        },
+        Auth::None => {}
     }
     match request.send().await {
         Ok(_) => ModelCheck {
             answers: true,
-            detail: format!("Answers at {shown}."),
+            detail: format!("Answers at {shown}.{unset_note}"),
         },
-        Err(_) => {
-            let tunnel = Url::parse(&cfg.base_url)
-                .map(|u| is_loopback(&u))
-                .unwrap_or(false);
-            let hint = if tunnel { " Is the tunnel up?" } else { "" };
-            ModelCheck {
-                answers: false,
-                detail: format!("Nothing answers at {shown}.{hint}"),
-            }
-        }
+        // A key that cannot go in a header is refused before any request is made.
+        Err(e) if e.is_builder() => ModelCheck {
+            answers: false,
+            detail: format!(
+                "Labmate can't send the key for {} in models.toml, so its value isn't a valid header.",
+                cfg.name
+            ),
+        },
+        Err(_) => ModelCheck {
+            answers: false,
+            detail: format!(
+                "Nothing answers at {shown}.{}{unset_note}",
+                tunnel_hint(&cfg.base_url)
+            ),
+        },
     }
 }
 
@@ -106,12 +136,38 @@ fn check_cli(command: &str) -> ModelCheck {
     }
 }
 
-/// The base address without any user name or password, for showing.
-fn display_base(raw: &str) -> Option<String> {
-    let mut url = Url::parse(raw).ok()?;
-    let _ = url.set_username("");
-    let _ = url.set_password(None);
-    Some(url.to_string().trim_end_matches('/').to_string())
+/// The extra sentence for a model that does not answer: the tunnel is named only for a loopback
+/// address, since only then does a tunnel stand in front of it.
+fn tunnel_hint(base_url: &str) -> &'static str {
+    let loopback = Url::parse(base_url)
+        .map(|u| is_loopback(&u))
+        .unwrap_or(false);
+    if loopback { " Is the tunnel up?" } else { "" }
+}
+
+/// The address to show: scheme, host, port and path. Anything else in it (a user name, a
+/// password, a query, a fragment) is left out. `None` when it is not an http(s) address with a
+/// host, since such a value may be a key pasted in by mistake.
+fn shown_base(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?;
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    Some(format!(
+        "{}://{host}{port}{}",
+        url.scheme(),
+        url.path().trim_end_matches('/')
+    ))
+}
+
+/// Whether a name is a plain variable name: letters, digits and underscores, not starting with a
+/// digit.
+fn looks_like_variable(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 /// Whether `command` names an executable in one of the folders of `path_var`. A command with a
@@ -207,12 +263,17 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_remote_host_that_does_not_answer_gets_no_tunnel_hint() {
-        // Reserved TEST-NET address: nothing answers, and it is not loopback.
-        let check = check_model(&openai("http://192.0.2.1:9/v1", "")).await;
-        assert!(!check.answers);
-        assert_eq!(check.detail, "Nothing answers at http://192.0.2.1:9/v1.");
+    #[test]
+    fn only_a_loopback_address_gets_the_tunnel_hint() {
+        assert_eq!(
+            tunnel_hint("http://127.0.0.1:18000/v1"),
+            " Is the tunnel up?"
+        );
+        assert_eq!(
+            tunnel_hint("http://localhost:8000/v1"),
+            " Is the tunnel up?"
+        );
+        assert_eq!(tunnel_hint("https://api.example.org/v1"), "");
     }
 
     #[tokio::test]
@@ -291,5 +352,93 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("models.toml"), "").unwrap();
         assert!(check_named(dir.path(), "nope").await.is_err());
+    }
+
+    /// Reads a model config's `base_url` from a `models.toml` line, to test what is shown.
+    fn with_base(base: &str) -> ModelConfig {
+        model(&format!(
+            "provider = \"openai\"\nbase_url = \"{base}\"\ncontext_window = 8192"
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_base_url_that_is_not_a_web_address_is_not_shown() {
+        // Each of these is what a key pasted on the wrong line, or a credential, looks like.
+        for raw in [
+            "sk-SECRET-KEY",
+            "https://user:sk-SECRET@exa mple.org/v1",
+            "user:sk-SECRET@host/v1",
+        ] {
+            let check = check_model(&with_base(raw)).await;
+            assert!(!check.answers, "{raw}");
+            assert_eq!(
+                check.detail, "The base_url of m in models.toml isn't a web address.",
+                "for {raw}"
+            );
+            assert!(!check.detail.contains("SECRET"), "{}", check.detail);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_web_address_shows_only_scheme_host_port_and_path() {
+        let check = check_model(&with_base("http://127.0.0.1:1/v1?key=sk-SECRET#frag")).await;
+        assert!(!check.answers);
+        assert_eq!(
+            check.detail,
+            "Nothing answers at http://127.0.0.1:1/v1. Is the tunnel up?"
+        );
+        assert!(!check.detail.contains("SECRET"));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:1/x"),
+            )
+            .mount(&server)
+            .await;
+        let check = check_model(&openai(&format!("{}/v1", server.uri()), "")).await;
+        assert!(
+            check.answers,
+            "a 302 is a reply; it is not followed: {}",
+            check.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unset_key_variable_is_named_and_the_answer_is_kept() {
+        let server = server_answering(200).await;
+        let cfg = openai(
+            &format!("{}/v1", server.uri()),
+            "auth = { api_key_env = \"LABMATE_TEST_UNSET_VAR_XYZ\" }",
+        );
+        let check = check_model(&cfg).await;
+        assert!(check.answers, "the answer is as found");
+        assert!(
+            check.detail.contains("LABMATE_TEST_UNSET_VAR_XYZ")
+                && check.detail.contains("isn't set"),
+            "{}",
+            check.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_that_cannot_be_sent_is_said_so_and_never_shown() {
+        let server = server_answering(200).await;
+        let cfg = openai(
+            &format!("{}/v1", server.uri()),
+            "auth = { api_key = \"sk-SECRET-LINE\\n\" }",
+        );
+        let check = check_model(&cfg).await;
+        assert!(!check.answers);
+        assert!(
+            check.detail.contains("can't send the key"),
+            "{}",
+            check.detail
+        );
+        assert!(!check.detail.contains("SECRET"), "{}", check.detail);
     }
 }

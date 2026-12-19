@@ -1,14 +1,18 @@
 //! The `@`-file picker's search: the files of a workspace that a query's letters match, best
-//! first. Walks the folder with `ignore`, so `.gitignore` is respected and hidden files are
-//! skipped. Symlinks are not followed.
+//! first. Walks the folder with `ignore`, so the workspace's own `.gitignore` is respected, and
+//! hidden files are skipped. Symlinks are not followed, and `.gitignore` files in parent folders
+//! are not read.
 
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use ignore::WalkBuilder;
 
-/// The most files one search reads before it stops.
-pub const MAX_FILES: usize = 20_000;
+/// The most entries (files and folders) one search reads before it stops.
+pub const MAX_ENTRIES: usize = 20_000;
+
+/// The longest one search may walk before it stops with what it has.
+pub const MAX_TIME: Duration = Duration::from_secs(1);
 
 /// The most results one search returns.
 pub const MAX_RESULTS: usize = 20;
@@ -16,11 +20,17 @@ pub const MAX_RESULTS: usize = 20;
 /// Relative paths, `/`-separated, best match first. An empty query gives the most recently
 /// changed files.
 pub fn search(workspace: &Path, query: &str) -> Vec<String> {
-    search_capped(workspace, query, MAX_FILES)
+    search_limited(workspace, query, MAX_ENTRIES, MAX_TIME)
 }
 
-pub fn search_capped(workspace: &Path, query: &str, cap: usize) -> Vec<String> {
-    let files = walk(workspace, cap);
+/// `search` with its limits given: at most `entries` entries, and at most `time` of walking.
+pub fn search_limited(
+    workspace: &Path,
+    query: &str,
+    entries: usize,
+    time: Duration,
+) -> Vec<String> {
+    let files = walk(workspace, entries, time);
     if query.trim().is_empty() {
         let mut dated: Vec<(SystemTime, String)> = files;
         dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -71,16 +81,20 @@ fn in_order(query: &[char], text: &str) -> bool {
     next.is_none()
 }
 
-/// Every file under `workspace` up to `cap` of them, with its modification time.
-fn walk(workspace: &Path, cap: usize) -> Vec<(SystemTime, String)> {
+/// Every file under `workspace` that the walk reaches within `entries` entries and `time`.
+/// Each entry counts toward the limit, folders included.
+fn walk(workspace: &Path, entries: usize, time: Duration) -> Vec<(SystemTime, String)> {
     let mut out = Vec::new();
+    let deadline = Instant::now() + time;
     let walker = WalkBuilder::new(workspace)
         .follow_links(false)
-        // A chat's folder need not be a git repo, and its .gitignore still applies.
+        // A chat's folder need not be a git repo, and its own .gitignore still applies.
         .require_git(false)
+        // A .gitignore in a parent folder is not this workspace's.
+        .parents(false)
         .build();
-    for entry in walker.flatten() {
-        if out.len() >= cap {
+    for (seen, entry) in walker.flatten().filter(|e| e.depth() > 0).enumerate() {
+        if seen >= entries || Instant::now() >= deadline {
             break;
         }
         if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -107,6 +121,7 @@ fn walk(workspace: &Path, cap: usize) -> Vec<(SystemTime, String)> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::time::Duration;
 
     fn tree(files: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -188,7 +203,7 @@ mod tests {
         let names: Vec<String> = (0..10).map(|i| format!("g{i}.txt")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let dir = tree(&refs);
-        assert_eq!(search_capped(dir.path(), "g", 4).len(), 4);
+        assert_eq!(search_limited(dir.path(), "g", 4, MAX_TIME).len(), 4);
     }
 
     #[test]
@@ -206,5 +221,32 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("real"), &link).unwrap();
         let hits = search(dir.path(), "inside");
         assert_eq!(hits, vec!["real/inside.txt"]);
+    }
+
+    #[test]
+    fn a_gitignore_in_a_parent_folder_does_not_hide_the_workspace() {
+        let root = tree(&["ws/a.txt"]);
+        fs::write(root.path().join(".gitignore"), "*\n").unwrap();
+        assert_eq!(search(&root.path().join("ws"), ""), vec!["a.txt"]);
+    }
+
+    #[test]
+    fn the_cap_counts_every_entry_not_only_files() {
+        // Ten folders, each with a file: four entries can hold at most two files.
+        let names: Vec<String> = (0..10).map(|i| format!("d{i}/f.txt")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let dir = tree(&refs);
+        let got = search_limited(dir.path(), "", 4, MAX_TIME);
+        assert!(got.len() <= 2, "{got:?}");
+    }
+
+    #[test]
+    fn the_walk_stops_when_its_time_is_up() {
+        let dir = tree(&["a.txt", "b.txt", "c.txt"]);
+        assert!(search_limited(dir.path(), "", MAX_ENTRIES, Duration::ZERO).is_empty());
+        assert_eq!(
+            search_limited(dir.path(), "", MAX_ENTRIES, MAX_TIME).len(),
+            3
+        );
     }
 }

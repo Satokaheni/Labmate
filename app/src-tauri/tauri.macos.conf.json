@@ -4,6 +4,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Labmate",
         "width": 1280,
         "height": 820,

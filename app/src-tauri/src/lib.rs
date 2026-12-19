@@ -8,6 +8,7 @@ pub mod env_path;
 pub mod error;
 pub mod files;
 pub mod links;
+pub mod menu;
 pub mod model_check;
 pub mod models;
 pub mod pump;
@@ -16,6 +17,7 @@ pub mod run;
 pub mod sessions;
 pub mod settings;
 pub mod ui_event;
+pub mod window;
 
 use tauri::{AppHandle, Manager};
 
@@ -43,6 +45,8 @@ pub fn run() {
             commands::reveal_folder,
         ])
         .setup(|app| {
+            window::open_main(app.handle())?;
+            menu::install(app.handle())?;
             apply_saved_theme(app.handle().clone());
             Ok(())
         })

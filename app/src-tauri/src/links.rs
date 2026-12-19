@@ -43,7 +43,9 @@ pub fn reveal_target(sessions: &Sessions, path: &str) -> Result<PathBuf, AppErro
     }
     let dir = PathBuf::from(path);
     if !dir.is_dir() {
-        return Err(AppError::FolderMissing(path.to_string()));
+        return Err(AppError::Setup(format!(
+            "The folder {path} is gone, so it can't be shown."
+        )));
     }
     Ok(dir)
 }
@@ -137,7 +139,9 @@ mod tests {
         let (_dir, sessions) = sessions_with_chat(&path);
         drop(ws);
         let err = reveal_target(&sessions, &path.display().to_string()).unwrap_err();
-        assert!(matches!(err, AppError::FolderMissing(_)));
+        let said = err.to_string();
+        assert!(said.contains("is gone"), "{said}");
+        assert!(!said.contains("continue"), "{said}");
     }
 
     #[test]
