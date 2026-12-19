@@ -3,7 +3,8 @@
 //!
 //! Nothing from a config file or from the store is shown as it was written. A config line can
 //! hold a key pasted into the wrong setting, and the store's text is SQLite's own. What the app
-//! shows names the file or the setting, or the store's path, and the raw text goes to the log.
+//! shows names the file or the setting, or the store's path. The store's raw text goes to the log;
+//! a config file's never does, since it may hold the key.
 
 use std::path::Path;
 
@@ -12,7 +13,7 @@ use lm_core::setup::SetupError;
 use lm_store::StoreError;
 use thiserror::Error;
 
-pub(crate) use crate::config_message::setup_message;
+pub(crate) use crate::config_message::{is_config_text, setup_message};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -96,7 +97,8 @@ pub(crate) fn from_setup(e: &SetupError, store: &Path) -> AppError {
         eprintln!("store error during setup: {text}");
         return AppError::NewerStore;
     }
-    if is_store_text(&text) {
+    // Config text is never logged: it may hold a key. Only text from the store is.
+    if !is_config_text(&text) && is_store_text(&text) {
         eprintln!("store error during setup: {text}");
         return AppError::Store {
             path: store.display().to_string(),

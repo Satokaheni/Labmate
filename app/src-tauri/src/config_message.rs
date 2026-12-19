@@ -1,16 +1,18 @@
 //! The words for a config or setup problem. A config file can hold a key pasted into the wrong
 //! setting, so nothing a config line says is shown as written: the message names the file and the
-//! setting to fix, and never a value or a model's name.
+//! setting to fix, and never a value. A model's name is shown only when it is a plain name, in
+//! "No model named X is defined".
 //!
-//! The rules match the whole message, not its first line, so a value on a later line is seen and
-//! dropped. A message no rule knows shows only the file's name and "has a value that isn't valid",
-//! and its text goes nowhere, not even the log, since it may hold the key. The tests in
-//! `tests/config_messages.rs` build each row by running the real loaders, so these rules are
-//! checked against what the loaders write.
+//! A message that starts with a config file's name is read by the rules for that file only, so a
+//! regex or a value that happens to contain a rule's words can't pick another rule. A message no
+//! rule knows shows only "A config file has a value that isn't valid", and its text goes nowhere,
+//! not even the log, since it may hold the key. The tests in `tests/config_messages.rs` build
+//! each row by running the real loaders, so these rules are checked against what the loaders
+//! write.
 //!
-//! One exception is kept on purpose. A bad `system_prompt` or `prompt_rules` entry is reported by
-//! its setting, not by its path, because a path is what the user typed and a key pasted there
-//! would show. The bootstrap check words it itself (see `models.rs`).
+//! A bad `system_prompt` or `prompt_rules` entry is reported by its setting, not by its path,
+//! because a path is what the user typed and a key pasted there would show. The bootstrap check
+//! words it itself (see `models.rs`).
 
 use crate::error::is_store_text;
 
@@ -21,12 +23,10 @@ const API_KEY_ENV: &str =
 
 /// Reduces a setup message to plain sentences that never quote a value from a config file.
 pub(crate) fn setup_message(message: &str) -> String {
-    if is_store_text(message) {
+    if !is_config_text(message) && is_store_text(message) {
         return "Labmate couldn't use its store.".to_string();
     }
-    // A runtime model error carries this prefix; the rules below read what follows it.
-    let text = message.trim();
-    let body = text.strip_prefix("model config error: ").unwrap_or(text);
+    let body = body_of(message);
     env_variable(body)
         .or_else(|| toml_sentence(body))
         .or_else(|| model_entry(body))
@@ -35,16 +35,30 @@ pub(crate) fn setup_message(message: &str) -> String {
         .unwrap_or_else(|| FALLBACK.to_string())
 }
 
-/// `environment variable X is not set`: X when it is a variable's name. Anything else in that
-/// place is the key itself, so it gets the sentence that says `api_key_env` takes a name.
+/// The message without the prefix a runtime model error carries.
+fn body_of(message: &str) -> &str {
+    let text = message.trim();
+    text.strip_prefix("model config error: ").unwrap_or(text)
+}
+
+/// True when the message starts with a config file's name, so it is about a config value and its
+/// text may hold a key.
+pub(crate) fn is_config_text(message: &str) -> bool {
+    let body = body_of(message);
+    FILES
+        .iter()
+        .any(|f| body.strip_prefix(f).is_some_and(|r| r.starts_with(": ")))
+}
+
+/// `environment variable X is not set`, at the start of the message: X when it is a variable's
+/// name. Anything else in that place is the key itself, so it gets the sentence that says
+/// `api_key_env` takes a name.
 fn env_variable(body: &str) -> Option<String> {
-    const WORD: &str = "environment variable ";
     const END: &str = " is not set";
-    let start = body.find(WORD)? + WORD.len();
-    let end = body[start..].find(END)?;
-    let name = &body[start..start + end];
+    let rest = body.strip_prefix("environment variable ")?;
+    let name = &rest[..rest.find(END)?];
     Some(if is_env_name(name) {
-        format!("environment variable {name} is not set.")
+        format!("The environment variable {name}, named by api_key_env in models.toml, isn't set.")
     } else {
         API_KEY_ENV.to_string()
     })
@@ -54,8 +68,14 @@ fn env_variable(body: &str) -> Option<String> {
 fn toml_sentence(body: &str) -> Option<String> {
     const AT: &str = " TOML parse error at line ";
     let at = body.find(AT)?;
-    let file = file_as_written(&body[..at]);
-    if let Some(name) = quoted_after(body, "missing field `") {
+    // The file's name comes first, or the text is not a parse error of ours.
+    let file = FILES
+        .iter()
+        .find(|f| body[..at].trim().trim_end_matches(':') == **f)?;
+    if let Some(name) = body
+        .lines()
+        .find_map(|l| l.strip_prefix("missing field `")?.strip_suffix('`'))
+    {
         return Some(if is_dotted(name) {
             format!("{file} is missing {name}.")
         } else {
@@ -108,6 +128,9 @@ fn model_message(msg: &str) -> String {
     {
         return format!("models.toml: {key} is not allowed for provider claude_cli.");
     }
+    if msg == "samplers are not allowed for provider claude_cli" {
+        return "models.toml: samplers are not allowed for provider claude_cli.".into();
+    }
     if let Some(key) = msg
         .strip_suffix(" must not be empty")
         .filter(|key| is_dotted(key))
@@ -135,7 +158,7 @@ fn file_entry(body: &str) -> Option<String> {
     if rest.starts_with("cannot read: ") {
         return Some(format!("{file} can't be read."));
     }
-    if rest.starts_with("invalid type") {
+    if rest.starts_with("invalid type") || rest.starts_with("invalid value") {
         return Some(match in_setting(rest) {
             Some(s) => format!("{file} has a value of the wrong type for {s}."),
             None => format!("{file} has a value of the wrong type."),
@@ -147,14 +170,14 @@ fn file_entry(body: &str) -> Option<String> {
             None => format!("{file} has an unknown value."),
         });
     }
-    if let Some(name) = quoted_after(rest, "missing field `") {
+    if let Some(name) = quoted_start(rest, "missing field `") {
         return Some(if is_dotted(name) {
             format!("{file} is missing {name}.")
         } else {
             format!("{file} is missing a setting.")
         });
     }
-    if let Some(name) = quoted_after(rest, "unknown field `") {
+    if let Some(name) = quoted_start(rest, "unknown field `") {
         return Some(if is_dotted(name) {
             format!("{file} has an unknown setting: {name}.")
         } else {
@@ -173,6 +196,12 @@ fn file_entry(body: &str) -> Option<String> {
     if rest.starts_with("context: need 0 < compact_to") {
         return Some(
             "harness.toml: context settings must satisfy 0 < compact_to < compact_at < 1.".into(),
+        );
+    }
+    if rest.starts_with("context: need 0 <= keep_files_share") {
+        return Some(
+            "harness.toml: context.keep_files_share must be at least 0 and less than context.compact_to."
+                .into(),
         );
     }
     if let Some((setting, _)) = rest
@@ -200,7 +229,7 @@ fn app_setup(body: &str) -> Option<String> {
         return Some("models.toml: a thinking budget can't be set for a claude_cli model.".into());
     }
     if body.starts_with("cannot read ") {
-        return Some("A prompt file can't be read.".into());
+        return Some("A prompt file named in harness.toml can't be read.".into());
     }
     if body.starts_with("workspace ") && body.contains(" does not exist") {
         return Some("This chat's folder can't be found.".into());
@@ -217,16 +246,6 @@ fn app_setup(body: &str) -> Option<String> {
     None
 }
 
-/// The file name as the message wrote it, without its trailing colon.
-fn file_as_written(before: &str) -> &str {
-    let name = before.trim().trim_end_matches(':').trim();
-    if FILES.contains(&name) {
-        name
-    } else {
-        "A config file"
-    }
-}
-
 /// The setting named on the `in `a.b`` line that serde adds after a type error.
 fn in_setting(rest: &str) -> Option<&str> {
     rest.lines().find_map(|line| {
@@ -235,11 +254,10 @@ fn in_setting(rest: &str) -> Option<&str> {
     })
 }
 
-/// The text between `marker` and the next backtick, when it is a setting's name.
-fn quoted_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
-    let start = text.find(marker)? + marker.len();
-    let end = text[start..].find('`')?;
-    Some(&text[start..start + end])
+/// The text between `marker`, at the start of `text`, and the next backtick.
+fn quoted_start<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(marker)?;
+    Some(&rest[..rest.find('`')?])
 }
 
 /// The leading run of digits.
@@ -261,9 +279,13 @@ fn is_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// A setting's name: letters, digits, underscores and dots, starting with a letter or underscore.
+/// A setting's name: lower-case letters, underscores and dots, at most 30 characters. Every real
+/// setting is one. A key pasted as a name has digits or capitals, though not always: no check can
+/// tell all of them apart, so a name is shown only when it fits this and the loader's own text
+/// names it.
 fn is_dotted(s: &str) -> bool {
-    let mut chars = s.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+    s.len() <= 30
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '.'))
 }

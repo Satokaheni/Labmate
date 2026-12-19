@@ -19,6 +19,8 @@ use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout, timeout_at};
 
 mod catch_up;
+#[cfg(test)]
+mod tests;
 
 use crate::run::Run;
 use crate::ui_event::{LiveMapper, UiEnvelope, UiEvent};

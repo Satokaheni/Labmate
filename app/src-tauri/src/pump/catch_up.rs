@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use lm_core::events::{RunEvent, StoredEvent};
-use lm_store::{ConversationId, SessionId, StoreError, Timeline};
+use lm_store::{ConversationId, EventRow, SessionId, StoreError, Timeline};
 
 use tokio::time::Instant;
 
@@ -48,6 +48,11 @@ impl Pump {
                     if lost {
                         self.gap = true;
                     }
+                    // The turn has no session in the store, so nothing was written: what was held
+                    // while the store was unreadable is all there is, and it goes out in order.
+                    for stored in std::mem::take(&mut self.held) {
+                        self.take(RunEvent::Stored(stored));
+                    }
                     return;
                 }
                 Err(e) => return self.owe(e),
@@ -55,19 +60,24 @@ impl Pump {
         };
         match self.read(&session).await {
             Ok(timeline) => {
-                let fed = self.feed(&session, timeline);
                 self.owed = false;
                 self.owed_since = None;
-                if lost || fed > 0 {
+                if lost {
                     self.gap = true;
                 }
-                // The store has the held events that have a seq. Those without one were never
-                // written, so they are sent now, in the order they came.
-                for stored in std::mem::take(&mut self.held) {
-                    if stored.seq.is_none() {
-                        self.take(RunEvent::Stored(stored));
+                // Events whose write failed have no seq and are not in the store. Each goes out
+                // after the stored rows that came before it and before those that came after, so
+                // a question that was not saved still comes before its saved answer.
+                let held = std::mem::take(&mut self.held);
+                for (i, stored) in held.iter().enumerate() {
+                    if stored.seq.is_some() {
+                        continue;
                     }
+                    let next = held[i + 1..].iter().find_map(|h| h.seq);
+                    self.feed(&session, &timeline.events, next.unwrap_or(i64::MAX));
+                    self.take(RunEvent::Stored(stored.clone()));
                 }
+                self.feed(&session, &timeline.events, i64::MAX);
             }
             Err(e) => self.owe(e),
         }
@@ -87,13 +97,14 @@ impl Pump {
         self.session = Some(session);
     }
 
-    pub(super) fn feed(&mut self, session: &SessionId, timeline: Timeline) -> usize {
+    /// Feeds the stored rows after `last_seq` and before `below` through the mapper, in order. A
+    /// row fed after a gap in what was sent leaves the text before it without a start.
+    pub(super) fn feed(&mut self, session: &SessionId, rows: &[EventRow], below: i64) {
         if self.session.is_none() {
             self.set_session(session.clone());
         }
-        let mut fed = 0;
-        for row in timeline.events {
-            if row.seq <= self.last_seq {
+        for row in rows {
+            if row.seq <= self.last_seq || row.seq >= below {
                 continue;
             }
             let stored = StoredEvent {
@@ -102,16 +113,15 @@ impl Pump {
                 turn: self.turn,
                 seq: Some(row.seq),
                 kind: row.kind,
-                payload: row.payload,
+                payload: row.payload.clone(),
             };
             if let Some(mut envelope) = self.mapper.map(&RunEvent::Stored(Arc::new(stored))) {
                 envelope.at = row.ts;
                 self.batch.push(envelope);
             }
             self.last_seq = row.seq;
-            fed += 1;
+            self.gap = true;
         }
-        fed
     }
 
     /// The turn's stored events, read off the runtime's threads.
