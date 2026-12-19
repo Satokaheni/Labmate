@@ -13,13 +13,18 @@ step "cargo fmt --check"
 (cd "$APP/src-tauri" && cargo fmt --check)
 
 step "cargo clippy -D warnings"
-(cd "$APP/src-tauri" && cargo clippy --all-targets -- -D warnings)
+(cd "$APP/src-tauri" && cargo clippy --locked --all-targets -- -D warnings)
 
 step "cargo test"
-(cd "$APP/src-tauri" && cargo test)
+(cd "$APP/src-tauri" && cargo test --locked)
 
-step "bindings are unchanged (git diff on ui/src/bindings)"
-git -C "$APP" diff --exit-code -- ui/src/bindings
+step "bindings are unchanged (no tracked change or untracked file under ui/src/bindings)"
+changed="$(git -C "$APP" status --porcelain --untracked-files=all -- ui/src/bindings)"
+if [ -n "$changed" ]; then
+  echo "bindings differ from the commit:"
+  echo "$changed"
+  exit 1
+fi
 
 step "tsc --noEmit"
 (cd "$APP/ui" && npm run --silent typecheck)
