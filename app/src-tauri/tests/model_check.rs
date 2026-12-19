@@ -227,6 +227,25 @@ async fn an_unset_key_variable_is_named_and_the_answer_is_kept() {
 }
 
 #[tokio::test]
+async fn a_key_pasted_into_the_variable_name_is_never_shown() {
+    let server = server_answering(200).await;
+    for value in [
+        "hf_SECRETabc123",
+        "gsk_SECRETabc123",
+        "rpa_SECRETabc123",
+        "ghp_SECRETabc123",
+    ] {
+        let cfg = openai(
+            &format!("{}/v1", server.uri()),
+            &format!("auth = {{ api_key_env = \"{value}\" }}"),
+        );
+        let check = check_model(&cfg).await;
+        assert!(!check.detail.contains(value), "{}", check.detail);
+        assert!(!check.detail.contains("SECRET"), "{}", check.detail);
+    }
+}
+
+#[tokio::test]
 async fn a_key_that_cannot_be_sent_is_said_so_and_never_shown() {
     let server = server_answering(200).await;
     let cfg = openai(
@@ -235,10 +254,9 @@ async fn a_key_that_cannot_be_sent_is_said_so_and_never_shown() {
     );
     let check = check_model(&cfg).await;
     assert!(!check.answers);
-    assert!(
-        check.detail.contains("can't send the key"),
-        "{}",
-        check.detail
+    assert_eq!(
+        check.detail,
+        "The key for m can't be sent: it holds a character that isn't allowed, such as a line break."
     );
     assert!(!check.detail.contains("SECRET"), "{}", check.detail);
 }

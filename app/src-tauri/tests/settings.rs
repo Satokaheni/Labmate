@@ -162,3 +162,16 @@ fn the_config_folder_takes_the_environment_then_the_setting_then_the_default() {
         "an empty environment value is unset"
     );
 }
+
+#[test]
+fn a_broken_file_is_kept_aside_before_a_save_writes_over_it() {
+    let (_dir, path) = temp_file();
+    fs::write(&path, "{ not json").unwrap();
+    save(&path, &Settings::default()).unwrap();
+    let mut bad = path.as_os_str().to_owned();
+    bad.push(".bad");
+    assert_eq!(
+        fs::read_to_string(PathBuf::from(bad)).unwrap(),
+        "{ not json"
+    );
+}

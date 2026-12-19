@@ -2,7 +2,7 @@
 //! item, so it goes through the quit flow. Edit is kept, or Copy, Paste and Undo stop working in
 //! the webview.
 
-use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder, WINDOW_SUBMENU_ID};
 use tauri::{AppHandle, Wry};
 
 /// The id of the app's Quit item, matched in the menu event handler.
@@ -50,12 +50,16 @@ fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .paste()
         .select_all()
         .build()?;
-    let window = SubmenuBuilder::new(app, "Window")
+    // Same as Tauri's default menu: View has Enter Full Screen, and the Window menu carries
+    // WINDOW_SUBMENU_ID, so macOS adds its own window items to it.
+    let view = SubmenuBuilder::new(app, "View").fullscreen().build()?;
+    let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "Window")
         .minimize()
         .maximize()
+        .separator()
         .close_window()
         .build()?;
     MenuBuilder::new(app)
-        .items(&[&app_menu, &edit, &window])
+        .items(&[&app_menu, &edit, &view, &window])
         .build()
 }

@@ -23,7 +23,7 @@ fn get<'a>(set: &'a [(String, String)], name: &str) -> Option<&'a str> {
 fn a_terminal_launch_sets_nothing() {
     let out = decide(
         true,
-        &login("PATH=/opt/x\0FOO=1\0"),
+        login("PATH=/opt/x\0FOO=1\0"),
         &[pair("PATH", "/usr/bin")],
     );
     assert!(out.is_empty());
@@ -33,7 +33,7 @@ fn a_terminal_launch_sets_nothing() {
 fn path_is_merged_with_the_login_entries_first() {
     let out = decide(
         false,
-        &login("PATH=/opt/homebrew/bin:/usr/bin\0"),
+        login("PATH=/opt/homebrew/bin:/usr/bin\0"),
         &[pair("PATH", "/usr/bin:/bin")],
     );
     assert_eq!(get(&out, "PATH"), Some("/opt/homebrew/bin:/usr/bin:/bin"));
@@ -43,7 +43,7 @@ fn path_is_merged_with_the_login_entries_first() {
 fn variables_the_app_lacks_are_taken_and_those_it_has_are_kept() {
     let out = decide(
         false,
-        &login("PATH=/usr/bin\0OPENAI_KEY=sk-test\0HOME=/elsewhere\0"),
+        login("PATH=/usr/bin\0OPENAI_KEY=sk-test\0HOME=/elsewhere\0"),
         &[pair("PATH", "/usr/bin"), pair("HOME", "/Users/me")],
     );
     assert_eq!(get(&out, "OPENAI_KEY"), Some("sk-test"));
@@ -58,7 +58,7 @@ fn variables_the_app_lacks_are_taken_and_those_it_has_are_kept() {
 fn session_variables_are_never_taken() {
     let out = decide(
         false,
-        &login("PATH=/usr/bin\0PWD=/x\0OLDPWD=/y\0SHLVL=3\0_=/usr/bin/env\0TERM=xterm\0"),
+        login("PATH=/usr/bin\0PWD=/x\0OLDPWD=/y\0SHLVL=3\0_=/usr/bin/env\0TERM=xterm\0"),
         &[pair("PATH", "/usr/bin")],
     );
     for name in ["PWD", "OLDPWD", "SHLVL", "_", "TERM"] {
@@ -70,7 +70,7 @@ fn session_variables_are_never_taken() {
 fn values_with_newlines_and_equals_signs_are_kept_whole() {
     let out = decide(
         false,
-        &login("PATH=/usr/bin\0CERT=-----BEGIN=x\nline two\0"),
+        login("PATH=/usr/bin\0CERT=-----BEGIN=x\nline two\0"),
         &[pair("PATH", "/usr/bin")],
     );
     assert_eq!(get(&out, "CERT"), Some("-----BEGIN=x\nline two"));
@@ -80,7 +80,7 @@ fn values_with_newlines_and_equals_signs_are_kept_whole() {
 fn a_name_that_is_not_a_normal_variable_name_is_skipped() {
     let out = decide(
         false,
-        &login("PATH=/usr/bin\0BAD-NAME=1\0 SPACED=2\0=novalue\x001X=3\0GOOD_1=4\0"),
+        login("PATH=/usr/bin\0BAD-NAME=1\0 SPACED=2\0=novalue\x001X=3\0GOOD_1=4\0"),
         &[pair("PATH", "/usr/bin")],
     );
     assert_eq!(get(&out, "BAD-NAME"), None);
@@ -92,7 +92,7 @@ fn a_name_that_is_not_a_normal_variable_name_is_skipped() {
 #[test]
 fn an_empty_or_unmarked_result_changes_nothing() {
     assert!(decide(false, "", &[pair("PATH", "/usr/bin")]).is_empty());
-    assert!(decide(false, &login(""), &[pair("PATH", "/usr/bin")]).is_empty());
+    assert!(decide(false, login(""), &[pair("PATH", "/usr/bin")]).is_empty());
     assert!(decide(false, "no markers here", &[pair("PATH", "/usr/bin")]).is_empty());
 }
 
@@ -161,7 +161,7 @@ fn a_finder_launch_does_start_the_login_shell() {
 }
 
 #[test]
-fn an_endless_start_up_file_is_stopped_at_the_limit() {
+fn a_fast_endless_start_up_is_stopped_at_the_byte_cap() {
     let dir = tempfile::tempdir().unwrap();
     let shell = fake_shell(dir.path(), "while :; do echo 'still asking y or n'; done");
     let started = Instant::now();
@@ -220,4 +220,46 @@ fn a_background_job_of_a_shell_that_exits_in_time_is_left_running() {
         flag.exists(),
         "a background job was killed after a clean exit"
     );
+}
+
+#[test]
+fn a_variable_whose_value_is_not_utf8_is_skipped() {
+    let mut output = b"LABMATE_PATH_BEGIN".to_vec();
+    output.extend_from_slice(b"GOOD=1\0BAD=\xff\xfe\0PATH=/usr/bin\0LABMATE_PATH_END");
+    let set = decide(false, output, &[pair("PATH", "/usr/bin")]);
+    assert_eq!(get(&set, "GOOD"), Some("1"));
+    assert_eq!(get(&set, "BAD"), None);
+}
+
+#[test]
+fn a_path_entry_that_is_not_utf8_is_skipped_and_the_rest_kept() {
+    let mut output = b"LABMATE_PATH_BEGIN".to_vec();
+    output.extend_from_slice(b"PATH=/opt/\xff:/usr/local/bin\0LABMATE_PATH_END");
+    let set = decide(false, output, &[pair("PATH", "/usr/bin")]);
+    assert_eq!(get(&set, "PATH"), Some("/usr/local/bin:/usr/bin"));
+}
+
+#[test]
+fn a_slow_endless_start_up_is_stopped_by_the_time_limit_alone() {
+    // A byte every 50 ms: far below the byte cap in the time allowed, so only the deadline can
+    // end the read.
+    let dir = tempfile::tempdir().unwrap();
+    let shell = fake_shell(dir.path(), "while :; do printf x; sleep 0.05; done");
+    let started = Instant::now();
+    let set = plan(false, shell.as_os_str(), &[pair("PATH", "/usr/bin")]);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "returned after {took:?}");
+    assert!(set.is_empty(), "no marker, so nothing changes");
+}
+
+#[test]
+fn a_silent_start_up_is_stopped_by_the_time_limit() {
+    // Prints nothing for a minute: only the time limit can end the wait for output.
+    let dir = tempfile::tempdir().unwrap();
+    let shell = fake_shell(dir.path(), "sleep 60");
+    let started = Instant::now();
+    let set = plan(false, shell.as_os_str(), &[pair("PATH", "/usr/bin")]);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "returned after {took:?}");
+    assert!(set.is_empty());
 }

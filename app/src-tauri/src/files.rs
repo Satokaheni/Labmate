@@ -1,7 +1,9 @@
 //! The `@`-file picker's search: the files of a workspace that a query's letters match, best
 //! first. Walks the folder with `ignore`, so the workspace's own `.gitignore` is respected, and
-//! hidden files are skipped. Symlinks are not followed, and `.gitignore` files in parent folders
-//! are not read.
+//! hidden files are skipped. Symlinks are not followed. The `.gitignore` files of parent folders
+//! apply too (a repo's root ignores still count from a subfolder). If they leave nothing at all,
+//! the walk is repeated without them, so a parent ignore that hides the whole workspace cannot
+//! empty the picker.
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -30,7 +32,11 @@ pub fn search_limited(
     entries: usize,
     time: Duration,
 ) -> Vec<String> {
-    let files = walk(workspace, entries, time);
+    let deadline = Instant::now() + time;
+    let mut files = walk(workspace, entries, deadline, true);
+    if files.is_empty() {
+        files = walk(workspace, entries, deadline, false);
+    }
     if query.trim().is_empty() {
         let mut dated: Vec<(SystemTime, String)> = files;
         dated.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -83,15 +89,19 @@ fn in_order(query: &[char], text: &str) -> bool {
 
 /// Every file under `workspace` that the walk reaches within `entries` entries and `time`.
 /// Each entry counts toward the limit, folders included.
-fn walk(workspace: &Path, entries: usize, time: Duration) -> Vec<(SystemTime, String)> {
+fn walk(
+    workspace: &Path,
+    entries: usize,
+    deadline: Instant,
+    parents: bool,
+) -> Vec<(SystemTime, String)> {
     let mut out = Vec::new();
-    let deadline = Instant::now() + time;
     let walker = WalkBuilder::new(workspace)
         .follow_links(false)
         // A chat's folder need not be a git repo, and its own .gitignore still applies.
         .require_git(false)
-        // A .gitignore in a parent folder is not this workspace's.
-        .parents(false)
+        // Whether the .gitignore files of the folders above the workspace apply too.
+        .parents(parents)
         .build();
     for (seen, entry) in walker.flatten().filter(|e| e.depth() > 0).enumerate() {
         if seen >= entries || Instant::now() >= deadline {
@@ -248,5 +258,16 @@ mod tests {
             search_limited(dir.path(), "", MAX_ENTRIES, MAX_TIME).len(),
             3
         );
+    }
+
+    #[test]
+    fn a_repo_root_ignore_applies_when_searching_from_a_subfolder() {
+        let dir = tree(&[
+            "app/src-tauri/src/main.rs",
+            "app/src-tauri/target/debug/build.rs",
+        ]);
+        fs::write(dir.path().join(".gitignore"), "target/\n").unwrap();
+        let sub = dir.path().join("app/src-tauri");
+        assert_eq!(search(&sub, ""), vec!["src/main.rs"]);
     }
 }

@@ -247,7 +247,8 @@ fn digits(s: &str) -> String {
     s.chars().take_while(|c| c.is_ascii_digit()).collect()
 }
 
-fn is_env_name(s: &str) -> bool {
+/// A variable name: upper-case letters, digits and underscores, not starting with a digit.
+pub(crate) fn is_env_name(s: &str) -> bool {
     let mut chars = s.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_uppercase() || c == '_')
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')

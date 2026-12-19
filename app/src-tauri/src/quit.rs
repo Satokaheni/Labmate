@@ -179,10 +179,12 @@ fn ask(app: &AppHandle, sessions: Sessions) {
             "Keep running".into(),
         ))
         .show(move |stop| {
-            handle.state::<Quit>().asking.store(false, Ordering::SeqCst);
+            // The stop is marked before the question is cleared, so a close in between waits
+            // rather than asking again.
             if stop {
                 begin_stop(&handle, sessions, true);
             }
+            handle.state::<Quit>().asking.store(false, Ordering::SeqCst);
         });
 }
 
@@ -221,12 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn command_q_asks_when_a_run_is_live() {
-        // ⌘Q and the close button share one decision; a quit request is the same request.
-        assert_eq!(decide(Stage::Running, false, true), Action::Ask);
-    }
-
-    #[test]
     fn a_second_close_or_quit_during_the_question_does_not_ask_again() {
         assert_eq!(decide(Stage::Running, true, true), Action::Wait);
         assert_eq!(decide(Stage::Running, true, false), Action::Wait);
@@ -246,8 +242,16 @@ mod tests {
 
     #[test]
     fn keep_running_leaves_the_next_request_to_ask_again() {
-        // "Keep running" clears the question; the next request asks again.
-        assert_eq!(decide(Stage::Running, false, true), Action::Ask);
+        // The answer "Keep running" clears the question and changes nothing else: the stage stays
+        // Running, so a later close or quit asks again rather than waiting.
+        let quit = Quit::default();
+        quit.asking.store(true, Ordering::SeqCst);
+        quit.asking.store(false, Ordering::SeqCst);
+        assert_eq!(quit.stage(), Stage::Running);
+        assert_eq!(
+            decide(quit.stage(), quit.asking.load(Ordering::SeqCst), true),
+            Action::Ask
+        );
     }
 
     #[test]

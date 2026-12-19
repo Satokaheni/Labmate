@@ -13,28 +13,37 @@ pub fn open_main(app: &AppHandle) -> tauri::Result<()> {
         .iter()
         .find(|w| w.label == "main")
         .ok_or(tauri::Error::WindowNotFound)?;
+    let macos = cfg!(target_os = "macos");
+    let is_dev = tauri::is_dev();
     let dev = config.build.dev_url.clone();
     WebviewWindowBuilder::from_config(app, window)?
-        .on_navigation(move |url| is_own_address(url, dev.as_ref()))
+        .on_navigation(move |url| allowed_address(url, macos, is_dev, dev.as_ref()))
         .build()?;
     Ok(())
 }
 
-/// Whether `url` is one of the app's own pages: the bundled app, or the dev server when `dev`
-/// is given. Anything else (another site, a file, a `javascript:` URL) is refused.
-pub fn is_own_address(url: &Url, dev: Option<&Url>) -> bool {
-    let bundled = matches!(url.scheme(), "tauri") && url.host_str() == Some("localhost")
-        || matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost");
-    if bundled {
+/// Whether `url` is one of the app's own pages. Refused: anything else (another site, a file, a
+/// `javascript:` or `about:` URL).
+///
+/// - The bundled app, `tauri://localhost`, is always its own page.
+/// - `http(s)://tauri.localhost` is the bundled app on Windows and Linux, so it is allowed only
+///   off macOS, where the page is `tauri://localhost`.
+/// - The dev server is allowed only in a dev build, and only when its address is given. In a
+///   release build the address is never passed, so a dev server on the same port is refused.
+pub fn allowed_address(url: &Url, macos: bool, is_dev: bool, dev: Option<&Url>) -> bool {
+    if url.scheme() == "tauri" && url.host_str() == Some("localhost") {
         return true;
     }
+    if matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost") {
+        return !macos;
+    }
     match dev {
-        Some(dev) => {
+        Some(dev) if is_dev => {
             url.scheme() == dev.scheme()
                 && url.host_str() == dev.host_str()
                 && url.port_or_known_default() == dev.port_or_known_default()
         }
-        None => false,
+        _ => false,
     }
 }
 
@@ -46,34 +55,91 @@ mod tests {
         Url::parse(s).unwrap()
     }
 
-    #[test]
-    fn the_bundled_app_is_allowed() {
-        assert!(is_own_address(&u("tauri://localhost/index.html"), None));
-        assert!(is_own_address(&u("http://tauri.localhost/"), None));
+    /// Every combination of platform, dev or release, and whether a dev address is passed.
+    fn combinations() -> Vec<(bool, bool, Option<Url>)> {
+        let mut out = Vec::new();
+        for macos in [true, false] {
+            for is_dev in [true, false] {
+                for dev in [None, Some(u("http://localhost:1420"))] {
+                    out.push((macos, is_dev, dev));
+                }
+            }
+        }
+        out
     }
 
     #[test]
-    fn other_sites_files_and_scripts_are_refused() {
-        for raw in [
-            "https://example.org/",
-            "https://tauri.localhost.example.org/",
-            "file:///Users/someone/secret.txt",
-            "javascript:alert(1)",
-            "http://localhost:1420/",
-        ] {
-            assert!(!is_own_address(&u(raw), None), "{raw} should be refused");
+    fn the_bundled_app_is_allowed_everywhere() {
+        for (macos, is_dev, dev) in combinations() {
+            let ok = |raw: &str| allowed_address(&u(raw), macos, is_dev, dev.as_ref());
+            assert!(
+                ok("tauri://localhost/index.html"),
+                "{macos} {is_dev} {dev:?}"
+            );
         }
     }
 
     #[test]
-    fn in_dev_the_dev_server_is_allowed_and_nothing_else() {
-        let dev = u("http://localhost:1420");
-        assert!(is_own_address(
-            &u("http://localhost:1420/src/main.tsx"),
-            Some(&dev)
-        ));
-        assert!(!is_own_address(&u("http://localhost:9999/"), Some(&dev)));
-        assert!(!is_own_address(&u("https://localhost:1420/"), Some(&dev)));
-        assert!(!is_own_address(&u("http://example.org/"), Some(&dev)));
+    fn the_windows_and_linux_bundled_address_is_allowed_only_off_macos() {
+        for (macos, is_dev, dev) in combinations() {
+            let ok = |raw: &str| allowed_address(&u(raw), macos, is_dev, dev.as_ref());
+            assert_eq!(
+                ok("http://tauri.localhost/"),
+                !macos,
+                "{macos} {is_dev} {dev:?}"
+            );
+            assert_eq!(
+                ok("https://tauri.localhost/"),
+                !macos,
+                "{macos} {is_dev} {dev:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_dev_server_is_allowed_only_in_a_dev_build() {
+        for (macos, is_dev, dev) in combinations() {
+            let ok = |raw: &str| allowed_address(&u(raw), macos, is_dev, dev.as_ref());
+            let expected = is_dev && dev.is_some();
+            assert_eq!(
+                ok("http://localhost:1420/src/main.tsx"),
+                expected,
+                "{macos} {is_dev} {dev:?}"
+            );
+            assert!(!ok("http://localhost:9999/"), "{macos} {is_dev} {dev:?}");
+        }
+    }
+
+    #[test]
+    fn a_release_build_refuses_the_dev_server_even_if_its_address_is_passed() {
+        for macos in [true, false] {
+            let dev = u("http://localhost:1420");
+            assert!(!allowed_address(
+                &u("http://localhost:1420/"),
+                macos,
+                false,
+                Some(&dev)
+            ));
+        }
+    }
+
+    #[test]
+    fn other_sites_files_and_scripts_are_refused_everywhere() {
+        for (macos, is_dev, dev) in combinations() {
+            let ok = |raw: &str| allowed_address(&u(raw), macos, is_dev, dev.as_ref());
+            for raw in [
+                "https://example.org/",
+                "https://tauri.localhost.example.org/",
+                "file:///Users/someone/secret.txt",
+                "javascript:alert(1)",
+                "about:blank",
+                "data:text/html,hi",
+            ] {
+                assert!(
+                    !ok(raw),
+                    "{raw} should be refused: {macos} {is_dev} {dev:?}"
+                );
+            }
+        }
     }
 }

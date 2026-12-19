@@ -29,15 +29,17 @@ const LOGIN_COMMAND: &str =
 /// The variables to set, given whether `TERM` is set, what the login shell printed, and the
 /// app's current environment. PATH is merged (the shell's entries first); other variables are
 /// taken only where the app does not have them. Nothing is returned for a terminal launch.
+/// A variable whose value is not UTF-8 is skipped, and a PATH entry that is not UTF-8 is
+/// dropped: a value with `�` in it would be worse than none.
 pub fn decide(
     term_set: bool,
-    login_output: &str,
+    login_output: impl AsRef<[u8]>,
     current: &[(String, String)],
 ) -> Vec<(String, String)> {
     if term_set {
         return Vec::new();
     }
-    let Some(login) = between_markers(login_output) else {
+    let Some(login) = between(login_output.as_ref()) else {
         return Vec::new();
     };
     let has = |name: &str| current.iter().any(|(n, _)| n == name);
@@ -47,16 +49,25 @@ pub fn decide(
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
     let mut out = Vec::new();
-    let mut login_path: Option<&str> = None;
+    let mut login_path: Option<String> = None;
     for (name, value) in parse_env(login) {
         if name == "PATH" {
-            login_path = Some(value);
-        } else if !SKIP.contains(&name) && !has(name) {
-            out.push((name.to_string(), value.to_string()));
+            login_path = Some(
+                value
+                    .split(|b| *b == b':')
+                    .filter_map(|part| std::str::from_utf8(part).ok())
+                    .collect::<Vec<_>>()
+                    .join(":"),
+            );
+        } else if !SKIP.contains(&name)
+            && !has(name)
+            && let Ok(text) = std::str::from_utf8(value)
+        {
+            out.push((name.to_string(), text.to_string()));
         }
     }
     if let Some(login_path) = login_path.filter(|p| !p.is_empty()) {
-        let merged = merge(login_path, current_path);
+        let merged = merge(&login_path, current_path);
         if merged != current_path {
             out.push(("PATH".to_string(), merged));
         }
@@ -64,20 +75,33 @@ pub fn decide(
     out
 }
 
-/// The text between the markers, or `None` when either is missing.
-pub fn between_markers(text: &str) -> Option<&str> {
-    let start = text.find(BEGIN)? + BEGIN.len();
-    let rest = &text[start..];
-    let end = rest.find(END)?;
+/// The bytes between the markers, or `None` when either is missing.
+fn between(bytes: &[u8]) -> Option<&[u8]> {
+    let start = find(bytes, BEGIN.as_bytes())? + BEGIN.len();
+    let rest = &bytes[start..];
+    let end = find(rest, END.as_bytes())?;
     Some(&rest[..end])
 }
 
+/// The text between the markers, or `None` when either is missing or the text is not UTF-8.
+pub fn between_markers(text: &str) -> Option<&str> {
+    std::str::from_utf8(between(text.as_bytes())?).ok()
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
 /// `NAME=VALUE` entries separated by NUL bytes. A value may hold `=` and newlines. An entry
-/// whose name is not a normal variable name is skipped.
-pub fn parse_env(text: &str) -> Vec<(&str, &str)> {
-    text.split('\0')
-        .filter_map(|entry| entry.split_once('='))
-        .filter(|(name, _)| valid_name(name))
+/// whose name is not a normal variable name, or not UTF-8, is skipped; the value stays as bytes.
+fn parse_env(bytes: &[u8]) -> Vec<(&str, &[u8])> {
+    bytes
+        .split(|b| *b == 0)
+        .filter_map(|entry| {
+            let eq = entry.iter().position(|b| *b == b'=')?;
+            let name = std::str::from_utf8(&entry[..eq]).ok()?;
+            valid_name(name).then_some((name, &entry[eq + 1..]))
+        })
         .collect()
 }
 
@@ -88,7 +112,7 @@ fn valid_name(name: &str) -> bool {
 }
 
 /// The login shell's entries first, then the current ones not already there.
-pub fn merge(login: &str, current: &str) -> String {
+fn merge(login: &str, current: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for part in login.split(':').chain(current.split(':')) {
         if !part.is_empty() && !out.contains(&part) {
@@ -148,7 +172,7 @@ pub fn fix() {}
 /// to exit, and any background job it started is left alone. Only if it has not exited by then,
 /// or nothing was read, is its whole process group killed.
 #[cfg(unix)]
-pub fn capture_login_output(shell: &OsStr, limit: Duration) -> String {
+pub fn capture_login_output(shell: &OsStr, limit: Duration) -> Vec<u8> {
     use std::io::Read;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
@@ -167,12 +191,12 @@ pub fn capture_login_output(shell: &OsStr, limit: Duration) -> String {
         .spawn()
     {
         Ok(child) => child,
-        Err(_) => return String::new(),
+        Err(_) => return Vec::new(),
     };
     let Some(mut stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return String::new();
+        return Vec::new();
     };
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -217,7 +241,7 @@ pub fn capture_login_output(shell: &OsStr, limit: Duration) -> String {
         let _ = child.kill();
         let _ = child.wait();
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    bytes
 }
 
 /// Whether the child exits before `deadline`.

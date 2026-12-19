@@ -89,7 +89,7 @@ async fn check_http(cfg: &ModelConfig) -> ModelCheck {
             Some(value) => request = request.bearer_auth(value),
             None => {
                 // Named only when it looks like a variable name, so a stray value is never echoed.
-                unset_note = if looks_like_variable(var) {
+                unset_note = if crate::config_message::is_env_name(var) {
                     format!(" The variable {var} isn't set, so no key was sent.")
                 } else {
                     " The variable for the key isn't set, so no key was sent.".to_string()
@@ -107,7 +107,7 @@ async fn check_http(cfg: &ModelConfig) -> ModelCheck {
         Err(e) if e.is_builder() => ModelCheck {
             answers: false,
             detail: format!(
-                "Labmate can't send the key for {} in models.toml, so its value isn't a valid header.",
+                "The key for {} can't be sent: it holds a character that isn't allowed, such as a line break.",
                 cfg.name
             ),
         },
@@ -160,14 +160,6 @@ fn shown_base(raw: &str) -> Option<String> {
         url.scheme(),
         url.path().trim_end_matches('/')
     ))
-}
-
-/// Whether a name is a plain variable name: letters, digits and underscores, not starting with a
-/// digit.
-fn looks_like_variable(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 /// Whether `command` names an executable in one of the folders of `path_var`. A command with a
