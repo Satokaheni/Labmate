@@ -7,6 +7,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use labmate_app::catalog::{ConversationInfo, ConversationView};
+use labmate_app::sessions::{StartArgs, Started};
 use labmate_app::ui_event::{CallView, Facts, UiEnvelope, UiEvent};
 use ts_rs::{Config, TS};
 
@@ -37,4 +39,8 @@ fn bindings_are_written() {
     write_one::<UiEvent>(&cfg, &dir);
     write_one::<CallView>(&cfg, &dir);
     write_one::<Facts>(&cfg, &dir);
+    write_one::<Started>(&cfg, &dir);
+    write_one::<StartArgs>(&cfg, &dir);
+    write_one::<ConversationInfo>(&cfg, &dir);
+    write_one::<ConversationView>(&cfg, &dir);
 }
