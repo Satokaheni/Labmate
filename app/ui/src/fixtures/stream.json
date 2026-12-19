@@ -81,7 +81,7 @@
         }
       ],
       "answer": null,
-      "elapsed_ms": 2400,
+      "elapsed_ms": 1480,
       "prompt_tokens": 2100,
       "completion_tokens": 60,
       "reasoning_tokens": 17
@@ -118,8 +118,8 @@
       "id": "call-1",
       "ok": true,
       "duration_ms": 1,
-      "preview": "def mean(values):\n    return sum(values) / len(values)",
-      "chars": 54,
+      "preview": "     1\tdef mean(values):\n     2\t    return sum(values) / len(values)",
+      "chars": 68,
       "cut": false,
       "facts": {
         "exit_code": null,
@@ -560,7 +560,7 @@
         }
       ],
       "answer": "## Fixing the mean of an empty list\n\nThe `mean` helper in `stats.py` divides by the length of its input. When the list is empty that length is zero, so the call fails with a `ZeroDivisionError` that does not say what went wrong.\n\n### What changes\n\n- Reject an empty input with a clear `ValueError`.\n- Keep the arithmetic the same for every other input.\n- Add one test for the empty case.\n\nThe mean of $n$ values is $\\bar{x} = \\frac{1}{n} \\sum_{i=1}^{n} x_i$, which is undefined for $n = 0$. The guard makes that case explicit:\n\n$$\n\\bar{x} = \\begin{cases} \\dfrac{1}{n}\\sum_{i=1}^{n} x_i & n \\ge 1 \\\\ \\text{error} & n = 0 \\end{cases}\n$$\n\n### Why a clear error helps\n\nA bare `ZeroDivisionError` points at the arithmetic, not at the caller. The caller passed an empty list, and that is the thing worth reporting. A `ValueError` with a message names the input that was wrong, so a traceback in a log is enough to find the cause without reading the function.\n\nCallers that want a default for empty input can catch the error at their own boundary. Keeping the default out of `mean` itself means the function has one meaning: the mean of a non-empty sequence.\n\n### Edge cases\n\n- A single value returns that value.\n- A tuple, a generator that has been materialised into a list, and a list of floats all behave the same way.\n- A list of very large integers keeps its precision when the sum is an integer, because the division only happens at the end.\n\n### Compatibility\n\nEvery call that worked before still returns the same number. Only the empty input changes, from an unhelpful exception to a clear one.\n\nHere is the new function:\n\n```python\ndef mean(values):\n    if not values:\n        raise ValueError(\"mean() of an empty sequence\")\n    return sum(values) / len(values)\n```\n\nI have not run the test suite in this answer, so the claim that the change is complete rests on reading the code. Running `pytest` in the workspace will confirm it.\n",
-      "elapsed_ms": 6120,
+      "elapsed_ms": 13690,
       "prompt_tokens": 2480,
       "completion_tokens": 730,
       "reasoning_tokens": 0

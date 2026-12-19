@@ -47,7 +47,7 @@
         }
       ],
       "answer": null,
-      "elapsed_ms": 910,
+      "elapsed_ms": 370,
       "prompt_tokens": 1490,
       "completion_tokens": 18,
       "reasoning_tokens": 0
@@ -116,7 +116,7 @@
     "event": {
       "type": "ended",
       "status": "model_error",
-      "answer": "model request failed after 3 attempts: error sending request for url (http://127.0.0.1:8000/v1/chat/completions): Connection refused (os error 61)",
+      "answer": "model request failed after 3 attempts: request error: error sending request for url (http://127.0.0.1:8000/v1/chat/completions)",
       "elapsed_s": 1.9,
       "tool_calls": 1,
       "guard_refusals": 0,

@@ -47,7 +47,7 @@
         }
       ],
       "answer": null,
-      "elapsed_ms": 1400,
+      "elapsed_ms": 370,
       "prompt_tokens": 2010,
       "completion_tokens": 52,
       "reasoning_tokens": 0
@@ -84,8 +84,8 @@
       "id": "call-1",
       "ok": true,
       "duration_ms": 1,
-      "preview": "pub fn steps(n: u64) -> u64 {\n    let mut t = 0;\n    for i in 1..n {\n        t += i;\n    }\n    t\n}",
-      "chars": 98,
+      "preview": "     1\tpub fn steps(n: u64) -> u64 {\n     2\t    let mut t = 0;\n     3\t    for i in 1..n {\n     4\t        t += i;\n     5\t    }\n     6\t    t\n     7\t}",
+      "chars": 147,
       "cut": false,
       "facts": {
         "exit_code": null,
@@ -130,7 +130,7 @@
         }
       ],
       "answer": null,
-      "elapsed_ms": 2310,
+      "elapsed_ms": 370,
       "prompt_tokens": 2240,
       "completion_tokens": 96,
       "reasoning_tokens": 0
@@ -167,8 +167,8 @@
       "id": "call-2",
       "ok": true,
       "duration_ms": 1,
-      "preview": "replaced 1 occurrence in calc/src/lib.rs",
-      "chars": 40,
+      "preview": "replaced 1 occurrence in calc/src/lib.rs (19 chars -> 20 chars)",
+      "chars": 63,
       "cut": false,
       "facts": {
         "exit_code": null,
@@ -213,7 +213,7 @@
         }
       ],
       "answer": null,
-      "elapsed_ms": 1840,
+      "elapsed_ms": 370,
       "prompt_tokens": 2390,
       "completion_tokens": 71,
       "reasoning_tokens": 0

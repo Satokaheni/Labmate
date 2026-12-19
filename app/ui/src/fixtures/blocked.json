@@ -47,7 +47,7 @@
         }
       ],
       "answer": null,
-      "elapsed_ms": 1620,
+      "elapsed_ms": 370,
       "prompt_tokens": 1980,
       "completion_tokens": 54,
       "reasoning_tokens": 0
@@ -84,8 +84,8 @@
       "id": "call-1",
       "ok": true,
       "duration_ms": 1,
-      "preview": "pub fn total(v: &[i64]) -> i64 {\n    v.iter().sum()\n}",
-      "chars": 53,
+      "preview": "     1\tpub fn total(v: &[i64]) -> i64 {\n     2\t    v.iter().sum()\n     3\t}",
+      "chars": 74,
       "cut": false,
       "facts": {
         "exit_code": null,
@@ -123,14 +123,14 @@
           "id": "call-2",
           "name": "run_tests",
           "label": "Ran tests",
-          "detail": "calc/tests",
+          "detail": "calc",
           "added": null,
           "removed": null,
-          "arguments": "{\"runner\": \"cargo\", \"path\": \"calc/tests\"}"
+          "arguments": "{\"path\": \"calc\", \"runner\": \"cargo\", \"package\": \"calc\"}"
         }
       ],
       "answer": null,
-      "elapsed_ms": 2950,
+      "elapsed_ms": 370,
       "prompt_tokens": 2600,
       "completion_tokens": 88,
       "reasoning_tokens": 0
@@ -149,10 +149,10 @@
         "id": "call-2",
         "name": "run_tests",
         "label": "Ran tests",
-        "detail": "calc/tests",
+        "detail": "calc",
         "added": null,
         "removed": null,
-        "arguments": "{\"runner\": \"cargo\", \"path\": \"calc/tests\"}"
+        "arguments": "{\"path\": \"calc\", \"runner\": \"cargo\", \"package\": \"calc\"}"
       }
     }
   },
@@ -162,6 +162,36 @@
     "turn": 1,
     "seq": 9,
     "at": 1796700003.33,
+    "event": {
+      "type": "approval_asked",
+      "call_id": "call-2",
+      "tool": "run_tests",
+      "command": "cargo test --no-fail-fast --message-format=json --manifest-path /Users/you/ab-fixtures/Cargo.toml -p calc",
+      "folder": "/Users/you/ab-fixtures",
+      "covers": "run_tests"
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 10,
+    "at": 1796700007.7,
+    "event": {
+      "type": "approval_answered",
+      "call_id": "call-2",
+      "tool": "run_tests",
+      "command": "cargo test --no-fail-fast --message-format=json --manifest-path /Users/you/ab-fixtures/Cargo.toml -p calc",
+      "answer": "once",
+      "waited_ms": 4370
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 11,
+    "at": 1796700008.07,
     "event": {
       "type": "tool_done",
       "id": "call-2",
@@ -183,8 +213,19 @@
     "conversation": "conv-blocked",
     "session": "sess-blocked",
     "turn": 1,
-    "seq": 10,
-    "at": 1796700578.7,
+    "seq": 12,
+    "at": 1796700588.44,
+    "event": {
+      "type": "model_call",
+      "summary": false
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 13,
+    "at": 1796700603.81,
     "event": {
       "type": "budget",
       "reason": "deadline"
@@ -194,13 +235,13 @@
     "conversation": "conv-blocked",
     "session": "sess-blocked",
     "turn": 1,
-    "seq": 11,
-    "at": 1796700579.07,
+    "seq": 14,
+    "at": 1796700604.18,
     "event": {
       "type": "ended",
       "status": "blocked",
       "answer": "Stopped: deadline. Last actions: read_file ok, run_tests ok.",
-      "elapsed_s": 578.3,
+      "elapsed_s": 603.4,
       "tool_calls": 2,
       "guard_refusals": 0,
       "tokens": 4722
