@@ -56,6 +56,10 @@ pub fn config_state(dir: &Path, s: &Settings) -> ConfigState {
         Ok(cfg) => cfg,
         Err(e) => return invalid(setup_message(&e.to_string())),
     };
+    // A tool that does not exist is a bootstrap error, not a surprise at the first send.
+    if let Err(e) = lm_tools::Registry::checked(&cfg.tools) {
+        return invalid(setup_message(&e));
+    }
     let models = match load_models(&dir.join("models.toml")) {
         Ok(models) => models,
         Err(e) => return invalid(setup_message(&e.to_string())),
@@ -63,15 +67,23 @@ pub fn config_state(dir: &Path, s: &Settings) -> ConfigState {
     if models.is_empty() {
         return invalid("models.toml defines no models.".into());
     }
-    let mut files = vec![cfg.system_prompt.clone()];
-    files.extend(cfg.prompt_rules.iter().cloned());
+    // A missing prompt file is named by its setting. Its path is what the user typed, and a key
+    // pasted there would show, so the path stays off the screen.
+    let mut files: Vec<(&str, std::path::PathBuf)> =
+        vec![("system_prompt", cfg.system_prompt.clone())];
+    files.extend(
+        cfg.prompt_rules
+            .iter()
+            .map(|rel| ("prompt_rules", rel.clone())),
+    );
     if cfg.context.enabled {
-        files.push(cfg.context.summary_prompt.clone());
+        files.push(("context.summary_prompt", cfg.context.summary_prompt.clone()));
     }
-    for rel in files {
-        let path = dir.join(&rel);
-        if !path.is_file() {
-            return invalid(format!("Labmate can't find {}.", path.display()));
+    for (setting, rel) in files {
+        if !dir.join(&rel).is_file() {
+            return invalid(format!(
+                "harness.toml: {setting} points to a file that isn't there."
+            ));
         }
     }
 
@@ -80,11 +92,10 @@ pub fn config_state(dir: &Path, s: &Settings) -> ConfigState {
         _ => cfg.default_model.clone(),
     };
     if !models.contains_key(&default_model) {
-        let defined: Vec<&str> = models.keys().map(String::as_str).collect();
-        return invalid(format!(
-            "harness.toml's default_model is {default_model}, but models.toml doesn't define it. It defines: {}.",
-            defined.join(", ")
-        ));
+        // The name is left out: a key pasted into default_model would show in it.
+        return invalid(
+            "harness.toml's default_model names a model that models.toml doesn't define.".into(),
+        );
     }
     let default_mode = s
         .mode
@@ -241,13 +252,14 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_prompt_file_is_invalid_and_names_its_path() {
+    fn a_missing_prompt_file_is_invalid_and_names_its_setting_not_its_path() {
         let dir = tempfile::tempdir().unwrap();
         copy_shipped_config(dir.path());
         fs::remove_file(dir.path().join("prompts/cite_sources.md")).unwrap();
         match config_state(dir.path(), &Settings::default()) {
             ConfigState::Invalid { message } => {
-                assert!(message.contains("cite_sources.md"), "{message}");
+                assert!(message.contains("prompt_rules"), "{message}");
+                assert!(!message.contains("cite_sources.md"), "{message}");
             }
             other => panic!("expected invalid, got {other:?}"),
         }
@@ -305,7 +317,7 @@ mod tests {
             ConfigState::Invalid { message } => {
                 assert_eq!(
                     message,
-                    "harness.toml's default_model is ghost, but models.toml doesn't define it. It defines: claude-code-haiku, claude-code-opus, gemma4-26b-a4b, qwen38-27b."
+                    "harness.toml's default_model names a model that models.toml doesn't define."
                 );
             }
             other => panic!("expected invalid, got {other:?}"),

@@ -125,7 +125,10 @@ pub(crate) fn open_new_chat(
     let id = shared
         .store
         .new_conversation(title, workspace, model)
-        .map_err(|_| AppError::CannotSave(shared.store_path.display().to_string()))?;
+        .map_err(|e| {
+            eprintln!("store error: {e}");
+            AppError::CannotSave(shared.store_path.display().to_string())
+        })?;
     match resume(&id.0) {
         Ok(conv) => Ok((id.0, conv)),
         Err(e) => {

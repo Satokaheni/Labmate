@@ -135,3 +135,50 @@ async fn a_chat_cannot_be_deleted_while_labmate_closes() {
         "Labmate is closing, so this chat can't be deleted now."
     );
 }
+
+#[test]
+fn a_store_from_a_newer_labmate_says_to_update_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.db");
+    drop(lm_store::Store::open(&path).unwrap());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    let err = match labmate_app::sessions::Sessions::open(&path) {
+        Ok(_) => panic!("a newer store is refused"),
+        Err(e) => e,
+    };
+    assert_eq!(
+        err.to_string(),
+        "This store was written by a newer Labmate. Update the app to open it."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_cannot_be_saved_names_the_store_and_hides_the_cause() {
+    // A trigger makes every new chat's insert fail, with a message that must not reach the screen.
+    let fx = Fixture::new().await;
+    fx.script(vec![common::text("Done.")]).await;
+    let sessions = fx.sessions();
+    let conn = rusqlite::Connection::open(fx.store()).unwrap();
+    conn.execute(
+        "CREATE TRIGGER no_conv BEFORE INSERT ON conversations BEGIN SELECT RAISE(ABORT, 'PROBE-CAUSE'); END",
+        [],
+    )
+    .unwrap();
+    let Err(err) = sessions
+        .start(
+            &fx.config(),
+            args(None, &fx.ws(), "x", PermissionMode::WorkspaceWrite),
+            Collect::new(),
+        )
+        .await
+    else {
+        panic!("the chat cannot be saved")
+    };
+    let shown = err.to_string();
+    assert!(shown.contains(&fx.store().display().to_string()), "{shown}");
+    assert!(shown.contains("Check that the folder exists"), "{shown}");
+    assert!(!shown.contains("PROBE-CAUSE"), "{shown}");
+}

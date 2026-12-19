@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Collect, Fixture, args, text, tool, wait_until};
+use common::{Collect, Fixture, args, sse, text, tool, wait_until};
 use labmate_app::error::AppError;
 use labmate_app::ui_event::UiEvent;
 use lm_core::permissions::{ApprovalAnswer, PermissionMode};
@@ -402,4 +402,98 @@ async fn an_answer_for_a_call_never_asked_is_no_question() {
         .await;
     assert!(matches!(nope, Err(AppError::NoQuestion)), "got {nope:?}");
     sessions.stop_all(Duration::from_secs(30)).await;
+}
+
+/// One reply with two shell calls under one id, the shape a model can send.
+fn two_shell_calls(id: &str, first: &str, second: &str) -> wiremock::ResponseTemplate {
+    sse(&[json!({"choices":[{"delta":{"tool_calls":[
+        {"index":0,"id":id,"type":"function","function":{"name":"shell","arguments":json!({"command":first}).to_string()}},
+        {"index":1,"id":id,"type":"function","function":{"name":"shell","arguments":json!({"command":second}).to_string()}}]},
+        "finish_reason":"tool_calls"}],
+        "usage":{"prompt_tokens":10,"completion_tokens":3}})])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_click_on_two_calls_in_one_reply_never_runs_the_second() {
+    for id in ["", "call_0"] {
+        for gap in [0u64, 60, 200] {
+            let fx = Fixture::new().await;
+            fx.write_harness(&["write_file", "list_dir", "shell"]);
+            fx.script(vec![
+                two_shell_calls(id, "echo first", "touch second-ran"),
+                text("Done."),
+            ])
+            .await;
+            let sessions = fx.sessions();
+            let sink = Collect::new();
+            let started = sessions
+                .start(
+                    &fx.config(),
+                    args(None, &fx.ws(), "Twice", PermissionMode::WorkspaceWrite),
+                    sink.clone(),
+                )
+                .await
+                .unwrap();
+            sink.until(|e| matches!(&e.event, UiEvent::ApprovalAsked { call_id, command, .. } if call_id == id && command == "echo first"))
+                .await;
+            sessions
+                .answer(
+                    &started.conversation,
+                    id,
+                    "echo first",
+                    ApprovalAnswer::AllowOnce,
+                )
+                .await
+                .unwrap();
+            // The stale click lands this long after the genuine one.
+            tokio::time::sleep(Duration::from_millis(gap)).await;
+            let stale = sessions
+                .answer(
+                    &started.conversation,
+                    id,
+                    "echo first",
+                    ApprovalAnswer::AllowOnce,
+                )
+                .await;
+            assert!(
+                matches!(
+                    stale,
+                    Err(AppError::NoQuestion) | Err(AppError::CardChanged)
+                ),
+                "id {id:?} at {gap} ms: the stale click is refused, got {stale:?}"
+            );
+            // Once the second card is open, the first card's command still cannot approve it.
+            wait_until(|| asked_call_ids(&sink).len() == 2).await;
+            let stale_open = sessions
+                .answer(
+                    &started.conversation,
+                    id,
+                    "echo first",
+                    ApprovalAnswer::AllowOnce,
+                )
+                .await;
+            assert!(
+                matches!(stale_open, Err(AppError::CardChanged)),
+                "id {id:?}: a stale card is refused once the second is open, got {stale_open:?}"
+            );
+            assert!(
+                !fx.ws().join("second-ran").exists(),
+                "id {id:?}: the second command did not run"
+            );
+            sessions
+                .answer(
+                    &started.conversation,
+                    id,
+                    "touch second-ran",
+                    ApprovalAnswer::Reject,
+                )
+                .await
+                .unwrap();
+            sink.until_closed().await;
+            assert!(
+                !fx.ws().join("second-ran").exists(),
+                "id {id:?}: rejected, so it did not run"
+            );
+        }
+    }
 }

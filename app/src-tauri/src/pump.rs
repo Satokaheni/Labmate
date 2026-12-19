@@ -4,7 +4,9 @@
 //!
 //! When a catch-up cannot read the store, the catch-up stays owed: stored events wait for it, it is
 //! retried about once a second while the run is quiet, and once more before the run closes. If it
-//! still fails, the view is told it is incomplete before `RunClosed`.
+//! still fails, the view is told it is incomplete before `RunClosed`. The give-up comes after
+//! about three seconds of failed tries: the view is marked incomplete once, and the run goes on
+//! live, with the events held while the store was unreadable played through in order.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -82,6 +84,8 @@ struct Pump {
     /// Stored events that arrived while a catch-up was owed. A successful catch-up reads them from
     /// the store; giving up plays them through, so a question that arrived meanwhile still shows.
     held: Vec<Arc<StoredEvent>>,
+    /// A stream delta was skipped while a stored event was missing: the text may have a hole.
+    dropped_delta: bool,
     /// Set after a catch-up: text deltas are dropped until the next model request, since the
     /// text before the gap is gone and a text with a hole in it is worse than none.
     gap: bool,
@@ -111,6 +115,7 @@ impl Pump {
             arrived: false,
             incomplete_sent: false,
             held: Vec::new(),
+            dropped_delta: false,
             gap: false,
             mapper: LiveMapper::default(),
             announce: spec.announce,
@@ -196,10 +201,10 @@ impl Pump {
                 if self.is_sent(stored) {
                     return;
                 }
-                // While a catch-up is owed, a stored event waits: the store has it, so a catch-up
-                // reads it in order, and giving up plays it through. An event whose write failed
-                // has no seq, so it cannot be read back and is sent now.
-                if self.owed && stored.seq.is_some() {
+                // While a catch-up is owed, a stored event waits, whether or not it has a seq. A
+                // catch-up reads the stored ones in order and sends the rest after them; giving
+                // up plays them all through in arrival order.
+                if self.owed {
                     if let RunEvent::Stored(stored) = event {
                         self.held.push(stored);
                     }
@@ -217,6 +222,7 @@ impl Pump {
             }
             RunEvent::Delta { .. } => {
                 if self.gap {
+                    self.dropped_delta = true;
                     return;
                 }
             }

@@ -23,8 +23,13 @@ impl Pump {
             let incomplete = self.own(UiEvent::Incomplete);
             self.batch.push(incomplete);
         }
+        let hole = std::mem::take(&mut self.dropped_delta);
         for stored in std::mem::take(&mut self.held) {
             self.take(RunEvent::Stored(stored));
+        }
+        // The replay may have started a reply again; a delta dropped before it still leaves a hole.
+        if hole {
+            self.gap = true;
         }
     }
 
@@ -39,6 +44,7 @@ impl Pump {
                 // No event of this turn is stored yet: there is nothing to catch up on.
                 Ok(None) => {
                     self.owed = false;
+                    self.owed_since = None;
                     if lost {
                         self.gap = true;
                     }
@@ -52,10 +58,15 @@ impl Pump {
                 let fed = self.feed(&session, timeline);
                 self.owed = false;
                 self.owed_since = None;
-                // The store has every event that was held, so the held copies are done with.
-                self.held.clear();
                 if lost || fed > 0 {
                     self.gap = true;
+                }
+                // The store has the held events that have a seq. Those without one were never
+                // written, so they are sent now, in the order they came.
+                for stored in std::mem::take(&mut self.held) {
+                    if stored.seq.is_none() {
+                        self.take(RunEvent::Stored(stored));
+                    }
                 }
             }
             Err(e) => self.owe(e),
