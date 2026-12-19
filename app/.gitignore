@@ -1,0 +1,8 @@
+# Build output and local state.
+node_modules/
+dist/
+target/
+src-tauri/gen/
+
+# The root .gitignore drops npm lockfiles; this app tracks its own.
+!package-lock.json

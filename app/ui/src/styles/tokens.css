@@ -1,0 +1,72 @@
+/*
+ * Design tokens. The only file where colour values are written.
+ * Each colour is written once with light-dark(); color-scheme picks the
+ * side. data-theme on <html> forces a scheme, and with no attribute the
+ * OS setting decides.
+ */
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#ffffff, #141517);
+  --sidebar: light-dark(#f8f9fa, #1a1b1d);
+  /* macOS only: the sidebar is see-through so the window effect shows. */
+  --sidebar-glass: light-dark(rgba(248, 249, 250, 0.72), rgba(26, 27, 29, 0.72));
+  --surface: light-dark(#ffffff, #232426);
+  --code: light-dark(#f6f7f8, #1c1d1f);
+  --text: light-dark(#101215, #f4f5f6);
+  --text-2: light-dark(#5f646b, #c9ccd1);
+  --text-3: light-dark(#868a91, #9a9fa6);
+  --border: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.08));
+  --border-strong: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.14));
+  --hover: light-dark(rgba(30, 40, 60, 0.06), rgba(255, 255, 255, 0.07));
+  --accent: light-dark(#6d5df5, #9d90ff);
+  --accent-soft: light-dark(#efedfe, #2a2b2e);
+  --ok: light-dark(#22a55a, #3cc474);
+  --warn: light-dark(#d98a06, #f0a73a);
+  --err: light-dark(#d93636, #f06060);
+
+  --shadow-soft: 0 3px 10px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.3));
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono Variable", Consolas, monospace;
+
+  --text-body: 14px;
+  --leading-body: 22px;
+  --text-row: 13px;
+  --text-meta: 12px;
+  --text-code: 12px;
+  --leading-code: 19px;
+  --text-code-header: 11px;
+
+  --radius-row: 8px;
+  --radius-button: 12px;
+  --radius-panel: 14px;
+  --radius-bubble: 18px;
+  --radius-input: 24px;
+
+  --motion-fast: 100ms;
+  --motion-base: 200ms;
+  --motion-slow: 300ms;
+  --ease-out: ease-out;
+  --shimmer-duration: 1.8s;
+
+  --sidebar-width: 280px;
+  --header-height: 52px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,0 +1,90 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+/* Transparent so the macOS window effect shows through the sidebar. */
+html,
+body {
+  background: transparent;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+.frame {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  height: 100%;
+}
+
+.frame-sidebar {
+  background: var(--sidebar);
+  border-right: 0.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 10px 12px;
+}
+
+/* A strip for the traffic lights, which sit over the overlay title bar. */
+.frame-titlebar {
+  display: none;
+  height: 0;
+}
+
+.frame-main {
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.frame-header {
+  align-items: center;
+  border-bottom: 0.5px solid var(--border);
+  display: flex;
+  flex: none;
+  height: var(--header-height);
+  padding: 0 20px;
+}
+
+.frame-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* macOS: the window effect shows through the sidebar; the centre stays opaque. */
+[data-platform="macos"] .frame-sidebar {
+  background: var(--sidebar-glass);
+}
+
+[data-platform="macos"] .frame-titlebar {
+  display: block;
+  height: 36px;
+}
+
+.brand {
+  align-items: center;
+  display: flex;
+  font-size: 15px;
+  font-weight: 600;
+  gap: 8px;
+  padding: 2px 6px 10px;
+}
