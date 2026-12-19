@@ -1,0 +1,159 @@
+/* The notices above the box: the queue, the banner and the approval card. */
+
+.queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 0 auto;
+  padding: 0;
+  width: min(632px, calc(100% - 48px));
+}
+
+.queueRow {
+  align-items: center;
+  background: var(--surface);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius-row);
+  display: flex;
+  gap: 8px;
+  padding: 4px 6px 4px 12px;
+}
+
+.queueText {
+  color: var(--text-2);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.close {
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-3);
+  cursor: pointer;
+  font: inherit;
+  height: 22px;
+  line-height: 1;
+  width: 22px;
+}
+
+.close:hover {
+  background: var(--hover);
+}
+
+.banner {
+  align-items: center;
+  background: var(--surface);
+  border: 0.5px solid var(--err);
+  border-radius: var(--radius-row);
+  color: var(--text);
+  display: flex;
+  gap: 10px;
+  margin: 0 auto;
+  padding: 6px 8px 6px 12px;
+  width: min(632px, calc(100% - 48px));
+}
+
+.bannerText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bannerButton {
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: 999px;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  padding: 3px 10px;
+}
+
+.approval {
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-input);
+  box-shadow: var(--shadow-soft);
+  margin: 0 auto;
+  padding: 12px 14px 10px;
+  width: min(632px, calc(100% - 48px));
+}
+
+.approvalTitle {
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+
+.command {
+  background: var(--code);
+  border-radius: var(--radius-row);
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+  margin: 0;
+  max-height: calc(12 * var(--leading-code) + 8px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 4px 8px;
+  white-space: pre-wrap;
+}
+
+.folderLine {
+  color: var(--text-3);
+}
+
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.button,
+.buttonPrimary {
+  background: var(--hover);
+  border: 0;
+  border-radius: var(--radius-button);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  padding: 6px 12px;
+}
+
+.buttonPrimary {
+  align-items: flex-start;
+  background: var(--accent);
+  color: var(--bg);
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+
+.scope {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.button:disabled,
+.buttonPrimary:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.stop {
+  align-self: flex-start;
+  background: none;
+  border: 0;
+  color: var(--text-3);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  margin-top: 6px;
+  padding: 0;
+}

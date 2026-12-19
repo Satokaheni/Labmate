@@ -5,6 +5,8 @@ import { useStore } from './state/context';
 import { useChat, useOpenChat, useStartError } from './state/hooks';
 import { ChatView } from './chat/ChatView';
 import { Frame } from './shell/Frame';
+import { Composer } from './composer/Composer';
+import styles from './App.module.css';
 import { Mark } from './shell/Mark';
 
 /** Says why the store could not start, with a way to try again. The window is up either way. */
@@ -43,7 +45,12 @@ export function App({ api }: { api: Api }) {
             </div>
           }
         >
-          <OpenChatView />
+          <div className={styles.column}>
+            <div className={styles.pane}>
+              <OpenChatView />
+            </div>
+            <Composer />
+          </div>
         </Frame>
       </StoreProvider>
     </ApiProvider>

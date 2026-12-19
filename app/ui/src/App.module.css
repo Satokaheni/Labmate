@@ -1,0 +1,13 @@
+/* The chat column above, the input box below it. The box has its own height, so the chat shrinks
+   to make room instead of being covered. */
+.column {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.pane {
+  flex: 1;
+  min-height: 0;
+}
