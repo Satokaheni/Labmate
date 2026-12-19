@@ -1,12 +1,17 @@
 // Helpers for the state tests: fixtures as typed envelopes, and seeded random splits, so a
 // failing split can be run again.
 import type { UiEnvelope } from '../bindings/UiEnvelope';
-import { loadFixture, FIXTURE_NAMES } from '../api/fixtures';
+import { FIXTURE_NAMES } from '../api/fixtures';
 
 export { FIXTURE_NAMES };
 
+// Tests read every fixture at once; the app reads them lazily (see api/fixtures.ts).
+const eager = import.meta.glob<UiEnvelope[]>('../fixtures/*.json', { eager: true, import: 'default' });
+
 export function fixture(name: string): UiEnvelope[] {
-  return loadFixture(name);
+  const path = Object.keys(eager).find((p) => p.endsWith(`/${name}.json`));
+  if (!path) throw new Error(`no fixture named ${name}`);
+  return eager[path];
 }
 
 /** The stored events only, as a reopened chat gets them. */

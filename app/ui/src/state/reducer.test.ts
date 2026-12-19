@@ -104,7 +104,7 @@ describe('streamed steps and the reply that replaces them', () => {
 
     const replied = apply(drafting, [stored(reply({ calls: [call('c1', 'read_file')] }), 2)]);
     expect(turnOf(replied).steps).toEqual([
-      expect.objectContaining({ kind: 'tool', id: 'c1', state: 'running' }),
+      expect.objectContaining({ kind: 'tool', id: 'c1', state: 'waiting' }),
     ]);
   });
 
@@ -283,8 +283,8 @@ describe('notes and incomplete turns', () => {
       stored({ type: 'budget', reason: 'deadline' }, 3),
     ]);
     expect(turnOf(chat).steps).toEqual([
-      { kind: 'note', text: 'Earlier messages were condensed (trim).' },
-      { kind: 'note', text: 'Stopped by the budget: deadline.' },
+      { kind: 'note', text: 'Older tool results trimmed to make room' },
+      { kind: 'note', text: 'Stopped: the time limit was reached' },
     ]);
   });
 
@@ -307,5 +307,122 @@ describe('the rest of the chat', () => {
     const chat = emptyChat('c1');
     const unknown = { ...env(started()), event: { type: 'from_a_future_build' } } as unknown as UiEnvelope;
     expect(apply(chat, [unknown])).toBe(chat);
+  });
+});
+
+describe('waiting calls, and calls that never start', () => {
+  it('a call the reply lists is waiting until its start event moves it to running', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('c1', 'read_file'), call('c2', 'shell')] }), 2),
+      stored({ type: 'tool_started', id: 'c1', call: call('c1', 'read_file') }, 3),
+    ]);
+    expect(turnOf(chat).steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['running', 'waiting']);
+  });
+
+  it('calls still waiting or running when the turn ends are skipped, so none reads running for good', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('c1', 'shell'), call('c2', 'shell'), call('c3', 'shell')] }), 2),
+      stored({ type: 'tool_started', id: 'c1', call: call('c1', 'shell') }, 3),
+      stored({ type: 'tool_done', id: 'c1', ok: false, duration_ms: 1, preview: '', chars: 0, cut: true, facts: { exit_code: null, timed_out: false, tests_total: null, tests_failed: null, results: null } }, 4),
+      stored({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: 1, tool_calls: 1, guard_refusals: 0, tokens: 0 }, 5),
+    ]);
+    expect(turnOf(chat).steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['error', 'skipped', 'skipped']);
+  });
+
+  it('a tool start with the same id as an earlier row moves the newest one', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('x', 'shell')] }), 2),
+      stored(reply({ calls: [call('x', 'shell')] }), 3),
+      stored({ type: 'tool_started', id: 'x', call: call('x', 'shell') }, 4),
+    ]);
+    expect(turnOf(chat).steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['waiting', 'running']);
+  });
+});
+
+describe('guards that are not refusals, and the answer', () => {
+  it('a guard that is not a refusal or a block leaves the streamed answer where it is', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ answer: 'Done.' }), 2),
+      stored({ type: 'guard', guard: 'scope', action: 'note', message: 'Outside the folder.' }, 3),
+    ]);
+    expect(turnOf(chat).answer).toBe('Done.');
+    expect(turnOf(chat).steps).toEqual([{ kind: 'guard', guard: 'scope', action: 'note', message: 'Outside the folder.' }]);
+  });
+
+  it('a block takes the finish answer as a refused draft', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ answer: 'Done.' }), 2),
+      stored({ type: 'guard', guard: 'scope', action: 'block', message: 'No.' }, 3),
+    ]);
+    expect(turnOf(chat)).toMatchObject({ answer: '' });
+    expect(turnOf(chat).steps).toEqual([
+      { kind: 'guard', guard: 'scope', action: 'block', message: 'No.', draft: 'Done.' },
+    ]);
+  });
+
+  it('a cancel clears a half-streamed answer', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      env({ type: 'answer_delta', text: 'half' }),
+      stored({ type: 'cancelled' }, 2),
+    ]);
+    expect(turnOf(chat)).toMatchObject({ answer: '', answering: false });
+  });
+
+  it('a budget stop drops live text that no reply will replace', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      env({ type: 'text_delta', text: 'partial' }),
+      stored({ type: 'budget', reason: 'deadline' }, 2),
+    ]);
+    expect(turnOf(chat).steps.filter((s) => s.kind === 'text')).toEqual([]);
+  });
+});
+
+describe('notes in the words Task 7 uses', () => {
+  it.each([
+    [{ type: 'compacted', stage: 'summary' }, 'Earlier steps summarised to make room'],
+    [{ type: 'compacted', stage: 'overflow' }, 'Compacted (overflow).'],
+    [{ type: 'budget', reason: 'iteration budget of 40 model calls used up' }, 'Stopped: the limit of 40 model calls was reached'],
+    [{ type: 'budget', reason: 'something new' }, 'something new'],
+  ])('%o reads as its note', (event, text) => {
+    const chat = apply(emptyChat('c1'), [env(started()), stored(event as UiEvent, 2)]);
+    expect(turnOf(chat).steps).toEqual([{ kind: 'note', text }]);
+  });
+});
+
+describe('a stale card and an older close', () => {
+  it('an unanswered card from an earlier turn is gone when a new turn starts', () => {
+    const asked = stored({ type: 'approval_asked', call_id: 'old', tool: 'shell', command: 'x', folder: '/w', covers: null }, 2);
+    const running = apply({ ...emptyChat('c1'), running: true }, [env(started()), asked]);
+    expect(apply(running, [env(started(), { session: 's2', turn: 2 })]).approval).toBeUndefined();
+  });
+
+  it('a close for an older turn leaves the newer run running and its card alone', () => {
+    const chat = apply({ ...emptyChat('c1'), running: true }, [
+      env(started()),
+      env(started(), { session: 's2', turn: 2 }),
+      env({ type: 'run_closed', saved: true }, { session: 's2', turn: 2 }),
+    ]);
+    expect(chat.running).toBe(false);
+    const older = apply({ ...emptyChat('c1'), running: true }, [
+      env(started()),
+      env(started(), { session: 's2', turn: 2 }),
+    ]);
+    const closedOld = apply(older, [env({ type: 'run_closed', saved: true }, { session: 's1', turn: 1 })]);
+    expect(closedOld.running).toBe(true);
+    expect(closedOld.turns[0].saved).toBe(true);
+  });
+
+  it('a close while a newer send is pending leaves running and pending alone', () => {
+    // The newer send is pending after the older turn started, as the store does it.
+    const started1 = apply({ ...emptyChat('c1'), running: true }, [env(started())]);
+    const chat = apply({ ...started1, pending: 'next' }, [env({ type: 'run_closed', saved: true })]);
+    expect(chat).toMatchObject({ running: true, pending: 'next' });
   });
 });

@@ -3,7 +3,11 @@
 import type { CallView } from '../bindings/CallView';
 import type { Facts } from '../bindings/Facts';
 
-export type ToolState = 'drafting' | 'running' | 'ok' | 'error';
+/**
+ * drafting: the model is writing the call. waiting: the reply lists it, it has not started.
+ * skipped: the turn ended before it ran.
+ */
+export type ToolState = 'drafting' | 'waiting' | 'running' | 'ok' | 'error' | 'skipped';
 
 export type Step =
   | { kind: 'think'; text: string; ms?: number; live: boolean }
@@ -70,8 +74,10 @@ export interface Chat {
   pending: string | null;
   /** The last thing that went wrong when sending or answering. */
   error: string | null;
+  /** Why the view can read this chat but not continue it, when it can't. */
+  blockedReason: string | null;
 }
 
 export function emptyChat(id: string): Chat {
-  return { id, turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null };
+  return { id, turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null, blockedReason: null };
 }

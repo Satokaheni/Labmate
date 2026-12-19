@@ -29,11 +29,16 @@ function appendLive(steps: Step[], kind: 'think' | 'text', text: string): Step[]
 }
 
 function hasTool(steps: Step[], id: string): boolean {
-  return steps.some((s) => s.kind === 'tool' && s.id === id);
+  return toolIndex(steps, id) >= 0;
+}
+
+/** The newest row with this id: a server may reuse an id within one turn. */
+function toolIndex(steps: Step[], id: string): number {
+  return findLast(steps, (s) => s.kind === 'tool' && s.id === id);
 }
 
 function withTool(steps: Step[], id: string, change: (row: Extract<Step, { kind: 'tool' }>) => Step): Step[] {
-  const i = steps.findIndex((s) => s.kind === 'tool' && s.id === id);
+  const i = toolIndex(steps, id);
   if (i < 0) return steps;
   const row = steps[i] as Extract<Step, { kind: 'tool' }>;
   return steps.map((s, j) => (j === i ? change(row) : s));
@@ -52,7 +57,7 @@ function replyTurn(t: Turn, e: Extract<Event, { type: 'model_reply' }>): Turn {
   if (e.text) steps = [...steps, { kind: 'text', text: e.text, live: false }];
   for (const call of e.calls) {
     if (call.name === FINISH) continue;
-    steps = [...steps, { kind: 'tool', id: call.id, call, state: 'running' }];
+    steps = [...steps, { kind: 'tool', id: call.id, call, state: 'waiting' }];
   }
   const tokensPerSecond = e.elapsed_ms > 0 ? e.completion_tokens / (e.elapsed_ms / 1000) : 0;
   return {
@@ -65,14 +70,33 @@ function replyTurn(t: Turn, e: Extract<Event, { type: 'model_reply' }>): Turn {
 }
 
 function guardStep(t: Turn, e: Extract<Event, { type: 'guard' }>): Turn {
-  const refused: Step = { kind: 'guard', guard: e.guard, action: e.action, message: e.message };
-  // A refused finish keeps its answer on the guard row, so it can be seen and not shown as final.
-  const step: Step = t.answer ? { ...refused, draft: t.answer } : refused;
-  return { ...t, steps: [...t.steps, step], answer: '', answering: false };
+  const row: Step = { kind: 'guard', guard: e.guard, action: e.action, message: e.message };
+  // Only a refusal of the finish takes its answer: the answer goes onto the row, not shown as final.
+  const refused = e.action === 'refuse' || e.action === 'block';
+  if (!refused || t.answer === '') return { ...t, steps: [...t.steps, row] };
+  return { ...t, steps: [...t.steps, { ...row, draft: t.answer }], answer: '', answering: false };
+}
+
+/** Calls that never ran or never finished are shown as skipped once the turn has ended. */
+function settleCalls(steps: Step[]): Step[] {
+  return steps.map((s) => (s.kind === 'tool' && (s.state === 'waiting' || s.state === 'running') ? { ...s, state: 'skipped' as const } : s));
+}
+
+const COMPACTION_NOTES: Record<string, string> = {
+  trim: 'Older tool results trimmed to make room',
+  summary: 'Earlier steps summarised to make room',
+};
+
+/** The budget's reason in plain words; a reason it does not know is shown as it is. */
+export function budgetNote(reason: string): string {
+  if (reason === 'deadline') return 'Stopped: the time limit was reached';
+  const calls = /iteration budget of (\d+) model calls/.exec(reason);
+  if (calls) return `Stopped: the limit of ${calls[1]} model calls was reached`;
+  return reason;
 }
 
 function endTurn(t: Turn, e: Extract<Event, { type: 'ended' }>): Turn {
-  let steps = dropStreamed(t.steps);
+  let steps = settleCalls(dropStreamed(t.steps));
   const last = findLast(steps, (s) => s.kind === 'text');
   if (e.answer && last >= 0) {
     const step = steps[last] as Extract<Step, { kind: 'text' }>;
@@ -132,11 +156,11 @@ export function turnStep(t: Turn, e: Event): Turn {
     case 'guard':
       return guardStep(t, e);
     case 'compacted':
-      return { ...t, steps: [...t.steps, { kind: 'note', text: `Earlier messages were condensed (${e.stage}).` }] };
+      return { ...t, steps: [...t.steps, { kind: 'note', text: COMPACTION_NOTES[e.stage] ?? `Compacted (${e.stage}).` }] };
     case 'budget':
-      return { ...t, steps: [...t.steps, { kind: 'note', text: `Stopped by the budget: ${e.reason}.` }] };
+      return { ...t, steps: [...dropStreamed(t.steps), { kind: 'note', text: budgetNote(e.reason) }], answering: false };
     case 'cancelled':
-      return { ...t, steps: dropStreamed(t.steps), answering: false };
+      return { ...t, steps: dropStreamed(t.steps), answer: '', answering: false };
     case 'restarted':
       return { ...t, steps: dropStreamed(t.steps), answer: '', answering: false };
     case 'ended':

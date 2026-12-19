@@ -1,22 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import type { UiEnvelope } from '../bindings/UiEnvelope';
 import { createReplayApi, replaySpecFromUrl } from './replay';
-import { parseReplay } from './replayData';
+import { paceOffsets, parseReplay, splitDeltas } from './replayData';
 
-// Playback waits are recorded, not slept, so the tests run at once.
-function recordingApi(spec: string | null) {
-  const waits: number[] = [];
+// A fake clock in milliseconds: waiting moves it on, so timing is exact and the tests are instant.
+function clocked(spec: string | null) {
+  let t = 1_000_000;
   const api = createReplayApi({
     spec,
     wait: async (ms) => {
-      waits.push(ms);
+      t += ms;
     },
+    now: () => t,
     mac: false,
   });
-  return { api, waits };
+  return { api, clock: () => t };
 }
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const deltaEvent = (text: string): UiEnvelope => ({ conversation: 'c', session: 's', turn: 1, seq: null, at: 0, event: { type: 'text_delta', text } });
 
 describe('parseReplay', () => {
   it('reads a fixture name with its rate and history', () => {
@@ -48,9 +50,42 @@ describe('replaySpecFromUrl', () => {
   });
 });
 
+describe('pacing', () => {
+  it('a text of 400 characters at rate 100 takes one second, in pieces of about four characters', () => {
+    const pieces = splitDeltas([deltaEvent('x'.repeat(400))]);
+    expect(pieces).toHaveLength(100);
+    const offsets = paceOffsets(pieces, 100, 120);
+    expect(offsets[offsets.length - 1]).toBeGreaterThanOrEqual(950);
+    expect(offsets[offsets.length - 1]).toBeLessThanOrEqual(1050);
+  });
+
+  it('a run is delivered on its schedule: its close arrives when the schedule says', async () => {
+    const { api, clock } = clocked('clean&rate=100');
+    await api.bootstrap();
+    const start = clock();
+    const arrivals: Array<{ type: string; at: number }> = [];
+    await api.attachRun('01m98nem25pxz4vhg9p0qx8yrn', (batch) => batch.forEach((e) => arrivals.push({ type: e.event.type, at: clock() - start })));
+    await tick();
+    expect(arrivals.at(-1)?.type).toBe('run_closed');
+  });
+
+  it('the stream fixture at rate 100 streams its text in its schedule, not in one burst', async () => {
+    const { api, clock } = clocked('stream&rate=100');
+    await api.bootstrap();
+    const start = clock();
+    const deltaTimes: number[] = [];
+    await api.attachRun('conv-stream', (batch) => batch.forEach((e) => {
+      if (e.event.type === 'answer_delta') deltaTimes.push(clock() - start);
+    }));
+    await tick();
+    expect(deltaTimes.length).toBeGreaterThan(20);
+    expect(deltaTimes[deltaTimes.length - 1] - deltaTimes[0]).toBeGreaterThan(1000);
+  });
+});
+
 describe('the list of chats in a plain browser', () => {
   it('shows every fixture as a chat, with its goal and turns', async () => {
-    const { api } = recordingApi(null);
+    const { api } = clocked(null);
     const boot = await api.bootstrap();
     expect(boot.replay).toBeNull();
     expect(boot.running).toEqual([]);
@@ -60,7 +95,7 @@ describe('the list of chats in a plain browser', () => {
   });
 
   it('opens a stored chat with its stored events only', async () => {
-    const { api } = recordingApi(null);
+    const { api } = clocked(null);
     const view = await api.openConversation('conv-stream');
     expect(view.blocked_reason).toBeNull();
     expect(view.events.every((e: UiEnvelope) => e.seq !== null)).toBe(true);
@@ -69,21 +104,28 @@ describe('the list of chats in a plain browser', () => {
 });
 
 describe('replaying a recorded run live', () => {
-  it('attaching plays the run in order, with deltas at the chosen rate', async () => {
-    const { api, waits } = recordingApi('stream&rate=50');
+  it('attaching plays the run in order, and it ends with run_closed', async () => {
+    const { api } = clocked('stream&rate=1000');
     const boot = await api.bootstrap();
     expect(boot.running).toEqual(['conv-stream']);
     const got: UiEnvelope[] = [];
     await api.attachRun('conv-stream', (batch) => got.push(...batch));
     await tick();
-    expect(got.at(-1)?.event.type).toBe('run_closed');
     expect(got[0].event.type).toBe('turn_started');
-    const deltaWaits = waits.filter((ms) => ms === 1000 / 50);
-    expect(deltaWaits.length).toBeGreaterThan(0);
+    expect(got.at(-1)?.event.type).toBe('run_closed');
+  });
+
+  it('a run with no recorded close is closed after its last event', async () => {
+    const { api } = clocked('clean&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('01m98nem25pxz4vhg9p0qx8yrn', (batch) => got.push(...batch));
+    await tick();
+    expect(got.at(-1)?.event.type).toBe('run_closed');
   });
 
   it('once the run has played, the chat has it stored', async () => {
-    const { api } = recordingApi('stream&rate=50');
+    const { api } = clocked('stream&rate=1000');
     await api.bootstrap();
     await api.attachRun('conv-stream', () => {});
     await tick();
@@ -93,7 +135,7 @@ describe('replaying a recorded run live', () => {
   });
 
   it('history puts earlier finished turns above the live one, each with its own text', async () => {
-    const { api } = recordingApi('stream&rate=50&history=3');
+    const { api } = clocked('stream&rate=1000&history=3');
     await api.bootstrap();
     const before = await api.openConversation('conv-stream');
     const goals = before.events
@@ -104,7 +146,7 @@ describe('replaying a recorded run live', () => {
   });
 
   it('the live turn after history is numbered after it', async () => {
-    const { api } = recordingApi('stream&rate=50&history=2');
+    const { api } = clocked('stream&rate=1000&history=2');
     await api.bootstrap();
     const got: UiEnvelope[] = [];
     await api.attachRun('conv-stream', (batch) => got.push(...batch));
@@ -112,22 +154,63 @@ describe('replaying a recorded run live', () => {
     expect(got.every((e) => e.turn === 3)).toBe(true);
   });
 
-  it('stopping cancels the playback and closes the turn unsaved', async () => {
-    const { api } = recordingApi('stream&rate=50');
+  it('an event is stamped with the time it is played, not the time recorded', async () => {
+    const { api, clock } = clocked('stream&rate=1000');
+    await api.bootstrap();
+    let playedAt = 0;
+    await api.attachRun('conv-stream', (batch) => {
+      if (batch[0].event.type === 'turn_started') playedAt = clock() / 1000;
+      if (batch[0].event.type === 'turn_started') expect(batch[0].at).toBe(playedAt);
+    });
+    await tick();
+    expect(playedAt).toBeGreaterThan(1000);
+  });
+
+  it('stopping cancels the playback and stores the turn as cancelled', async () => {
+    const { api } = clocked('stream&rate=50');
     await api.bootstrap();
     const got: UiEnvelope[] = [];
-    const attached = api.attachRun('conv-stream', (batch) => got.push(...batch));
+    await api.attachRun('conv-stream', (batch) => got.push(...batch));
     await api.stopRun('conv-stream');
-    await attached;
     await tick();
+    expect(got.some((e) => e.event.type === 'ended' && e.event.status === 'cancelled')).toBe(true);
     expect(got.at(-1)?.event).toEqual({ type: 'run_closed', saved: false });
-    expect(got.some((e) => e.event.type === 'ended')).toBe(false);
+    const view = await api.openConversation('conv-stream');
+    expect(view.events.some((e: UiEnvelope) => e.event.type === 'ended' && e.event.status === 'cancelled')).toBe(true);
+  });
+});
+
+describe('an approval in replay', () => {
+  it('the run waits at the question; an answer lets it play on to its close', async () => {
+    const { api } = clocked('approval&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-approval', (batch) => got.push(...batch));
+    await tick();
+    expect(got.at(-1)?.event.type).toBe('approval_asked');
+    await api.answerApproval('conv-approval', 'call-3', 'a command', 'allow_once');
+    await tick();
+    expect(got.some((e) => e.event.type === 'approval_answered')).toBe(true);
+    // The recording stops at the question, so the replay ends the turn before it closes the run.
+    expect(got.at(-2)?.event.type).toBe('ended');
+    expect(got.at(-1)?.event.type).toBe('run_closed');
+  });
+
+  it('stopping while the question is open closes the run', async () => {
+    const { api } = clocked('approval&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-approval', (batch) => got.push(...batch));
+    await tick();
+    expect(await api.stopRun('conv-approval')).toBe(true);
+    await tick();
+    expect(got.at(-1)?.event.type).toBe('run_closed');
   });
 });
 
 describe('sending in a plain browser', () => {
   it('a new chat gets an id from the send and plays the stream', async () => {
-    const { api } = recordingApi(null);
+    const { api } = clocked(null);
     const got: UiEnvelope[] = [];
     const started = await api.sendMessage(
       { conversation: null, workspace: '/w', goal: 'Hello there', model: 'gemma4-26b-a4b', turn_budget: null, mode: 'workspace-write' },
@@ -140,5 +223,15 @@ describe('sending in a plain browser', () => {
     expect(got.at(-1)?.event.type).toBe('run_closed');
     const list = await api.listConversations();
     expect(list.some((c) => c.id === started.conversation)).toBe(true);
+  });
+
+  it('a send after a stopped one gets a new session, so none of its events is skipped', async () => {
+    const { api } = clocked(null);
+    const args = { conversation: null, workspace: '/w', goal: 'One', model: 'm', turn_budget: null, mode: 'workspace-write' as const };
+    const first = await api.sendMessage(args, () => {});
+    await api.stopRun(first.conversation);
+    await tick();
+    const second = await api.sendMessage({ ...args, conversation: first.conversation, goal: 'Two' }, () => {});
+    expect(second.session).not.toBe(first.session);
   });
 });

@@ -15,4 +15,6 @@ function useSelected<T>(select: (state: ReturnType<ReturnType<typeof useStore>['
 export const useBootstrap = (): Bootstrap | null => useSelected((s) => s.bootstrap);
 export const useChatList = (): ConversationInfo[] => useSelected((s) => s.list);
 export const useOpenChat = (): OpenChat => useSelected((s) => s.open);
+export const useStartError = (): string | null => useSelected((s) => s.startError);
+export const useSettingsError = (): string | null => useSelected((s) => s.settingsError);
 export const useChat = (id: string): Chat | undefined => useSelected((s) => s.chats[id]);

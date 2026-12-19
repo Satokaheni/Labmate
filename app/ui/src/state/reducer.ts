@@ -41,7 +41,8 @@ function applyOne(chat: Chat, envelope: UiEnvelope): Chat {
     case 'cancelled':
     case 'restarted':
     case 'ended':
-      return editTurn(chat, envelope, (t) => turnStep(t, e));
+      // The run's card is over with the turn; an answer that is still open is not.
+      return { ...editTurn(chat, envelope, (t) => turnStep(t, e)), approval: undefined };
     default:
       // An event from a newer build: the view draws what it knows and skips the rest.
       return chat;
@@ -74,12 +75,19 @@ function startTurn(chat: Chat, envelope: UiEnvelope, e: Extract<UiEvent, { type:
   // A turn already seen is reset, not added again: an attach replays a turn from its start.
   const i = indexOfTurn(chat.turns, envelope);
   const turns = i < 0 ? [...chat.turns, turn] : chat.turns.map((t, j) => (j === i ? turn : t));
-  // The message just sent has its turn now, so its pending line goes.
-  return { ...chat, turns, pending: null };
+  // The message just sent has its turn now, so its pending line goes. A new turn also ends any card
+  // an older run left open.
+  return { ...chat, turns, pending: null, approval: undefined };
 }
 
+/**
+ * A close for the latest turn, with no newer send pending, ends the run. A close for an older turn,
+ * or while a newer send waits, only records whether that older turn was saved.
+ */
 function closeRun(chat: Chat, envelope: UiEnvelope, saved: boolean): Chat {
   const i = indexOfTurn(chat.turns, envelope);
   const turns = i < 0 ? chat.turns : chat.turns.map((t, j) => (j === i ? { ...t, saved } : t));
+  const older = i >= 0 && (i !== chat.turns.length - 1 || chat.pending !== null);
+  if (older) return { ...chat, turns };
   return { ...chat, turns, running: false, approval: undefined, pending: null };
 }

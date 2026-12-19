@@ -10,6 +10,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [store] = useState(() => createStore(api));
   useEffect(() => {
     void store.start();
+    // Development only: `?dump=1` lets a check read the whole store from the page.
+    if (import.meta.env.DEV && new URLSearchParams(window.location.search).get('dump') === '1') {
+      const debug = window as unknown as { labmateDump: () => string; labmateStore: Store };
+      debug.labmateDump = () => JSON.stringify(store.getState());
+      debug.labmateStore = store;
+    }
   }, [store]);
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }

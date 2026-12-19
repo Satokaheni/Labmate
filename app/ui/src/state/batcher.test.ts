@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBatcher } from './batcher';
 
 // A scheduler the test runs by hand: each frame is a callback held until `runFrame`.
@@ -60,5 +61,43 @@ describe('createBatcher', () => {
     expect(seen).toEqual([[7]]);
     frames.runFrame();
     expect(seen).toEqual([[7]]);
+  });
+});
+
+describe('a page that does not run frames', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(document, 'hidden');
+  });
+
+  it('a frame that never comes is covered by the visibility change that follows', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const seen: number[][] = [];
+    const batcher = createBatcher<number>((items) => seen.push(items));
+    batcher.push(1);
+    expect(seen).toEqual([]);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(seen).toEqual([[1]]);
+    batcher.flush();
+    expect(seen).toEqual([[1]]);
+  });
+
+  it('a visible page whose frame never comes still delivers, on a timer', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    const seen: number[][] = [];
+    createBatcher<number>((items) => seen.push(items)).push(3);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(seen).toEqual([[3]]);
+  });
+
+  it('with the page hidden, items are delivered on a timer and no frame is asked for', async () => {
+    const frame = vi.fn(() => 0);
+    vi.stubGlobal('requestAnimationFrame', frame);
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    const seen: number[][] = [];
+    createBatcher<number>((items) => seen.push(items)).push(7);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seen).toEqual([[7]]);
+    expect(frame).not.toHaveBeenCalled();
   });
 });

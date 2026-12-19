@@ -96,3 +96,35 @@ export const isDelta = (e: UiEnvelope) =>
   e.event.type === 'reasoning_delta' || e.event.type === 'text_delta' || e.event.type === 'answer_delta';
 
 export { loadFixture, FIXTURE_NAMES };
+
+/** A streamed text is paced in pieces of about a token: four characters. */
+const PIECE_CHARS = 4;
+
+/** Splits each streamed delta into token-sized pieces; other events pass as they are. */
+export function splitDeltas(events: UiEnvelope[]): UiEnvelope[] {
+  const out: UiEnvelope[] = [];
+  for (const e of events) {
+    if (!isDelta(e)) {
+      out.push(e);
+      continue;
+    }
+    const chars = Array.from((e.event as { text: string }).text);
+    for (let i = 0; i < chars.length; i += PIECE_CHARS) {
+      const piece = chars.slice(i, i + PIECE_CHARS).join('');
+      out.push({ ...e, event: { ...e.event, text: piece } as UiEnvelope['event'] });
+    }
+  }
+  return out;
+}
+
+/**
+ * When each event is due, in ms from the start. A delta takes `1000 / rate`; any other event takes
+ * `gapMs`. Playback waits for these times on the clock, so waits do not add up their own drift.
+ */
+export function paceOffsets(events: UiEnvelope[], rate: number, gapMs: number): number[] {
+  let at = 0;
+  return events.map((e) => {
+    at += isDelta(e) ? 1000 / rate : gapMs;
+    return at;
+  });
+}

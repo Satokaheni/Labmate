@@ -1,132 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Api, OnEvents } from '../api/types';
-import type { Bootstrap } from '../bindings/Bootstrap';
-import type { ConversationView } from '../bindings/ConversationView';
-import type { Settings } from '../bindings/Settings';
-import type { StartArgs } from '../bindings/StartArgs';
-import type { Started } from '../bindings/Started';
-import type { UiEnvelope } from '../bindings/UiEnvelope';
-import type { UiEvent } from '../bindings/UiEvent';
 import { apply } from './reducer';
-import { createStore, type Store } from './store';
-import { emptyChat, type Chat } from './types';
+import { emptyChat } from './types';
 import { fixture, randomBatches, seeded, storedOnly } from './testing';
-
-// A fake engine: it records what the store asks for and lets a test push events back.
-
-interface SendCall {
-  args: StartArgs;
-  onEvents: OnEvents;
-  resolve: (s: Started) => void;
-  reject: (e: unknown) => void;
-}
-
-function manualFrames() {
-  const frames: Array<() => void> = [];
-  return {
-    schedule: (cb: () => void) => frames.push(cb),
-    run: () => frames.splice(0).forEach((cb) => cb()),
-  };
-}
-
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-function bootstrapWith(running: string[], settings: Partial<Settings> = {}): Bootstrap {
-  return {
-    settings: { config_dir: null, workspace: null, model: null, turn_budget: null, mode: null, theme: 'system', ...settings },
-    config: { state: 'ready', dir: '/cfg', models: [], default_model: 'm1', default_mode: 'workspace-write' },
-    conversations: running.map((id) => ({ id, title: id, workspace: '/w', workspace_exists: true, model: 'm1', updated_at: 0, turns: 0 })),
-    running,
-    mac: false,
-    replay: null,
-  };
-}
-
-interface HarnessOptions {
-  running?: string[];
-  views?: Record<string, ConversationView>;
-  settings?: Partial<Settings>;
-  /** Hold every openConversation until the test resolves it. */
-  manualOpen?: boolean;
-  /** Hold every saveSettings until the test resolves it. */
-  slowSave?: boolean;
-}
-
-function harness(opts: HarnessOptions = {}) {
-  const frames = manualFrames();
-  const sends: SendCall[] = [];
-  const attaches: Array<{ conversation: string; onEvents: OnEvents }> = [];
-  const opens: Array<{ id: string; resolve: (v: ConversationView) => void }> = [];
-  const saves: Array<{ settings: Settings; resolve: () => void }> = [];
-  const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0 };
-  const views = opts.views ?? {};
-  const boot = bootstrapWith(opts.running ?? [], opts.settings);
-  const api: Api = {
-    bootstrap: async () => {
-      calls.boots++;
-      return boot;
-    },
-    saveSettings: (settings) => {
-      calls.saved.push(settings);
-      const saved = { ...boot, settings };
-      if (!opts.slowSave) return Promise.resolve(saved);
-      return new Promise<Bootstrap>((resolve) => saves.push({ settings, resolve: () => resolve(saved) }));
-    },
-    checkModel: async () => ({ answers: true, detail: '' }),
-    sendMessage: (args, onEvents) => new Promise<Started>((resolve, reject) => sends.push({ args, onEvents, resolve, reject })),
-    attachRun: async (conversation, onEvents) => {
-      attaches.push({ conversation, onEvents });
-    },
-    openConversation: (id) => {
-      if (opts.manualOpen) return new Promise<ConversationView>((resolve) => opens.push({ id, resolve }));
-      const view = views[id];
-      return view ? Promise.resolve(view) : Promise.reject(new Error(`no chat ${id}`));
-    },
-    stopRun: async (id) => {
-      calls.stops.push(id);
-      return true;
-    },
-    answerApproval: async (...args) => {
-      calls.answers.push(args);
-    },
-    listConversations: async () => {
-      calls.lists++;
-      return boot.conversations;
-    },
-    renameConversation: async () => {},
-    deleteConversation: async (id) => {
-      calls.deleted.push(id);
-    },
-    searchFiles: async () => [],
-    openLink: async () => {},
-    revealFolder: async () => {},
-    chooseFolder: async () => null,
-  };
-  const store: Store = createStore(api, { schedule: frames.schedule });
-  return { store, calls, sends, attaches, opens, saves, frames };
-}
-
-function ev(conversation: string, event: UiEvent, extra: Partial<UiEnvelope> = {}): UiEnvelope {
-  return { conversation, session: 's1', turn: 1, seq: null, at: 1000, event, ...extra };
-}
-
-const turnStarted = (goal = 'Hi'): UiEvent => ({ type: 'turn_started', goal, workspace: '/w', model: 'm1', permission_mode: 'workspace-write' });
-const ended = (status: string): UiEvent => ({ type: 'ended', status, answer: '', elapsed_s: 1, tool_calls: 0, guard_refusals: 0, tokens: 0 });
-
-function viewOf(id: string, events: UiEnvelope[] = []): ConversationView {
-  return {
-    info: { id, title: id, workspace: '/w', workspace_exists: true, model: 'm1', updated_at: 0, turns: 0 },
-    events,
-    blocked_reason: null,
-  };
-}
-
-/** The parts of a chat that the stored events and the live run must agree on. */
-function shown(chat: Chat) {
-  return { turns: chat.turns.map(({ saved: _saved, ...t }) => t), approval: chat.approval };
-}
-
-// ---- start
+import { bootstrapWith, ev, ended, harness, settle, shown, turnStarted, viewOf } from './storeHarness';
 
 describe('start', () => {
   it('loads the bootstrap and the list of chats once, however often it is called', async () => {
@@ -188,7 +64,7 @@ describe('sending in a fresh chat', () => {
     expect(h.store.getState().chats.c9.pending).toBeNull();
   });
 
-  it('two quick sends start one chat, and the second goes to it', async () => {
+  it('two quick sends start one chat; the second queues behind the run and goes when that run is done', async () => {
     const h = harness();
     await h.store.start();
     h.store.newChat('/work');
@@ -197,6 +73,13 @@ describe('sending in a fresh chat', () => {
     await settle();
     expect(h.sends).toHaveLength(1);
     h.sends[0].resolve({ conversation: 'c9', session: 's9', turn: 1 });
+    await settle();
+    // The first run is going, so the second waits in the queue instead of starting a second run.
+    expect(h.sends).toHaveLength(1);
+    expect(h.store.getState().chats.c9).toMatchObject({ running: true, queue: ['second'] });
+    h.sends[0].onEvents([ev('c9', turnStarted('first'), { session: 's9' }), ev('c9', ended('done'), { session: 's9' })]);
+    h.sends[0].onEvents([ev('c9', { type: 'run_closed', saved: true }, { session: 's9' })]);
+    h.frames.run();
     await settle();
     expect(h.sends).toHaveLength(2);
     expect(h.sends[1].args).toMatchObject({ conversation: 'c9', goal: 'second' });
@@ -272,21 +155,20 @@ describe('events for a chat', () => {
     expect(shown(h.store.getState().chats[id])).toEqual(shown(apply({ ...emptyChat(id), running: true }, full)));
   });
 
-  it('events that arrive while a chat loads are kept; a delta the view overtook is dropped, and no stored event is doubled', async () => {
+  it('the attach starts once the stored events are in, so a stored event is not doubled and a live one lands after the view', async () => {
     const id = 'c1';
     const h = harness({ running: [id], manualOpen: true });
     const start = h.store.start();
     await settle();
-    // The attach runs alongside the load, so its events wait in the buffer.
+    expect(h.attaches).toHaveLength(0);
     const streamed = (text: string) => ev(id, { type: 'text_delta', text });
     const stored1 = ev(id, turnStarted(), { seq: 1 });
     const stored2 = ev(id, { type: 'model_call', summary: false }, { seq: 2 });
-    h.attaches[0].onEvents([streamed('stale'), stored2, streamed('fresh')]);
-    h.frames.run();
-    // The view has stored events 1 and 2, so the stale delta (before event 2) is superseded.
     h.opens[0].resolve(viewOf(id, [stored1, stored2]));
     await start;
     await settle();
+    expect(h.attaches).toHaveLength(1);
+    h.attaches[0].onEvents([stored2, streamed('fresh')]);
     h.frames.run();
     expect(h.store.getState().chats[id].turns[0].steps).toEqual([{ kind: 'text', text: 'fresh', live: true }]);
   });

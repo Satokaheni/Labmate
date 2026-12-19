@@ -7,8 +7,25 @@ export interface Batcher<T> {
   flush(): void;
 }
 
-const nextFrame = (cb: () => void) =>
-  typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => cb()) : setTimeout(cb, 16);
+// A hidden page runs no frames, and a visible one may not run them for a while (an unfocused window),
+// so a timer is the bound: whichever of the frame and the timer comes first runs the batch, once.
+// About one frame: a stalled frame costs no more than a normal one.
+const FALLBACK_MS = 16;
+const nextFrame = (cb: () => void) => {
+  if (typeof document !== 'undefined' && document.hidden) {
+    setTimeout(cb, 0);
+    return;
+  }
+  let ran = false;
+  const once = () => {
+    if (!ran) {
+      ran = true;
+      cb();
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => once());
+  setTimeout(once, FALLBACK_MS);
+};
 
 export function createBatcher<T>(
   deliver: (items: T[]) => void,
@@ -23,6 +40,8 @@ export function createBatcher<T>(
     pending = [];
     deliver(items);
   };
+  // A frame asked for may never come (the window was hidden meanwhile): flush when the page shows again.
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', run);
   return {
     push(item) {
       pending.push(item);
