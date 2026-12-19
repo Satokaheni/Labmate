@@ -210,7 +210,13 @@
       "preview": "wrote 883 bytes to test_ab_factorial.py",
       "chars": 39,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {
@@ -370,7 +376,13 @@
       "preview": "replaced 1 occurrence in ab_factorial.py (171 chars -> 342 chars)",
       "chars": 65,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {
@@ -690,7 +702,13 @@
       "preview": "replaced 1 occurrence in test_ab_factorial.py (191 chars -> 236 chars)",
       "chars": 70,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {

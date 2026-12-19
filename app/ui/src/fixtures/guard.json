@@ -241,7 +241,13 @@
       "preview": "wrote 592 bytes to test_ab_buggy.py",
       "chars": 35,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {
@@ -401,7 +407,13 @@
       "preview": "wrote 715 bytes to test_ab_buggy.py",
       "chars": 35,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {
@@ -561,7 +573,13 @@
       "preview": "replaced 1 occurrence in ab_buggy.py (52 chars -> 28 chars)",
       "chars": 59,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {
@@ -721,7 +739,13 @@
       "preview": "replaced 1 occurrence in ab_buggy.py (28 chars -> 28 chars)",
       "chars": 59,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {

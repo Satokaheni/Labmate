@@ -164,7 +164,13 @@
       "preview": "replaced 1 occurrence in calc/src/lib.rs (19 chars -> 20 chars)",
       "chars": 63,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {

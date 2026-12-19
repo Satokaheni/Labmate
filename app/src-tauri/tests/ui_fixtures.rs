@@ -271,6 +271,8 @@ fn check_run(name: &str, events: &[UiEnvelope]) {
     // Names drafted since the last model call or restart, in arrival order.
     let mut drafted: Vec<String> = Vec::new();
     let mut started = 0u32;
+    // The tool of each call that started, by id.
+    let mut tools: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut ended: Option<(String, u32)> = None;
     // The deltas since the last model call or restart.
     let (mut text, mut reasoning, mut answer) = (String::new(), String::new(), String::new());
@@ -351,7 +353,8 @@ fn check_run(name: &str, events: &[UiEnvelope]) {
                 drafted.clear();
                 pending = calls.iter().map(|c| c.id.clone()).collect();
             }
-            UiEvent::ToolStarted { id, .. } => {
+            UiEvent::ToolStarted { id, call } => {
+                tools.insert(id.clone(), call.name.clone());
                 assert_eq!(
                     pending.pop_front().as_deref(),
                     Some(id.as_str()),
@@ -374,8 +377,28 @@ fn check_run(name: &str, events: &[UiEnvelope]) {
                 chars,
                 preview,
                 cut,
+                ok,
+                facts,
                 ..
             } => {
+                // A call that ran and succeeded has metadata only for these tools; the others
+                // give the harness nothing, so their facts are missing.
+                if *ok {
+                    let tool = tools.get(id).map_or("", String::as_str);
+                    let reports = [
+                        "write_file",
+                        "edit_file",
+                        "read_symbol",
+                        "web_search",
+                        "shell",
+                        "run_tests",
+                    ];
+                    assert_eq!(
+                        facts.is_some(),
+                        reports.contains(&tool),
+                        "{name}: facts of a successful {tool} call {id}"
+                    );
+                }
                 assert!(
                     !waiting.contains(id),
                     "{name}: a call finishes after its approval"

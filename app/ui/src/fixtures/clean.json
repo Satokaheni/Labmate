@@ -210,7 +210,13 @@
       "preview": "wrote 549 bytes to /Users/you/ab-fixtures/test_ab_factorial.py",
       "chars": 62,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {
@@ -370,7 +376,13 @@
       "preview": "replaced 1 occurrence in /Users/you/ab-fixtures/ab_factorial.py (52 chars -> 29 chars)",
       "chars": 86,
       "cut": false,
-      "facts": null
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
     }
   },
   {

@@ -148,6 +148,20 @@ async fn a_call_with_bad_arguments_never_ran() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_command_call_without_a_command_never_ran() {
+    // The arguments are JSON and the gate lets the call through, so the tool itself refuses it.
+    let fx = setup(
+        &TOOLS,
+        "",
+        vec![tool("c1", "shell", json!({})), text("Ok.")],
+    )
+    .await;
+    let sink = Collect::new();
+    let (sessions, id) = start(&fx, PermissionMode::FullAccess, &sink).await;
+    check(&sessions, &sink, &id, Want::Never).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_tool_never_ran() {
     let call = tool("c1", "no_such_tool", json!({}));
     let fx = setup(&TOOLS, "", vec![call, text("Ok.")]).await;

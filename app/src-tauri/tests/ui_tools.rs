@@ -429,3 +429,23 @@ fn a_shell_command_that_starts_with_blank_lines_shows_its_first_real_line() {
     assert_eq!(detail("\n  \ncargo test\necho done"), "cargo test …");
     assert_eq!(detail("   \n"), "");
 }
+
+#[test]
+fn a_command_that_started_but_could_not_be_waited_on_has_facts() {
+    let done = |content: &str, is_error: bool| {
+        let payload = json!({"id": "x", "name": "shell", "is_error": is_error, "duration_ms": 0,
+                             "content": content, "meta": null});
+        match stored(EventKind::ToolResult, payload) {
+            UiEvent::ToolDone { facts, .. } => facts,
+            other => panic!("expected tool_done, got {other:?}"),
+        }
+    };
+    let empty = Some(labmate_app::ui_event::Facts::default());
+    assert_eq!(done("failed waiting for command: Interrupted", true), empty);
+    assert_eq!(
+        done("run_tests: failed waiting for command: x", true),
+        empty
+    );
+    // Only an error counts.
+    assert_eq!(done("failed waiting for command: x", false), None);
+}

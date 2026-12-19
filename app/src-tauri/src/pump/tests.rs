@@ -204,16 +204,16 @@ async fn a_question_that_was_not_saved_comes_before_its_saved_answer_after_a_cat
     );
 }
 
-/// A reply began while the store was unreadable: its first words were dropped, and the held
-/// request that starts it is not saved. After the catch-up the rest of that reply must not show
+/// A reply began while the store was unreadable: the held request that starts it is not saved,
+/// and its first words were dropped. After the catch-up the rest of that reply must not show
 /// without its start.
 async fn a_reply_that_lost_its_first_words_stays_hidden(with_session: bool) {
     let rig = Rig::new(with_session);
     rig.break_reads();
     let mut pump = rig.pump();
     pump.catch_up(false).await;
-    pump.take(rig.delta("one "));
     pump.take(rig.event(false, EventKind::ModelRequest, json!({})));
+    pump.take(rig.delta("one "));
     assert!(pump.dropped_delta);
     rig.repair();
     pump.catch_up(false).await;
