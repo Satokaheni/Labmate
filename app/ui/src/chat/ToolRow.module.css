@@ -1,0 +1,46 @@
+.tool {
+  min-width: 0;
+}
+
+.edit {
+  flex: none;
+  font-size: var(--text-meta);
+}
+
+.added {
+  color: var(--ok);
+}
+
+.removed {
+  color: var(--err);
+}
+
+.failed {
+  color: var(--err);
+}
+
+.detail {
+  margin: 4px 0 8px 22px;
+  min-width: 0;
+}
+
+.block {
+  background: var(--code);
+  border-radius: 10px;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+  margin: 0 0 6px;
+  max-height: 240px;
+  max-width: 100%;
+  overflow: auto;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cut {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+}

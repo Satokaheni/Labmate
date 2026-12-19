@@ -1,0 +1,6 @@
+.text {
+  color: var(--text-2);
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  margin: 6px 0;
+}

@@ -1,0 +1,19 @@
+.think {
+  min-width: 0;
+}
+
+.full {
+  color: var(--text-2);
+  font-size: var(--text-row);
+  line-height: 20px;
+  margin: 4px 0 8px 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A live excerpt keeps its end in view: overflow is cut at the start, and the text stays left to right. */
+.live {
+  direction: rtl;
+  unicode-bidi: plaintext;
+  text-align: left;
+}

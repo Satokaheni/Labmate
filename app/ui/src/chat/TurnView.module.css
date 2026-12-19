@@ -1,0 +1,38 @@
+.turn {
+  color: var(--text);
+  min-width: 0;
+}
+
+/* A turn that is over is skipped by the browser while it is off screen. */
+.turn[data-finished='true'] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 600px;
+}
+
+.turn + .turn {
+  margin-top: 32px;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+}
+
+.answer {
+  margin-top: 10px;
+}
+
+.message {
+  background: var(--code);
+  border-radius: 10px;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+  margin: 8px 0 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

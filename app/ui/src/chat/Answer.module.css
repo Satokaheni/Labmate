@@ -1,0 +1,14 @@
+.stack {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stack > * + * {
+  margin-top: 0.75em;
+}
+
+.tail {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  white-space: pre-wrap;
+}

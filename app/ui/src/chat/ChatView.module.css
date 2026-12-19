@@ -1,0 +1,15 @@
+.chat {
+  height: 100%;
+  overflow-y: auto;
+  padding: 18px 0 24px;
+}
+
+/* Clamped so the column keeps 24 px gutters when the window is narrow. */
+.column {
+  font-size: var(--text-body);
+  line-height: var(--leading-body);
+  margin: 0 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  width: min(clamp(680px, 64%, 880px), calc(100% - 48px));
+}

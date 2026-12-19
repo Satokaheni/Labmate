@@ -1,0 +1,166 @@
+/* Shared by the rows of a turn: one 24 px line, a dot for status, tertiary words. */
+.line {
+  align-items: center;
+  color: var(--text-3);
+  display: flex;
+  font-size: var(--text-row);
+  gap: 8px;
+  height: 24px;
+  min-width: 0;
+}
+
+.button {
+  align-items: center;
+  appearance: none;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-row);
+  color: var(--text-3);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: var(--text-row);
+  gap: 8px;
+  height: 24px;
+  margin: 0 -6px;
+  min-width: 0;
+  padding: 0 6px;
+  text-align: left;
+  width: calc(100% + 12px);
+}
+
+.button:hover {
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.label {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code {
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta {
+  flex: none;
+  font-size: var(--text-meta);
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.excerpt {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.glyph {
+  flex: none;
+  width: 14px;
+}
+
+.dot {
+  background: var(--ok);
+  border-radius: 50%;
+  flex: none;
+  height: 7px;
+  width: 7px;
+}
+
+.dot[data-dot='drafting'] {
+  animation: pulse var(--shimmer-duration) ease-in-out infinite;
+  background: var(--text-3);
+}
+
+.dot[data-dot='waiting'],
+.dot[data-dot='skipped'],
+.dot[data-dot='none'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--text-3);
+}
+
+.dot[data-dot='running'] {
+  animation: spin 0.8s linear infinite;
+  background: transparent;
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--accent);
+  height: 9px;
+  width: 9px;
+}
+
+.dot[data-dot='error'] {
+  background: var(--err);
+}
+
+.dot[data-dot='guard'] {
+  background: var(--warn);
+}
+
+.dot[data-dot='stopped'] {
+  background: var(--text-3);
+}
+
+/* The status in words for a reader who cannot see the dot. */
+.sr {
+  clip: rect(0 0 0 0);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.shimmer {
+  -webkit-background-clip: text;
+  animation: shimmer var(--shimmer-duration) linear infinite;
+  background: linear-gradient(100deg, var(--text-3) 30%, var(--text) 50%, var(--text-3) 70%);
+  background-clip: text;
+  background-size: 300% 100%;
+  color: transparent;
+}
+
+.note {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  line-height: 20px;
+  padding-left: 22px;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}

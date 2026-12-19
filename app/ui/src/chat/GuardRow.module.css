@@ -1,0 +1,54 @@
+.guard {
+  min-width: 0;
+}
+
+.words {
+  color: var(--text-2);
+  font-size: var(--text-row);
+  overflow-wrap: anywhere;
+}
+
+.note {
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  border: 0.5px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius: var(--radius-button);
+  color: var(--text-2);
+  font-size: var(--text-row);
+  line-height: 20px;
+  margin: 4px 0 4px 22px;
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+}
+
+.draft {
+  margin: 0 0 4px 22px;
+}
+
+.toggle {
+  appearance: none;
+  background: none;
+  border: 0;
+  color: var(--text-3);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-meta);
+  padding: 2px 0;
+}
+
+.toggle:hover {
+  color: var(--text-2);
+}
+
+.text {
+  color: var(--text-2);
+  font-size: var(--text-row);
+  line-height: 20px;
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lead {
+  color: var(--warn);
+  font-weight: 600;
+}

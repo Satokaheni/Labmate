@@ -2,7 +2,8 @@ import type { Api } from './api/types';
 import { ApiProvider } from './api/context';
 import { StoreProvider } from './state/context';
 import { useStore } from './state/context';
-import { useStartError } from './state/hooks';
+import { useChat, useOpenChat, useStartError } from './state/hooks';
+import { ChatView } from './chat/ChatView';
 import { Frame } from './shell/Frame';
 import { Mark } from './shell/Mark';
 
@@ -21,6 +22,14 @@ export function StartNotice() {
   );
 }
 
+/** The chat on screen. A fresh chat, not yet started, has no column yet. */
+function OpenChatView() {
+  const open = useOpenChat();
+  const chat = useChat(open.kind === 'chat' ? open.id : '');
+  if (open.kind !== 'chat' || !chat) return null;
+  return <ChatView chat={chat} />;
+}
+
 export function App({ api }: { api: Api }) {
   return (
     <ApiProvider api={api}>
@@ -33,7 +42,9 @@ export function App({ api }: { api: Api }) {
               <span>Labmate</span>
             </div>
           }
-        />
+        >
+          <OpenChatView />
+        </Frame>
       </StoreProvider>
     </ApiProvider>
   );

@@ -1,0 +1,10 @@
+.bubble {
+  background: var(--accent-soft);
+  border-radius: var(--radius-bubble);
+  margin: 0 0 14px auto;
+  max-width: 75%;
+  overflow-wrap: anywhere;
+  padding: 9px 15px;
+  white-space: pre-wrap;
+  width: fit-content;
+}
