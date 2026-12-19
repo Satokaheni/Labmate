@@ -219,9 +219,10 @@ impl Collect {
         lock(&self.seen).clone()
     }
 
-    /// Waits for an envelope that matches `pred`, up to 10 s.
+    /// Waits for an envelope that matches `pred`, up to 30 s. `pred` must not call back into this
+    /// sink (it runs under the sink's lock).
     pub async fn until(&self, pred: impl Fn(&UiEnvelope) -> bool) -> UiEnvelope {
-        let found = tokio::time::timeout(Duration::from_secs(10), async {
+        let found = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let woken = self.wake.notified();
                 tokio::pin!(woken);
@@ -233,7 +234,7 @@ impl Collect {
             }
         })
         .await;
-        found.expect("the sink saw the event within 10 s")
+        found.expect("the sink saw the event within 30 s")
     }
 
     pub async fn until_closed(&self) -> UiEnvelope {

@@ -2,14 +2,16 @@
 //! offers.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use lm_store::{ConversationId, ConversationRow};
 use serde::Serialize;
 use ts_rs::TS;
 
+use crate::approvals::Approvals;
 use crate::error::AppError;
 use crate::sessions::Sessions;
-use crate::ui_event::{UiEnvelope, from_stored};
+use crate::ui_event::{UiEnvelope, UiEvent, from_stored};
 
 const BLOCKED: &str =
     "This chat was recorded before conversations were saved. You can read it, but not continue it.";
@@ -67,16 +69,35 @@ impl Sessions {
             .ok_or_else(|| AppError::NotFound(conversation.to_string()))?;
         let mut events = Vec::new();
         for turn in store.turns(&id)? {
-            let timeline = store.timeline(&turn.session)?;
-            for event in timeline.events {
-                events.push(UiEnvelope {
-                    conversation: row.id.0.clone(),
-                    session: turn.session.0.clone(),
-                    turn: turn.turn,
-                    seq: Some(event.seq),
-                    at: event.ts,
-                    event: from_stored(event.kind, &event.payload, Path::new(&row.workspace)),
-                });
+            match store.timeline(&turn.session) {
+                Ok(timeline) => {
+                    for event in timeline.events {
+                        events.push(UiEnvelope {
+                            conversation: row.id.0.clone(),
+                            session: turn.session.0.clone(),
+                            turn: turn.turn,
+                            seq: Some(event.seq),
+                            at: event.ts,
+                            event: from_stored(
+                                event.kind,
+                                &event.payload,
+                                Path::new(&row.workspace),
+                            ),
+                        });
+                    }
+                }
+                // This turn cannot be read: say so in its place, and keep the other turns.
+                Err(e) => {
+                    eprintln!("store error: could not read a turn: {e}");
+                    events.push(UiEnvelope {
+                        conversation: row.id.0.clone(),
+                        session: turn.session.0.clone(),
+                        turn: turn.turn,
+                        seq: None,
+                        at: turn.started_at,
+                        event: UiEvent::Incomplete,
+                    });
+                }
             }
         }
         // A turn recorded with no saved history cannot be carried on from.
@@ -97,14 +118,20 @@ impl Sessions {
         }
     }
 
-    /// Refused while the chat has a run. The registry is held while deleting, so a start cannot
-    /// claim the chat in between.
+    /// Refused while the chat has a run. The chat's slot is claimed while deleting, so a start
+    /// cannot begin in between.
     pub fn delete(&self, conversation: &str) -> Result<(), AppError> {
         let shared = self.shared();
+        let claim = shared
+            .registry
+            .claim(conversation, Arc::new(Approvals::new()))
+            .map_err(|e| match e {
+                AppError::AlreadyRunning => AppError::DeleteWhileRunning,
+                other => other,
+            })?;
         let id = ConversationId(conversation.to_string());
-        let removed = shared.registry.while_idle(conversation, || {
-            Ok(shared.store.delete_conversation(&id)?)
-        })?;
+        let removed = shared.store.delete_conversation(&id)?;
+        drop(claim);
         if removed {
             Ok(())
         } else {

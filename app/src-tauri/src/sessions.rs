@@ -1,21 +1,20 @@
 //! The app's runs: start a message in a chat, stop it, answer its approvals, and attach a view to
-//! it. Knows nothing of Tauri. Reading and renaming saved chats is in `catalog`.
+//! it. Knows nothing of Tauri. Reading and renaming saved chats is in `catalog`; building the
+//! agent for a message is in `build`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use lm_core::agent::Agent;
-use lm_core::conversation::Conversation;
 use lm_core::permissions::{ApprovalAnswer, PermissionMode};
-use lm_core::setup::{SetupOptions, setup};
-use lm_store::{ConversationId, Store, title_from_goal};
+use lm_store::Store;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout_at};
 use ts_rs::TS;
 
 use crate::approvals::Approvals;
+use crate::build::{build_agent, discard};
 use crate::error::AppError;
 use crate::pump::{self, PumpSpec, Sink};
 use crate::run::{self, Live, Registry};
@@ -24,17 +23,12 @@ use crate::run::{self, Live, Registry};
 pub struct StreamOptions {
     /// How many events a subscriber may fall behind by before it lags.
     pub capacity: usize,
-    /// Test seam: makes every approval request panic, so a test can check that a run which
-    /// panics still closes.
-    #[doc(hidden)]
-    pub panic_on_approval: bool,
 }
 
 impl Default for StreamOptions {
     fn default() -> StreamOptions {
         StreamOptions {
             capacity: lm_core::events::STREAM_CAPACITY,
-            panic_on_approval: false,
         }
     }
 }
@@ -73,13 +67,6 @@ pub(crate) struct Shared {
     pub registry: Arc<Registry>,
 }
 
-/// An agent built for one message, and the conversation it continues.
-struct Built {
-    agent: Agent,
-    conv: Conversation,
-    conversation: String,
-}
-
 impl Sessions {
     pub fn open(store: &Path) -> Result<Sessions, AppError> {
         Sessions::open_with(store, StreamOptions::default())
@@ -108,25 +95,39 @@ impl Sessions {
         a: StartArgs,
         sink: Arc<dyn Sink>,
     ) -> Result<Started, AppError> {
-        let approvals = Arc::new(Approvals::new(self.shared.options.panic_on_approval));
+        let approvals = Arc::new(Approvals::new());
+        // An existing chat's slot is claimed before the build, so a second start is refused
+        // while this one is still in setup.
         let claim = match &a.conversation {
             Some(id) => Some(self.shared.registry.claim(id, approvals.clone())?),
             None => None,
         };
         let goal = a.goal.clone();
-        let built = self
-            .build(config_dir.to_path_buf(), a, approvals.clone())
-            .await?;
-        let turn = built.conv.turns + 1;
+        let built = {
+            let shared = self.shared.clone();
+            let config_dir = config_dir.to_path_buf();
+            let approvals = approvals.clone();
+            tokio::task::spawn_blocking(move || build_agent(&shared, &config_dir, a, approvals))
+                .await
+                .map_err(|_| AppError::Setup("Labmate couldn't prepare this chat.".into()))??
+        };
         let run = match claim {
             Some(claim) => claim.keep(),
-            None => self.shared.registry.insert(&built.conversation, approvals),
+            None => match self.shared.registry.claim(&built.conversation, approvals) {
+                Ok(claim) => claim.keep(),
+                Err(e) => {
+                    // A new chat's row was made for this start; it goes with the start.
+                    discard(&self.shared, &built.conversation);
+                    return Err(e);
+                }
+            },
         };
 
         let agent = Arc::new(built.agent);
         let rx = agent.subscribe();
         run.set_live(Live {
-            turn,
+            turn: built.turn,
+            skip: built.skip.clone(),
             agent: Arc::downgrade(&agent),
         });
         let (announce, first) = oneshot::channel();
@@ -136,7 +137,8 @@ impl Sessions {
             store: self.shared.store.clone(),
             run: run.clone(),
             conversation: built.conversation.clone(),
-            turn,
+            turn: built.turn,
+            skip: built.skip,
             replay: false,
             announce: Some(announce),
         });
@@ -187,7 +189,7 @@ impl Sessions {
             .registry
             .find(conversation)
             .ok_or(AppError::NotRunning)?;
-        let (turn, agent) = run.live().ok_or(AppError::NotRunning)?;
+        let (turn, skip, agent) = run.live().ok_or(AppError::NotRunning)?;
         // Subscribe before the replay reads the store: anything stored after this point is in
         // the receiver too, and the pump drops what it has already sent.
         let rx = agent.subscribe();
@@ -199,29 +201,31 @@ impl Sessions {
             run,
             conversation: conversation.to_string(),
             turn,
+            skip,
             replay: true,
             announce: None,
         });
         Ok(())
     }
 
-    /// The conversations with a run in progress, sorted.
+    /// The conversations with a run in progress, sorted. A start still in setup is not listed.
     pub fn running(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
             .shared
             .registry
             .all()
             .iter()
+            .filter(|r| r.is_live())
             .map(|r| r.conversation.clone())
             .collect();
         ids.sort();
         ids
     }
 
-    /// Cancels every run and waits up to `wait` for each to free its slot. Returns how many are
-    /// still running after that.
+    /// Begins shutdown: cancels every run, refuses new starts, and waits up to `wait` for each
+    /// slot to be freed. Returns how many are still running after that.
     pub async fn stop_all(&self, wait: Duration) -> usize {
-        let runs = self.shared.registry.all();
+        let runs = self.shared.registry.close();
         for run in &runs {
             run.cancel.cancel();
         }
@@ -235,88 +239,4 @@ impl Sessions {
         }
         unfinished
     }
-
-    /// Everything `start` needs that blocks (files, SQLite) is done off the runtime's threads.
-    async fn build(
-        &self,
-        config_dir: PathBuf,
-        a: StartArgs,
-        approvals: Arc<Approvals>,
-    ) -> Result<Built, AppError> {
-        let shared = self.shared.clone();
-        tokio::task::spawn_blocking(move || build_agent(&shared, &config_dir, a, approvals))
-            .await
-            .map_err(|_| AppError::Setup("Labmate couldn't prepare this chat.".into()))?
-    }
-}
-
-fn build_agent(
-    shared: &Shared,
-    config_dir: &Path,
-    a: StartArgs,
-    approvals: Arc<Approvals>,
-) -> Result<Built, AppError> {
-    let (workspace, resume) = match &a.conversation {
-        Some(id) => {
-            let key = ConversationId(id.clone());
-            let (row, _) = shared
-                .store
-                .conversation(&key)?
-                .ok_or_else(|| AppError::NotFound(id.clone()))?;
-            if !Path::new(&row.workspace).is_dir() {
-                return Err(AppError::FolderMissing(row.workspace));
-            }
-            (None, Some(id.clone()))
-        }
-        None => {
-            if !a.workspace.is_dir() {
-                return Err(AppError::NewFolderMissing(
-                    a.workspace.display().to_string(),
-                ));
-            }
-            (Some(a.workspace.clone()), None)
-        }
-    };
-    let setup = setup(&SetupOptions {
-        workspace,
-        model: Some(a.model.clone()),
-        config_dir: config_dir.to_path_buf(),
-        store_path: shared.store_path.clone(),
-        deadline_s: None,
-        sets: Vec::new(),
-        permission: Some(a.mode),
-        default_mode: a.mode,
-        turn_budget: a.turn_budget,
-        resume,
-    })?;
-    let mode = setup.mode;
-    let agent = setup.agent;
-    let (conversation, conv) = match a.conversation {
-        Some(id) => {
-            let conv = agent.resume(&id, mode)?;
-            (id, conv)
-        }
-        None => {
-            // The chat's row is made here, not by the first turn, so the conversation's id is
-            // known before the run starts: a pump that falls behind can always find its turn.
-            let id = shared
-                .store
-                .new_conversation(
-                    &title_from_goal(&a.goal),
-                    &setup.workspace.display().to_string(),
-                    &a.model,
-                )
-                .map_err(|_| AppError::CannotSave(shared.store_path.display().to_string()))?;
-            let conv = agent.resume(&id.0, mode)?;
-            (id.0, conv)
-        }
-    };
-    let agent = agent
-        .with_approver(approvals)
-        .with_stream_capacity(shared.options.capacity);
-    Ok(Built {
-        agent,
-        conv,
-        conversation,
-    })
 }

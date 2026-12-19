@@ -1,19 +1,23 @@
 //! One sink's pump: it turns a run's events into the batches the view gets. Each sink has its own
 //! pump, with its own receiver, mapper and last sent seq. A pump that falls behind, or that
 //! attaches late, catches up from the store, so the view never misses a stored event.
+//!
+//! When a catch-up cannot read the store, the catch-up stays owed: stored events wait for it, it is
+//! retried about once a second while the run is quiet, and once more before the run closes. If it
+//! still fails, the view is told it is incomplete before `RunClosed`.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lm_core::events::{RunEvent, StoredEvent};
-use lm_store::{ConversationId, EventKind, SessionId, Store};
+use lm_store::{ConversationId, EventKind, SessionId, Store, StoreError, Timeline};
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use tokio::sync::oneshot;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::run::Run;
-use crate::ui_event::{LiveMapper, UiEnvelope};
+use crate::ui_event::{LiveMapper, UiEnvelope, UiEvent};
 
 /// Where a sink's batches go. `send` returns false once the view is gone: the pump then stops
 /// for that sink, and the run goes on.
@@ -25,6 +29,9 @@ pub trait Sink: Send + Sync + 'static {
 /// otherwise its events wait for the window to pass.
 const BATCH_WINDOW: Duration = Duration::from_millis(16);
 
+/// How often an owed catch-up is retried while the run is quiet.
+const RETRY: Duration = Duration::from_secs(1);
+
 pub(crate) struct PumpSpec {
     pub rx: broadcast::Receiver<RunEvent>,
     pub sink: Arc<dyn Sink>,
@@ -33,6 +40,8 @@ pub(crate) struct PumpSpec {
     pub conversation: String,
     /// The turn the run is on, which names its session in the store.
     pub turn: u32,
+    /// Sessions an earlier unsaved attempt left at this turn number. They are not this run's.
+    pub skip: Vec<SessionId>,
     /// Attach: replay the turn's stored events from seq 1 before going live.
     pub replay: bool,
     /// Start: told the session and turn at the first stored event.
@@ -50,16 +59,19 @@ struct Pump {
     run: Arc<Run>,
     conversation: String,
     turn: u32,
+    skip: Vec<SessionId>,
     session: Option<SessionId>,
     /// The last seq of `session` this pump has sent (0: none).
     last_seq: i64,
+    /// A catch-up is owed: a store read failed, so this view may be missing stored events.
+    owed: bool,
     /// Set after a catch-up: text deltas are dropped until the next model request, since the
     /// text before the gap is gone and a text with a hole in it is worse than none.
     gap: bool,
+    /// Attach: the turn's stored events are fed before going live.
+    replay: bool,
     mapper: LiveMapper,
     announce: Option<oneshot::Sender<(String, u32)>>,
-    /// Replay the turn's stored events before going live.
-    replay: bool,
     batch: Vec<UiEnvelope>,
     last_sent: Option<Instant>,
 }
@@ -73,8 +85,10 @@ impl Pump {
             run: spec.run,
             conversation: spec.conversation,
             turn: spec.turn,
+            skip: spec.skip,
             session: None,
             last_seq: 0,
+            owed: false,
             gap: false,
             mapper: LiveMapper::default(),
             announce: spec.announce,
@@ -86,30 +100,40 @@ impl Pump {
 
     async fn run(mut self) {
         if self.replay {
-            self.catch_up(false);
+            self.catch_up(false).await;
             if !self.flush() {
                 return;
             }
         }
         loop {
-            match self.rx.recv().await {
-                Ok(event) => self.take(event),
-                Err(RecvError::Lagged(_)) => self.catch_up(true),
-                Err(RecvError::Closed) => break,
+            match timeout(RETRY, self.rx.recv()).await {
+                // Quiet for a while: an owed catch-up is retried.
+                Err(_) => self.settle().await,
+                Ok(Ok(event)) => self.take(event),
+                Ok(Err(RecvError::Lagged(_))) => self.catch_up(true).await,
+                Ok(Err(RecvError::Closed)) => break,
             }
-            let closed = self.gather().await;
+            if self.gather().await {
+                break;
+            }
+            self.settle().await;
             if !self.flush() {
                 return;
             }
-            if closed {
-                break;
-            }
         }
         // The run is over and the agent is gone: the slot is already free, and `saved` is final.
-        let saved = self.run.saved.load(Ordering::SeqCst);
-        if let Some(close) = self.mapper.close(saved) {
-            self.batch.push(close);
+        // The last batch carries the closing events, so the view gets them in one go.
+        self.settle().await;
+        if self.owed {
+            let incomplete = self.own(UiEvent::Incomplete);
+            self.batch.push(incomplete);
         }
+        let saved = self.run.saved.load(Ordering::SeqCst);
+        let close = match self.mapper.close(saved) {
+            Some(close) => close,
+            None => self.own(UiEvent::RunClosed { saved }),
+        };
+        self.batch.push(close);
         self.flush();
     }
 
@@ -119,7 +143,7 @@ impl Pump {
         loop {
             match self.rx.try_recv() {
                 Ok(event) => self.take(event),
-                Err(TryRecvError::Lagged(_)) => self.catch_up(true),
+                Err(TryRecvError::Lagged(_)) => self.catch_up(true).await,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Closed) => return true,
             }
@@ -135,7 +159,7 @@ impl Pump {
             match timeout_at(due, self.rx.recv()).await {
                 Err(_) => return false,
                 Ok(Ok(event)) => self.take(event),
-                Ok(Err(RecvError::Lagged(_))) => self.catch_up(true),
+                Ok(Err(RecvError::Lagged(_))) => self.catch_up(true).await,
                 Ok(Err(RecvError::Closed)) => return true,
             }
         }
@@ -147,17 +171,20 @@ impl Pump {
                 if self.is_sent(stored) {
                     return;
                 }
+                // While a catch-up is owed, a stored event is left for it: the store has it, and
+                // the catch-up sends it in order. An event whose write failed has no seq, so it
+                // cannot be read back and is sent now.
+                if self.owed && stored.seq.is_some() {
+                    return;
+                }
                 if self.session.is_none() {
-                    self.session = Some(stored.session.clone());
+                    self.set_session(stored.session.clone());
                 }
                 if let Some(seq) = stored.seq {
                     self.last_seq = seq;
                 }
                 if stored.kind == EventKind::ModelRequest {
                     self.gap = false;
-                }
-                if let Some(announce) = self.announce.take() {
-                    let _ = announce.send((stored.session.0.clone(), stored.turn));
                 }
             }
             RunEvent::Delta { .. } => {
@@ -180,27 +207,61 @@ impl Pump {
         }
     }
 
-    /// Feeds the stored events after `last_seq` through the mapper, in order. `lost` is true when
-    /// stream events were dropped, so text may have a hole.
-    fn catch_up(&mut self, lost: bool) {
-        let fed = match self.session.clone().or_else(|| self.find_session()) {
-            Some(session) => self.replay_from_store(&session),
-            None => 0,
-        };
-        if lost || fed > 0 {
-            self.gap = true;
+    /// Retries an owed catch-up. Nothing to do when none is owed.
+    async fn settle(&mut self) {
+        if self.owed {
+            self.catch_up(false).await;
         }
     }
 
-    fn replay_from_store(&mut self, session: &SessionId) -> usize {
-        let timeline = match self.store.timeline(session) {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("warning: could not read the chat's events ({e})");
-                return 0;
-            }
+    /// Feeds the stored events after `last_seq` through the mapper, in order. `lost` is true when
+    /// stream events were dropped, so text may have a hole. A read that fails leaves the catch-up
+    /// owed and `last_seq` where it was, so no event after the hole is sent before it.
+    async fn catch_up(&mut self, lost: bool) {
+        let session = match self.session.clone() {
+            Some(session) => session,
+            None => match self.find_session().await {
+                Ok(Some(session)) => session,
+                // No event of this turn is stored yet: there is nothing to catch up on.
+                Ok(None) => {
+                    self.owed = false;
+                    if lost {
+                        self.gap = true;
+                    }
+                    return;
+                }
+                Err(e) => return self.owe(e),
+            },
         };
-        self.session = Some(session.clone());
+        match self.read(&session).await {
+            Ok(timeline) => {
+                let fed = self.feed(&session, timeline);
+                self.owed = false;
+                if lost || fed > 0 {
+                    self.gap = true;
+                }
+            }
+            Err(e) => self.owe(e),
+        }
+    }
+
+    fn owe(&mut self, e: StoreError) {
+        eprintln!("warning: could not read the chat's events ({e}); retrying");
+        self.owed = true;
+        self.gap = true;
+    }
+
+    fn set_session(&mut self, session: SessionId) {
+        if let Some(announce) = self.announce.take() {
+            let _ = announce.send((session.0.clone(), self.turn));
+        }
+        self.session = Some(session);
+    }
+
+    fn feed(&mut self, session: &SessionId, timeline: Timeline) -> usize {
+        if self.session.is_none() {
+            self.set_session(session.clone());
+        }
         let mut fed = 0;
         for row in timeline.events {
             if row.seq <= self.last_seq {
@@ -224,17 +285,50 @@ impl Pump {
         fed
     }
 
-    /// The session of this pump's turn, found by its turn number. Turns are unique per chat, and
-    /// one run is one turn.
-    fn find_session(&self) -> Option<SessionId> {
-        let turns = self
-            .store
-            .turns(&ConversationId(self.conversation.clone()))
-            .ok()?;
-        turns
-            .into_iter()
-            .find(|t| t.turn == self.turn)
-            .map(|t| t.session)
+    /// The turn's stored events, read off the runtime's threads.
+    async fn read(&self, session: &SessionId) -> Result<Timeline, StoreError> {
+        let store = self.store.clone();
+        let session = session.clone();
+        tokio::task::spawn_blocking(move || store.timeline(&session))
+            .await
+            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+    }
+
+    /// The session of this pump's turn: the one with its turn number that no earlier attempt
+    /// left behind. Turns are not unique per chat once an attempt has gone unsaved.
+    async fn find_session(&self) -> Result<Option<SessionId>, StoreError> {
+        let store = self.store.clone();
+        let conversation = ConversationId(self.conversation.clone());
+        let (turn, skip) = (self.turn, self.skip.clone());
+        tokio::task::spawn_blocking(move || {
+            store.turns(&conversation).map(|turns| {
+                turns
+                    .into_iter()
+                    .find(|t| t.turn == turn && !skip.contains(&t.session))
+                    .map(|t| t.session)
+            })
+        })
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+    }
+
+    /// An envelope from this pump's own place in the chat, for a line the mapper did not write.
+    fn own(&self, event: UiEvent) -> UiEnvelope {
+        UiEnvelope {
+            conversation: self.conversation.clone(),
+            session: self
+                .session
+                .as_ref()
+                .map(|s| s.0.clone())
+                .unwrap_or_default(),
+            turn: self.turn,
+            seq: None,
+            at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0),
+            event,
+        }
     }
 
     /// Sends the batch. False when the sink is gone.

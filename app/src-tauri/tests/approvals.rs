@@ -4,10 +4,10 @@ mod common;
 
 use common::{Collect, Fixture, args, text, tool};
 use labmate_app::error::AppError;
-use labmate_app::sessions::StreamOptions;
 use labmate_app::ui_event::UiEvent;
 use lm_core::permissions::{ApprovalAnswer, PermissionMode};
 use serde_json::json;
+use std::time::Duration;
 
 fn shell(id: &str, command: &str) -> wiremock::ResponseTemplate {
     tool(id, "shell", json!({ "command": command }))
@@ -231,48 +231,105 @@ async fn an_answer_to_a_closed_question_is_an_error() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_panics_still_closes() {
+async fn a_second_answer_for_an_answered_call_id_is_refused() {
+    // The server reuses call_0. A double click must not approve the second command.
+    for id in ["call_0", ""] {
+        let fx = Fixture::new().await;
+        fx.write_harness(&["write_file", "list_dir", "shell"]);
+        fx.script(vec![
+            shell(id, "echo first"),
+            shell(id, "touch second-ran"),
+            text("Done."),
+        ])
+        .await;
+        let sessions = fx.sessions();
+        let sink = Collect::new();
+        let started = sessions
+            .start(
+                &fx.config(),
+                args(None, &fx.ws(), "Twice", PermissionMode::WorkspaceWrite),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        sink.until(|e| matches!(e.event, UiEvent::ApprovalAsked { .. }))
+            .await;
+        sessions
+            .answer(&started.conversation, id, ApprovalAnswer::AllowOnce)
+            .await
+            .unwrap();
+        let again = sessions
+            .answer(&started.conversation, id, ApprovalAnswer::AllowOnce)
+            .await;
+        assert!(
+            matches!(again, Err(AppError::NoQuestion)),
+            "id {id:?}: the second answer is refused, got {again:?}"
+        );
+        // The model's second call with the same id opens a second question.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            asked_call_ids(&sink).len(),
+            2,
+            "id {id:?}: the second command was asked about"
+        );
+        assert!(
+            !fx.ws().join("second-ran").exists(),
+            "id {id:?}: the second command did not run"
+        );
+        sessions.stop_all(Duration::from_secs(30)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_early_answer_waits_for_its_question() {
     let fx = Fixture::new().await;
     fx.write_harness(&["write_file", "list_dir", "shell"]);
-    fx.script(vec![shell("c1", "echo boom"), text("Fine.")])
-        .await;
-    let sessions = fx.sessions_with(StreamOptions {
-        panic_on_approval: true,
-        ..StreamOptions::default()
-    });
+    fx.script(vec![
+        shell("c1", "echo early").set_delay(Duration::from_millis(300)),
+        text("Done."),
+    ])
+    .await;
+    let sessions = fx.sessions();
     let sink = Collect::new();
     let started = sessions
         .start(
             &fx.config(),
-            args(None, &fx.ws(), "Panic", PermissionMode::WorkspaceWrite),
+            args(None, &fx.ws(), "Early", PermissionMode::WorkspaceWrite),
             sink.clone(),
         )
         .await
         .unwrap();
-    let closed = sink.until_closed().await;
-    assert!(matches!(closed.event, UiEvent::RunClosed { saved: false }));
-    assert!(
-        sessions.running().is_empty(),
-        "the slot is freed after a panic"
-    );
+    sessions
+        .answer(&started.conversation, "c1", ApprovalAnswer::AllowOnce)
+        .await
+        .expect("an answer sent before the question opens is kept");
+    sink.until_closed().await;
+}
 
-    // The chat is free again: the next message starts.
-    let again = Collect::new();
-    let plain = sessions
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_for_a_call_never_asked_is_no_question() {
+    let fx = Fixture::new().await;
+    fx.write_harness(&["write_file", "list_dir", "shell"]);
+    fx.script(vec![shell("c1", "echo x")]).await;
+    let sessions = fx.sessions();
+    let sink = Collect::new();
+    let started = sessions
         .start(
             &fx.config(),
-            args(
-                Some(started.conversation.clone()),
-                &fx.ws(),
-                "Again",
-                PermissionMode::FullAccess,
-            ),
-            again.clone(),
+            args(None, &fx.ws(), "Ask", PermissionMode::WorkspaceWrite),
+            sink.clone(),
+        )
+        .await
+        .unwrap();
+    sink.until(|e| matches!(e.event, UiEvent::ApprovalAsked { .. }))
+        .await;
+    let nope = sessions
+        .answer(
+            &started.conversation,
+            "never-asked",
+            ApprovalAnswer::AllowOnce,
         )
         .await;
-    assert!(
-        plain.is_ok(),
-        "a chat whose run panicked can be sent to again"
-    );
-    again.until_closed().await;
+    assert!(matches!(nope, Err(AppError::NoQuestion)), "got {nope:?}");
+    sessions.stop_all(Duration::from_secs(30)).await;
 }

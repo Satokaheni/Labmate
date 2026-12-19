@@ -19,4 +19,4 @@ covers: string | null, } | { "type": "approval_answered", call_id: string, answe
 /**
  * Prompt and completion tokens together.
  */
-tokens: number, } | { "type": "reasoning_delta", text: string, } | { "type": "text_delta", text: string, } | { "type": "answer_delta", text: string, } | { "type": "call_drafted", index: number, name: string, } | { "type": "restarted" } | { "type": "run_closed", saved: boolean, };
+tokens: number, } | { "type": "reasoning_delta", text: string, } | { "type": "text_delta", text: string, } | { "type": "answer_delta", text: string, } | { "type": "call_drafted", index: number, name: string, } | { "type": "restarted" } | { "type": "incomplete" } | { "type": "run_closed", saved: boolean, };

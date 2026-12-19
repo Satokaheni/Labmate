@@ -1,11 +1,5 @@
-// The harness crates arrive with the event and session tasks; this keeps
-// the path dependencies compiled and linted from the start.
-use lm_core as _;
-use lm_model as _;
-use lm_store as _;
-use lm_tools as _;
-
 pub mod approvals;
+pub mod build;
 pub mod catalog;
 pub mod error;
 pub mod pump;

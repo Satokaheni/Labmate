@@ -127,6 +127,8 @@ pub enum UiEvent {
         name: String,
     },
     Restarted,
+    /// Part of the turn could not be read from the store, so this view may be missing events.
+    Incomplete,
     /// The last event of every run. `saved` is the turn's `RunResult::saved`.
     RunClosed {
         saved: bool,
