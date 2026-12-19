@@ -12,8 +12,8 @@ use super::{CallView, Facts};
 
 /// The most arguments a call keeps.
 pub const ARG_CAP: usize = 4000;
-/// The most of a shell command's first line a row shows.
-const FIRST_LINE_CAP: usize = 200;
+/// The most of a row's detail that a row shows (a shell command's first line included).
+const DETAIL_CAP: usize = 200;
 
 pub fn call_view(id: &str, name: &str, arguments: &str, workspace: &Path) -> CallView {
     let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
@@ -39,7 +39,15 @@ pub fn call_view(id: &str, name: &str, arguments: &str, workspace: &Path) -> Cal
 fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, String) {
     let path = || path_text(&str_of(args, "path"), workspace);
     let (label, detail) = match name {
-        "read_file" | "read_symbol" => ("Read", path()),
+        // A symbol read names the file when the call gives one, else the symbol.
+        "read_symbol" => (
+            "Read",
+            match str_of(args, "path").as_str() {
+                "" => str_of(args, "name"),
+                _ => path(),
+            },
+        ),
+        "read_file" => ("Read", path()),
         "write_file" => ("Wrote", path()),
         "edit_file" => ("Edited", path()),
         // A listing with no path lists the workspace.
@@ -50,12 +58,13 @@ fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, Stri
                 _ => path(),
             },
         ),
-        "glob" | "grep" | "find_symbol" => ("Searched", str_of(args, "pattern")),
+        "find_symbol" => ("Searched", str_of(args, "name")),
+        "glob" | "grep" => ("Searched", str_of(args, "pattern")),
         "shell" => (
             "Ran",
             clip(
                 str_of(args, "command").lines().next().unwrap_or(""),
-                FIRST_LINE_CAP,
+                DETAIL_CAP,
             ),
         ),
         "run_tests" => ("Ran tests", path()),
@@ -64,7 +73,7 @@ fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, Stri
         "finish" => ("Finish", String::new()),
         other => return (other.to_string(), String::new()),
     };
-    (label.to_string(), detail)
+    (label.to_string(), clip(&detail, DETAIL_CAP))
 }
 
 /// A path inside the workspace is shown relative to it, the workspace itself as `.`. Any other

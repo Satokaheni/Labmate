@@ -84,8 +84,8 @@
       "id": "call-1",
       "ok": true,
       "duration_ms": 1,
-      "preview": "pub fn total(v: &[i64]) -> i64 { ... }",
-      "chars": 812,
+      "preview": "pub fn total(v: &[i64]) -> i64 {\n    v.iter().sum()\n}",
+      "chars": 53,
       "cut": false,
       "facts": {
         "exit_code": null,
@@ -184,7 +184,7 @@
     "session": "sess-blocked",
     "turn": 1,
     "seq": 10,
-    "at": 1796700003.7,
+    "at": 1796700578.7,
     "event": {
       "type": "budget",
       "reason": "deadline"
@@ -195,12 +195,12 @@
     "session": "sess-blocked",
     "turn": 1,
     "seq": 11,
-    "at": 1796700004.07,
+    "at": 1796700579.07,
     "event": {
       "type": "ended",
       "status": "blocked",
-      "answer": "Blocked: the time limit for this run ended before the goal was finished.\n\nTwo tests still fail in calc/tests. The run did not change any file.",
-      "elapsed_s": 580.0,
+      "answer": "Stopped: deadline. Last actions: read_file ok, run_tests ok.",
+      "elapsed_s": 578.3,
       "tool_calls": 2,
       "guard_refusals": 0,
       "tokens": 4722

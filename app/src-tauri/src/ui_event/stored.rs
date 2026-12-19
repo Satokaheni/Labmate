@@ -77,11 +77,14 @@ fn model_reply(payload: &Value, workspace: &Path) -> UiEvent {
             )
         })
         .collect();
+    // The answer is the first `finish` call whose arguments decode.
     let answer = calls_of(payload)
         .iter()
-        .find(|c| str_of(c, "name") == FINISH)
-        .and_then(|c| serde_json::from_str::<Value>(&str_of(c, "arguments")).ok())
-        .and_then(|args| finish_answer(&args).ok());
+        .filter(|c| str_of(c, "name") == FINISH)
+        .find_map(|c| {
+            let args = serde_json::from_str::<Value>(&str_of(c, "arguments")).ok()?;
+            finish_answer(&args).ok()
+        });
     let usage = payload.get("usage").unwrap_or(&Value::Null);
     UiEvent::ModelReply {
         summary: has_purpose(payload),
@@ -98,19 +101,21 @@ fn model_reply(payload: &Value, workspace: &Path) -> UiEvent {
 
 fn tool_done(payload: &Value) -> UiEvent {
     let content = str_of(payload, "content");
-    let full = payload.get("full_content").is_some();
+    let preview = clip(&content, PREVIEW_CAP);
     let chars = payload
         .get("full_chars")
         .and_then(Value::as_u64)
         .unwrap_or_else(|| content.chars().count() as u64);
+    // The preview is cut at PREVIEW_CAP, and the harness cuts the content it stores too.
+    let cut = payload.get("full_content").is_some() || chars > preview.chars().count() as u64;
     let meta = payload.get("meta").unwrap_or(&Value::Null);
     UiEvent::ToolDone {
         id: str_of(payload, "id"),
         ok: !bool_of(payload, "is_error"),
         duration_ms: u64_of(payload, "duration_ms"),
-        preview: clip(&content, PREVIEW_CAP),
+        preview,
         chars,
-        cut: full,
+        cut,
         facts: facts(&str_of(payload, "name"), meta),
     }
 }
@@ -144,6 +149,6 @@ fn ended(payload: &Value) -> UiEvent {
         elapsed_s: f64_of(stats, "elapsed_s"),
         tool_calls: u32_of(stats, "tool_calls"),
         guard_refusals: u32_of(stats, "guard_refusals"),
-        tokens: u64_of(usage, "prompt") + u64_of(usage, "completion"),
+        tokens: u64_of(usage, "prompt").saturating_add(u64_of(usage, "completion")),
     }
 }

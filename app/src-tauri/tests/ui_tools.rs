@@ -66,9 +66,10 @@ fn a_tool_call_maps_its_label_and_a_workspace_relative_path() {
 #[test]
 fn every_tool_name_has_its_label_and_detail() {
     let cases = [
+        ("read_symbol", "{\"name\":\"average\"}", "Read", "average"),
         (
             "read_symbol",
-            "{\"path\":\"ab_buggy.py\"}",
+            "{\"name\":\"average\",\"path\":\"/Users/you/ab-fixtures/ab_buggy.py\"}",
             "Read",
             "ab_buggy.py",
         ),
@@ -83,9 +84,9 @@ fn every_tool_name_has_its_label_and_detail() {
         ("grep", "{\"pattern\":\"range\"}", "Searched", "range"),
         (
             "find_symbol",
-            "{\"pattern\":\"factorial\"}",
+            "{\"name\":\"Game::seat_copy\"}",
             "Searched",
-            "factorial",
+            "Game::seat_copy",
         ),
         (
             "run_tests",
@@ -277,5 +278,79 @@ fn an_unknown_result_meta_gives_empty_facts() {
             assert_eq!(facts.tests_total, None);
         }
         other => panic!("expected tool_done, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_result_longer_than_its_preview_is_cut() {
+    // The harness keeps up to 16,000 characters; the row previews 4,000 of them.
+    let content = "x".repeat(10_000);
+    let payload = json!({
+        "id": "r", "name": "read_file", "is_error": false, "duration_ms": 1,
+        "content": content, "meta": null
+    });
+    match stored(EventKind::ToolResult, payload) {
+        UiEvent::ToolDone {
+            preview,
+            chars,
+            cut,
+            ..
+        } => {
+            assert_eq!(preview.chars().count(), 4000);
+            assert_eq!(chars, 10_000);
+            assert!(cut, "a preview shorter than the result is cut");
+        }
+        other => panic!("expected tool_done, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_result_that_fits_its_preview_is_not_cut() {
+    let payload = json!({
+        "id": "r", "name": "read_file", "is_error": false, "duration_ms": 1,
+        "content": "x".repeat(4000), "meta": null
+    });
+    match stored(EventKind::ToolResult, payload) {
+        UiEvent::ToolDone { chars, cut, .. } => {
+            assert_eq!(chars, 4000);
+            assert!(!cut);
+        }
+        other => panic!("expected tool_done, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_detail_is_cut_at_200_characters() {
+    let long = "g".repeat(50_000);
+    let args =
+        json!({ "pattern": long, "path": format!("/Users/you/ab-fixtures/{}", "d".repeat(900)) });
+    for name in ["grep", "read_file", "web_fetch"] {
+        let payload = json!({"id": "x", "name": name, "arguments": args.to_string()});
+        match stored(EventKind::ToolCall, payload) {
+            UiEvent::ToolStarted { call, .. } => {
+                assert!(
+                    call.detail.chars().count() <= 200,
+                    "{name} detail is {} characters",
+                    call.detail.chars().count()
+                );
+            }
+            other => panic!("expected tool_started, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_reply_takes_the_first_finish_call_whose_arguments_decode() {
+    let payload = json!({
+        "text": "", "reasoning": null, "elapsed_ms": 1,
+        "tool_calls": [
+            {"id": "f1", "name": "finish", "arguments": "{\"answer\":"},
+            {"id": "f2", "name": "finish", "arguments": "{\"answer\":\"second\"}"}
+        ],
+        "usage": {"prompt": 1, "completion": 1, "reasoning": 0}
+    });
+    match stored(EventKind::ModelResponse, payload) {
+        UiEvent::ModelReply { answer, .. } => assert_eq!(answer.as_deref(), Some("second")),
+        other => panic!("expected model_reply, got {other:?}"),
     }
 }

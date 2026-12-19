@@ -1,7 +1,6 @@
 //! The live mapper: one per run. Stored events map as they are published; a model's deltas map
 //! as they stream. Deltas of a summary call are not the reply and are dropped.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,10 +20,9 @@ pub struct LiveMapper {
     last: Option<Position>,
     /// Whether the model call now streaming is a summary call.
     summary: bool,
-    /// The tool name drafted at each call index in this model call.
-    names: HashMap<usize, String>,
-    /// The `finish` answer decoded so far, per call index.
-    streams: HashMap<usize, AnswerStream>,
+    /// The first `finish` call drafted since the last reset: its call index, and the answer
+    /// decoded from its arguments so far. Only this one call streams as an answer.
+    answer: Option<(usize, AnswerStream)>,
 }
 
 #[derive(Clone)]
@@ -57,8 +55,7 @@ impl LiveMapper {
             EventKind::ModelRequest => {
                 // A new model call starts with no streamed calls and no answer in progress.
                 self.summary = has_purpose(&stored.payload);
-                self.names.clear();
-                self.streams.clear();
+                self.answer = None;
             }
             _ => {}
         }
@@ -78,8 +75,7 @@ impl LiveMapper {
         let position = self.last.clone()?;
         if let Delta::Restart = delta {
             // The failed attempt's text and calls are dropped with it.
-            self.streams.clear();
-            self.names.clear();
+            self.answer = None;
             return (!self.summary).then(|| envelope(&position, None, UiEvent::Restarted));
         }
         if self.summary {
@@ -91,18 +87,20 @@ impl LiveMapper {
                 UiEvent::ReasoningDelta { text: text.clone() }
             }
             Delta::ToolCallStart { index, name } => {
-                self.names.insert(*index, name.clone());
-                self.streams.remove(index);
+                if name == FINISH && self.answer.is_none() {
+                    self.answer = Some((*index, AnswerStream::default()));
+                }
                 UiEvent::CallDrafted {
                     index: u32::try_from(*index).unwrap_or(u32::MAX),
                     name: name.clone(),
                 }
             }
             Delta::ToolCallArgs { index, fragment } => {
-                if self.names.get(index).map(String::as_str) != Some(FINISH) {
+                let (answer_index, stream) = self.answer.as_mut()?;
+                if answer_index != index {
                     return None;
                 }
-                let text = self.streams.entry(*index).or_default().push(fragment);
+                let text = stream.push(fragment);
                 if text.is_empty() {
                     return None;
                 }

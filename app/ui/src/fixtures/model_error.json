@@ -83,9 +83,9 @@
       "type": "tool_done",
       "id": "call-1",
       "ok": true,
-      "duration_ms": 0,
-      "preview": "ab_buggy.py\nab_factorial.py",
-      "chars": 26,
+      "duration_ms": 1,
+      "preview": "ab_buggy.py\nab_factorial.py\nab_multi.py\nab_off.py",
+      "chars": 49,
       "cut": false,
       "facts": {
         "exit_code": null,
@@ -116,8 +116,8 @@
     "event": {
       "type": "ended",
       "status": "model_error",
-      "answer": "error sending request for url (http://127.0.0.1:8000/v1/chat/completions): Connection refused (os error 61)",
-      "elapsed_s": 2.4,
+      "answer": "model request failed after 3 attempts: error sending request for url (http://127.0.0.1:8000/v1/chat/completions): Connection refused (os error 61)",
+      "elapsed_s": 1.9,
       "tool_calls": 1,
       "guard_refusals": 0,
       "tokens": 1508

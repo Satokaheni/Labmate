@@ -205,13 +205,13 @@ fn a_tool_other_than_shell_covers_its_name() {
 fn an_approval_answer_maps_the_wait() {
     let payload = json!({
         "phase": "answer", "call_id": "c1", "tool": "shell",
-        "command": "cargo test -p calc", "answer": "allow_once", "waited_ms": 4210
+        "command": "cargo test -p calc", "answer": "once", "waited_ms": 4210
     });
     assert_eq!(
         stored(EventKind::Approval, payload),
         UiEvent::ApprovalAnswered {
             call_id: "c1".into(),
-            answer: "allow_once".into(),
+            answer: "once".into(),
             waited_ms: 4210,
         }
     );
@@ -285,10 +285,22 @@ fn a_malformed_payload_maps_without_panicking() {
                "text": 3, "tool_calls": "nope", "usage": 4, "stats": "s", "status": false,
                "phase": 9, "reason": {}, "stage": [], "elapsed_ms": "soon",
                "path": 1, "messages": "x"}),
+        json!({"stats": {"usage": {"prompt": u64::MAX, "completion": u64::MAX}}}),
     ];
     for kind in kinds {
         for payload in &odd {
             let _ = from_stored(kind, payload, Path::new(WS));
         }
+    }
+}
+
+#[test]
+fn token_totals_saturate_instead_of_overflowing() {
+    let payload = json!({
+        "status": "done", "answer": "", "stats": {"usage": {"prompt": u64::MAX, "completion": 1}}
+    });
+    match stored(EventKind::End, payload) {
+        UiEvent::Ended { tokens, .. } => assert_eq!(tokens, u64::MAX),
+        other => panic!("expected ended, got {other:?}"),
     }
 }

@@ -277,3 +277,39 @@ fn close_ends_the_run_with_its_saved_flag() {
     assert_eq!(env.conversation, "conv-1");
     assert_eq!(env.seq, None);
 }
+
+#[test]
+fn only_the_first_finish_call_streams_as_answer() {
+    let mut m = LiveMapper::default();
+    m.map(&goal());
+    m.map(&model_request(2, None));
+    m.map(&delta(Delta::ToolCallStart {
+        index: 0,
+        name: "finish".into(),
+    }));
+    m.map(&delta(Delta::ToolCallStart {
+        index: 1,
+        name: "finish".into(),
+    }));
+    assert_eq!(
+        text_of(m.map(&delta(Delta::ToolCallArgs {
+            index: 0,
+            fragment: "{\"answer\":\"a".into()
+        }))),
+        "a"
+    );
+    assert!(
+        m.map(&delta(Delta::ToolCallArgs {
+            index: 1,
+            fragment: "{\"answer\":\"b\"}".into()
+        }))
+        .is_none()
+    );
+    assert_eq!(
+        text_of(m.map(&delta(Delta::ToolCallArgs {
+            index: 0,
+            fragment: "c\"}".into()
+        }))),
+        "c"
+    );
+}
