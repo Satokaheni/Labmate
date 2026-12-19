@@ -2,7 +2,7 @@
 // Turn rules are in steps.ts; this file routes each event to its turn or to the chat.
 import type { UiEnvelope } from '../bindings/UiEnvelope';
 import type { UiEvent } from '../bindings/UiEvent';
-import { placeholderTurn, turnStep } from './steps';
+import { placeholderTurn, settleTurn, turnStep } from './steps';
 import { type Chat, type Turn } from './types';
 
 export function apply(chat: Chat, events: UiEnvelope[]): Chat {
@@ -41,7 +41,7 @@ function applyOne(chat: Chat, envelope: UiEnvelope): Chat {
     case 'cancelled':
     case 'restarted':
     case 'ended':
-      // The run's card is over with the turn; an answer that is still open is not.
+      // Any turn event clears the card: the question it asked is over, or was never going to be answered here.
       return { ...editTurn(chat, envelope, (t) => turnStep(t, e)), approval: undefined };
     default:
       // An event from a newer build: the view draws what it knows and skips the rest.
@@ -74,7 +74,8 @@ function startTurn(chat: Chat, envelope: UiEnvelope, e: Extract<UiEvent, { type:
   };
   // A turn already seen is reset, not added again: an attach replays a turn from its start.
   const i = indexOfTurn(chat.turns, envelope);
-  const turns = i < 0 ? [...chat.turns, turn] : chat.turns.map((t, j) => (j === i ? turn : t));
+  // A new turn means the earlier turns have ended: their open calls are settled.
+  const turns = i < 0 ? [...chat.turns.map(settleTurn), turn] : chat.turns.map((t, j) => (j === i ? turn : settleTurn(t)));
   // The message just sent has its turn now, so its pending line goes. A new turn also ends any card
   // an older run left open.
   return { ...chat, turns, pending: null, approval: undefined };
@@ -86,7 +87,7 @@ function startTurn(chat: Chat, envelope: UiEnvelope, e: Extract<UiEvent, { type:
  */
 function closeRun(chat: Chat, envelope: UiEnvelope, saved: boolean): Chat {
   const i = indexOfTurn(chat.turns, envelope);
-  const turns = i < 0 ? chat.turns : chat.turns.map((t, j) => (j === i ? { ...t, saved } : t));
+  const turns = i < 0 ? chat.turns : chat.turns.map((t, j) => (j === i ? { ...settleTurn(t), saved } : t));
   const older = i >= 0 && (i !== chat.turns.length - 1 || chat.pending !== null);
   if (older) return { ...chat, turns };
   return { ...chat, turns, running: false, approval: undefined, pending: null };

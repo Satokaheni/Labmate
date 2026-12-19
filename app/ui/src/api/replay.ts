@@ -75,34 +75,34 @@ export function createReplayApi(opts: ReplayOptions): Api {
   const sources: UiEnvelope[][] = [];
   let sendSource: UiEnvelope[] = [];
   const ready = (async () => {
-  const loaded = await Promise.all(FIXTURE_NAMES.map(async (name) => ({ name, events: await loadFixture(name) })));
-  for (const { name, events } of loaded) {
-    const id = events[0].conversation;
-    const picked = spec && spec.fixture === name ? spec : null;
-    const replayed = picked !== null;
-    const history = picked?.history ?? 0;
-    sources.push(events);
-    if (name === SEND_FIXTURE) sendSource = events;
-    const stored = [
-      ...historyTurns(events, history),
-      ...(replayed ? [] : events.filter((e) => e.seq !== null)),
-    ];
-    const live = replayed
-      ? remap(events, { conversation: id, session: `${events[0].session}-live`, turn: history + 1 })
-      : null;
-    const title = infoOf(id, events).title;
-    convs.set(id, {
-      info: { ...infoOf(id, stored), title },
-      stored,
-      live,
-      playing: false,
-      stopped: false,
-      rate: picked?.rate ?? DEFAULT_RATE,
-      sessions: 0,
-      gate: null,
-    });
-  }
-  })();
+    const loaded = await Promise.all(FIXTURE_NAMES.map(async (name) => ({ name, events: await loadFixture(name) })));
+    for (const { name, events } of loaded) {
+      const id = events[0].conversation;
+      const picked = spec && spec.fixture === name ? spec : null;
+      const replayed = picked !== null;
+      const history = picked?.history ?? 0;
+      sources.push(events);
+      if (name === SEND_FIXTURE) sendSource = events;
+      const stored = [
+        ...historyTurns(events, history),
+        ...(replayed ? [] : events.filter((e) => e.seq !== null)),
+      ];
+      const live = replayed
+        ? remap(events, { conversation: id, session: `${events[0].session}-live`, turn: history + 1 })
+        : null;
+      const title = infoOf(id, events).title;
+      convs.set(id, {
+        info: { ...infoOf(id, stored), title },
+        stored,
+        live,
+        playing: false,
+        stopped: false,
+        rate: picked?.rate ?? DEFAULT_RATE,
+        sessions: 0,
+        gate: null,
+      });
+    }
+    })();
 
   const conv = (id: string): Conv => {
     const found = convs.get(id);
@@ -115,9 +115,11 @@ export function createReplayApi(opts: ReplayOptions): Api {
   };
 
   /**
-   * Plays a live turn to `onEvents` on its schedule. Each event is stamped with the time it plays.
-   * A question waits for its answer; a stop ends the turn as cancelled. Whatever plays and is stored
-   * is kept with the chat, so reopening it shows the same turn.
+   * Plays a live turn to `onEvents` on its schedule. Each event gets the next seq of this turn as it
+   * plays, so the stored turn and the live one carry the same numbers. A question waits for its answer:
+   * a recorded `approval_answered` takes the user's choice, and a recording that stops at the question
+   * plays on from it. A stop ends the turn as cancelled, unless it had already ended. Whatever plays
+   * and is stored is kept with the chat, so reopening it shows the same turn.
    */
   async function play(c: Conv, onEvents: OnEvents): Promise<void> {
     const turn = c.live;
@@ -128,45 +130,74 @@ export function createReplayApi(opts: ReplayOptions): Api {
     const start = now();
     const head = turn[0];
     const stored: UiEnvelope[] = [];
-    let seq = Math.max(0, ...turn.map((e) => e.seq ?? 0));
+    let seq = 0;
     let tools = 0;
     let shift = 0;
-    const emit = (event: UiEnvelope['event'], recordedSeq: number | null) => {
-      const e: UiEnvelope = { ...head, seq: recordedSeq, at: now() / 1000, event };
-      if (recordedSeq !== null) stored.push(e);
+    let ended = false;
+    /** The answer to a question the recording stops at: the turn plays on from it. */
+    let playOn: { callId: string; answer: string } | null = null;
+    const emit = (event: UiEnvelope['event'], keep = true) => {
+      const e: UiEnvelope = { ...head, seq: keep ? ++seq : null, at: now() / 1000, event };
+      if (keep) stored.push(e);
+      if (event.type === 'tool_started') tools++;
+      if (event.type === 'ended') ended = true;
       onEvents([e]);
     };
     for (let i = 0; i < pieces.length && !c.stopped; i++) {
       const piece = pieces[i];
       await wait(start + shift + offsets[i] - now());
       if (c.stopped) break;
-      emit(piece.event, piece.seq);
-      if (piece.event.type === 'tool_started') tools++;
-      if (piece.event.type === 'approval_asked') {
-        const answer = await new Promise<string | null>((resolve) => {
-          c.gate = { callId: piece.event.type === 'approval_asked' ? piece.event.call_id : '', resolve };
-        });
-        c.gate = null;
-        if (c.stopped || answer === null) break;
-        seq++;
-        emit({ type: 'approval_answered', call_id: piece.event.call_id, answer, waited_ms: 0 }, seq);
-        // The schedule resumes from the answer, not from the question.
+      if (piece.event.type !== 'approval_asked') {
+        emit(piece.event, piece.event.type !== 'run_closed');
+        continue;
+      }
+      const callId = piece.event.call_id;
+      emit(piece.event);
+      const answer = await new Promise<string | null>((resolve) => {
+        c.gate = { callId, resolve };
+      });
+      c.gate = null;
+      if (c.stopped || answer === null) break;
+      const next = pieces[i + 1];
+      let rest = i + 1;
+      if (next && next.event.type === 'approval_answered') {
+        // The recording's own answer carries the user's choice: it is not added a second time.
+        pieces[i + 1] = { ...next, event: { ...next.event, answer } };
+        rest = i + 2;
+      } else {
+        // The recording has no answer: this one is recorded now, and the schedule resumes from it.
+        emit({ type: 'approval_answered', call_id: callId, answer, waited_ms: 0 });
         shift = now() - start - offsets[i];
       }
+      // A recording that stops at the question has nothing after it: the turn plays on from the answer.
+      if (pieces.slice(rest).every((p) => p.event.type === 'run_closed')) playOn = { callId, answer };
     }
     if (c.stopped) {
-      seq++;
-      emit({ type: 'cancelled' }, seq);
-      seq++;
-      emit({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 }, seq);
-      emit({ type: 'run_closed', saved: false }, null);
-    } else if (turn[turn.length - 1].event.type !== 'run_closed') {
-      if (!turn.some((e) => e.event.type === 'ended')) {
-        // A recording cut short has no end. The replay ends it as cancelled, so the calls still open read as skipped.
-        seq++;
-        emit({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 }, seq);
+      if (!ended) {
+        emit({ type: 'cancelled' });
+        emit({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 });
       }
-      emit({ type: 'run_closed', saved: true }, null);
+      emit({ type: 'run_closed', saved: true }, false);
+    } else {
+      if (playOn) {
+        // Allowed: the tool ran and the model says so. Rejected: the tool did not run, and the turn ends.
+        const allowed = playOn.answer !== 'reject';
+        const steps: UiEnvelope['event'][] = [
+          { type: 'tool_done', id: playOn.callId, ok: allowed, duration_ms: 0, preview: allowed ? 'Command ran' : 'Command refused', chars: 0, cut: false, facts: { exit_code: allowed ? 0 : null, timed_out: false, tests_total: null, tests_failed: null, results: null } },
+          ...(allowed ? [{ type: 'model_reply' as const, summary: false, text: 'The command ran, as you allowed.', reasoning: null, calls: [], answer: null, elapsed_ms: 0, prompt_tokens: 0, completion_tokens: 0, reasoning_tokens: 0 }] : []),
+          { type: 'ended', status: 'done', answer: allowed ? 'Done.' : '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 },
+        ];
+        for (const event of steps) {
+          await wait(GAP_MS);
+          if (c.stopped) break;
+          emit(event);
+        }
+      }
+      if (!ended && turn[turn.length - 1].event.type !== 'run_closed') {
+        // A recording cut short has no end. The replay ends it as cancelled, so the calls still open read as skipped.
+        emit({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 });
+      }
+      if (!c.stopped) emit({ type: 'run_closed', saved: true }, false);
     }
     c.stored.push(...stored);
     c.live = null;

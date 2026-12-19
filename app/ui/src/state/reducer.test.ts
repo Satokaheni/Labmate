@@ -331,14 +331,14 @@ describe('waiting calls, and calls that never start', () => {
     expect(turnOf(chat).steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['error', 'skipped', 'skipped']);
   });
 
-  it('a tool start with the same id as an earlier row moves the newest one', () => {
+  it('a tool start with the same id moves the first row still waiting, so each row is started once', () => {
     const chat = apply(emptyChat('c1'), [
       env(started()),
       stored(reply({ calls: [call('x', 'shell')] }), 2),
       stored(reply({ calls: [call('x', 'shell')] }), 3),
       stored({ type: 'tool_started', id: 'x', call: call('x', 'shell') }, 4),
     ]);
-    expect(turnOf(chat).steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['waiting', 'running']);
+    expect(turnOf(chat).steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['running', 'waiting']);
   });
 });
 
@@ -387,7 +387,7 @@ describe('guards that are not refusals, and the answer', () => {
 describe('notes in the words Task 7 uses', () => {
   it.each([
     [{ type: 'compacted', stage: 'summary' }, 'Earlier steps summarised to make room'],
-    [{ type: 'compacted', stage: 'overflow' }, 'Compacted (overflow).'],
+    [{ type: 'compacted', stage: 'overflow' }, "The request was too long for the model's limit, so earlier steps were condensed"],
     [{ type: 'budget', reason: 'iteration budget of 40 model calls used up' }, 'Stopped: the limit of 40 model calls was reached'],
     [{ type: 'budget', reason: 'something new' }, 'something new'],
   ])('%o reads as its note', (event, text) => {
@@ -424,5 +424,36 @@ describe('a stale card and an older close', () => {
     const started1 = apply({ ...emptyChat('c1'), running: true }, [env(started())]);
     const chat = apply({ ...started1, pending: 'next' }, [env({ type: 'run_closed', saved: true })]);
     expect(chat).toMatchObject({ running: true, pending: 'next' });
+  });
+});
+
+describe('round 3 reducer rules', () => {
+  const asked = stored({ type: 'approval_asked', call_id: 'a1', tool: 'shell', command: 'rm -rf x', folder: '/w', covers: null }, 2);
+
+  it('an ended turn clears the approval card left open', () => {
+    const chat = apply({ ...emptyChat('c1'), running: true }, [env(started()), asked]);
+    expect(chat.approval).toBeDefined();
+    const done = apply(chat, [env({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: 1, tool_calls: 0, guard_refusals: 0, tokens: 0 })]);
+    expect(done.approval).toBeUndefined();
+  });
+
+  it('a call still waiting when the next turn starts is skipped, and one that started is unfinished', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('a', 'shell'), call('b', 'shell')] }), 2),
+      stored({ type: 'tool_started', id: 'a', call: call('a', 'shell') }, 3),
+      env(started({ goal: 'next' }), { turn: 2 }),
+    ]);
+    const first = chat.turns[0];
+    expect(first.steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['unfinished', 'skipped']);
+  });
+
+  it('a budget stop drops a half-streamed finish answer', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored({ type: 'text_delta', text: 'half an ans' }, 2),
+      stored({ type: 'budget', reason: 'turns' }, 3),
+    ]);
+    expect(chat.turns[0].answer).toBe('');
   });
 });

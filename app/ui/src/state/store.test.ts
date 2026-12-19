@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { apply } from './reducer';
 import { emptyChat } from './types';
-import { fixture, randomBatches, seeded, storedOnly } from './testing';
+import { FIXTURE_NAMES, fixture, randomBatches, seeded, storedOnly } from './testing';
 import { bootstrapWith, ev, ended, harness, settle, shown, turnStarted, viewOf } from './storeHarness';
 
 describe('start', () => {
@@ -228,28 +228,31 @@ describe('events for a chat', () => {
     }
   });
 
-  it('two running chats, fed in turns, each end with the state they get alone', async () => {
-    const a = fixture('stream');
-    const b = fixture('clean');
-    const [idA, idB] = [a[0].conversation, b[0].conversation];
-    const h = harness({ running: [idA, idB], views: { [idA]: viewOf(idA), [idB]: viewOf(idB) } });
-    await h.store.start();
-    await settle();
-    const deliverA = h.attaches.find((x) => x.conversation === idA)!.onEvents;
-    const deliverB = h.attaches.find((x) => x.conversation === idB)!.onEvents;
-    const rng = seeded(7);
-    let i = 0;
-    let j = 0;
-    while (i < a.length || j < b.length) {
-      const takeA = j >= b.length || (i < a.length && rng() < 0.5);
-      if (takeA) deliverA([a[i++]]);
-      else deliverB([b[j++]]);
-      if (rng() < 0.3) h.frames.run();
-    }
-    h.frames.run();
-    expect(shown(h.store.getState().chats[idA])).toEqual(shown(apply({ ...emptyChat(idA), running: true }, a)));
-    expect(shown(h.store.getState().chats[idB])).toEqual(shown(apply({ ...emptyChat(idB), running: true }, b)));
-  });
+  const pairs = (names: readonly string[]) => names.flatMap((x, i) => names.slice(i + 1).map((y) => [x, y] as const));
+  for (const [nameA, nameB] of pairs(FIXTURE_NAMES)) {
+    it(`${nameA} and ${nameB}, fed in turns, each end with the state they get alone`, async () => {
+      const a = fixture(nameA);
+      const b = fixture(nameB);
+      const [idA, idB] = [a[0].conversation, b[0].conversation];
+      const h = harness({ running: [idA, idB], views: { [idA]: viewOf(idA), [idB]: viewOf(idB) } });
+      await h.store.start();
+      await settle();
+      const deliverA = h.attaches.find((x) => x.conversation === idA)!.onEvents;
+      const deliverB = h.attaches.find((x) => x.conversation === idB)!.onEvents;
+      const rng = seeded(7);
+      let i = 0;
+      let j = 0;
+      while (i < a.length || j < b.length) {
+        const takeA = j >= b.length || (i < a.length && rng() < 0.5);
+        if (takeA) deliverA([a[i++]]);
+        else deliverB([b[j++]]);
+        if (rng() < 0.3) h.frames.run();
+      }
+      h.frames.run();
+      expect(shown(h.store.getState().chats[idA])).toEqual(shown(apply({ ...emptyChat(idA), running: true }, a)));
+      expect(shown(h.store.getState().chats[idB])).toEqual(shown(apply({ ...emptyChat(idB), running: true }, b)));
+    });
+  }
 });
 
 // ---- run_closed: unread, the list, and the queue

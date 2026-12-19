@@ -7,6 +7,7 @@ import { errorText, freshEvents } from './helpers';
 import { afterRunClosed } from './queue';
 import { apply } from './reducer';
 import { emptyChat } from './types';
+import { settleChat } from './steps';
 
 export interface Loading {
   applyEvents(id: string, envelopes: UiEnvelope[]): void;
@@ -61,7 +62,10 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
     const existing = s.chats[id];
     const sent = s.fresh[token]?.pending ?? null;
     const isOpen = s.open.kind === 'fresh' && s.open.token === token;
-    const chats = existing ? s.chats : { ...s.chats, [id]: { ...emptyChat(id), running: true, pending: sent } };
+    // Nothing typed while the chat started is lost: the draft, and the sends queued behind the first, move with it.
+    const f = s.fresh[token];
+    if (existing && !f) return;
+    const chats = existing ? s.chats : { ...s.chats, [id]: { ...emptyChat(id), running: true, pending: sent, draft: f?.draft ?? '', queue: f?.queue ?? [] } };
     // The fresh chat is now a chat: it goes from the fresh list, and open follows only if it was open.
     const fresh = { ...s.fresh };
     delete fresh[token];
@@ -82,10 +86,10 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
       if (m.loaded) {
         applyEvents(id, run.map((it) => it.envelope));
       } else {
-        const first = m.buffer === null;
         m.buffer ??= [];
         m.buffer.push(...run);
-        if (first) void ensureLoaded(id).catch(() => undefined);
+        // A load that is not running, or that failed, is tried again on each new event, so nothing waits for a click.
+        void ensureLoaded(id).catch(() => undefined);
       }
     }
   }
@@ -99,13 +103,15 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
       try {
         const view = await api.openConversation(id);
         if (core.isGone(id)) return;
-        core.patchChat(id, (c) => ({ ...c, blockedReason: view.blocked_reason }));
+        core.patchChat(id, (c) => ({ ...c, blockedReason: view.blocked_reason, error: null }));
         applyEvents(id, view.events);
         const waiting = m.buffer ?? [];
         m.loaded = true;
         m.buffer = null;
         m.loading = null;
         applyEvents(id, waiting.map((it) => it.envelope));
+        // A chat that is not running has no turn still going: its open calls are settled now.
+        core.patchChat(id, (c) => (c.running ? c : settleChat(c)));
       } catch (e) {
         // The buffer stays, so live events keep waiting for the next try, and the next call tries again.
         m.loading = null;
@@ -120,17 +126,21 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
   async function attach(id: string) {
     const gen = nextGen++;
     attachGen.set(id, gen);
+    // Taken here, so a second load that finishes meanwhile does not attach again.
+    wanted.delete(id);
     try {
       await api.attachRun(id, (events) => {
         if (attachGen.get(id) === gen) events.forEach((envelope) => core.push({ envelope, token: null }));
       });
-      wanted.delete(id);
-    } catch (e) {
-      // The engine refused the attach: the run is not live, so the card and the running flag go,
-      // and the chat is read again, so a close that was never delivered is shown.
+    } catch {
+      // The engine refused the attach: the run is not live, so the card and the running flag go, and
+      // any queued text is gathered into the draft. The chat is read again, so a run that simply
+      // finished before the attach shows as finished, with no error.
       attachGen.delete(id);
-      wanted.delete(id);
-      core.patchChat(id, (c) => ({ ...c, running: false, approval: undefined, error: errorText(e) }));
+      core.patchChat(id, (c) => {
+        const step = afterRunClosed({ queue: c.queue, draft: c.draft }, undefined);
+        return { ...c, running: false, approval: undefined, queue: step.queue, draft: step.draft };
+      });
       const m = core.metaOf(id);
       m.loaded = false;
       await ensureLoaded(id).catch(() => undefined);

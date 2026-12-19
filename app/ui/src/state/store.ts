@@ -16,7 +16,7 @@ export type { FreshChat, OpenChat, Store, StoreOptions, StoreState } from './mod
 
 export function createStore(api: Api, options: StoreOptions = {}): Store {
   const isEmpty = (f: FreshChat | undefined) => !f || (f.draft.trim() === '' && f.pending === null && f.error === null);
-  const freshChat = (token: number, workspace: string): FreshChat => ({ token, workspace, draft: '', pending: null, error: null });
+  const freshChat = (token: number, workspace: string, draft = ''): FreshChat => ({ token, workspace, draft, pending: null, error: null, queue: [] });
   let nextToken = 1;
   let state: StoreState = {
     bootstrap: null,
@@ -30,6 +30,8 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
   const listeners = new Set<() => void>();
   const metas = new Map<string, Meta>();
   const gone = new Set<string>();
+  // Chats whose delete the engine has not answered yet: they cannot be opened, and nothing is typed into them.
+  const deleting = new Set<string>();
   let startPromise: Promise<void> | null = null;
   let latestSettings: Settings | null = null;
   let desiredSettings: Settings | null = null;
@@ -86,7 +88,6 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     },
     push: (item: Item) => batcher.push(item),
     onEvents: (token) => (events) => events.forEach((envelope) => batcher.push({ envelope, token })),
-    newToken: () => nextToken++,
     refreshList,
   };
 
@@ -107,19 +108,28 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
   async function doStart(): Promise<void> {
     try {
       const boot = await api.bootstrap();
+      // Text typed before the start (in the placeholder fresh chat) is kept, in a fresh chat.
+      const placeholder = state.open.kind === 'fresh' ? state.fresh[state.open.token] : undefined;
+      const typed = isEmpty(placeholder) ? null : placeholder!;
       if (boot.running[0]) {
-        // The placeholder fresh chat from before the start goes: nothing of the user's was in it.
-        setState({ ...state, startError: null, bootstrap: boot, list: boot.conversations, open: { kind: 'chat', id: boot.running[0] }, fresh: {} });
+        setState({
+          ...state,
+          startError: null,
+          bootstrap: boot,
+          list: boot.conversations,
+          open: { kind: 'chat', id: boot.running[0] },
+          fresh: typed ? { [typed.token]: typed } : {},
+        });
       } else {
-        // Nothing is running: the first fresh chat is in the default folder.
-        const token = nextToken++;
+        // Nothing is running: the first fresh chat is in the default folder, and keeps what was typed.
+        const token = placeholder?.token ?? nextToken++;
         setState({
           ...state,
           startError: null,
           bootstrap: boot,
           list: boot.conversations,
           open: { kind: 'fresh', token },
-          fresh: { [token]: freshChat(token, boot.settings.workspace ?? '') },
+          fresh: { [token]: freshChat(token, boot.settings.workspace ?? '', placeholder?.draft ?? '') },
         });
       }
       await Promise.all(
@@ -158,6 +168,11 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     }
   }
 
+  async function sendText(text: string): Promise<void> {
+    if (text.trim() === '') return;
+    await sending.send(state.open, text);
+  }
+
   return {
     getState: () => state,
     subscribe(listener) {
@@ -169,11 +184,14 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       return startPromise;
     },
     openChat(id) {
+      // A chat that was deleted is not opened: there is nothing to open, and typing into it would be lost.
+      if (gone.has(id) || deleting.has(id)) return;
       const chat: Chat | undefined = state.chats[id];
       const unread = chat ? { ...chat, unread: false } : undefined;
       if (chat?.turns.some((t) => t.incomplete)) {
         // A chat that could not be read is read again from scratch, not patched over.
-        navigate({ kind: 'chat', id }, { chats: { ...state.chats, [id]: { ...emptyChat(id), running: chat.running } } });
+        // Only the turns and the card are read again: the draft and the queue are the user's, and stay.
+        navigate({ kind: 'chat', id }, { chats: { ...state.chats, [id]: { ...chat, turns: [], approval: undefined } } });
         loading.reload(id);
       } else {
         navigate({ kind: 'chat', id }, { chats: unread ? { ...state.chats, [id]: unread } : state.chats });
@@ -198,10 +216,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       if (state.open.kind === 'fresh' && state.open.token === token) openNewFresh(f.workspace, { fresh });
       else setState({ ...state, fresh });
     },
-    async send(text) {
-      if (text.trim() === '') return;
-      await sending.send(state.open, text);
-    },
+    send: sendText,
     async stop() {
       if (state.open.kind === 'chat') await api.stopRun(state.open.id);
     },
@@ -211,7 +226,11 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       else core.patchChat(state.open.id, (c) => ({ ...c, draft: text }));
     },
     queueText(text) {
-      if (state.open.kind !== 'chat') return;
+      // A fresh chat has no run to queue behind yet: the text goes as a send does.
+      if (state.open.kind === 'fresh') {
+        void sendText(text);
+        return;
+      }
       core.patchChat(state.open.id, (c) => ({ ...c, queue: [...c.queue, text], draft: '' }));
     },
     removeQueued(index) {
@@ -223,13 +242,25 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       await refreshList();
     },
     async remove(id) {
-      await api.deleteConversation(id);
+      if (gone.has(id) || deleting.has(id)) return;
+      const doomed = state.chats[id];
+      // A run or a send in flight would lose its text with the chat: the delete waits until it is over.
+      if (doomed && (doomed.running || doomed.pending !== null)) throw new Error("This chat has a run or a send in flight, so it can't be deleted yet.");
+      deleting.add(id);
+      // The user leaves the chat at once: what they type while the delete runs goes to a new fresh chat.
+      if (state.open.kind === 'chat' && state.open.id === id) openNewFresh(state.bootstrap?.settings.workspace ?? '');
+      try {
+        await api.deleteConversation(id);
+      } catch (e) {
+        deleting.delete(id);
+        throw e;
+      }
+      deleting.delete(id);
       core.forget(id);
       loading.forget(id);
       const chats = { ...state.chats };
       delete chats[id];
-      if (state.open.kind === 'chat' && state.open.id === id) openNewFresh(state.bootstrap?.settings.workspace ?? '', { chats });
-      else setState({ ...state, chats });
+      setState({ ...state, chats });
       await refreshList();
     },
     refreshList,
