@@ -82,11 +82,27 @@ describe('a page that does not run frames', () => {
     expect(seen).toEqual([[1]]);
   });
 
+  it('with a frame at 16.7 ms, the frame delivers the batch and the timer delivers nothing', async () => {
+    let frame: (() => void) | null = null;
+    vi.stubGlobal('requestAnimationFrame', (cb: () => void) => {
+      frame = cb;
+      return 1;
+    });
+    const seen: number[][] = [];
+    createBatcher<number>((items) => seen.push(items)).push(3);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(seen).toEqual([]);
+    frame!();
+    expect(seen).toEqual([[3]]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(seen).toEqual([[3]]);
+  });
+
   it('a visible page whose frame never comes still delivers, on a timer', async () => {
     vi.stubGlobal('requestAnimationFrame', () => 0);
     const seen: number[][] = [];
     createBatcher<number>((items) => seen.push(items)).push(3);
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await new Promise((resolve) => setTimeout(resolve, 150));
     expect(seen).toEqual([[3]]);
   });
 

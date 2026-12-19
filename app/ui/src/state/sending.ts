@@ -2,7 +2,7 @@
 // answer to a question. A send that fails gives its text back, so nothing the user typed is lost.
 import type { AnswerChoice } from '../bindings/AnswerChoice';
 import type { Core } from './core';
-import type { FreshOpen, OpenChat } from './model';
+import type { OpenChat } from './model';
 import type { Loading } from './loading';
 import { emptyChat } from './types';
 import { errorText, restoreDraft, runDefaults } from './helpers';
@@ -47,17 +47,9 @@ export function createSending(core: Core, loading: Loading): Sending {
     }
   }
 
-  /** A fresh chat's send failed: the text goes back into the fresh chat that is open, or into a new one. */
+  /** A fresh chat's send failed: its text and error go to that fresh chat, open or not. `open` does not move. */
   function failFresh(token: number, text: string, e: unknown) {
-    const open = core.state().open;
-    if (open.kind === 'fresh' && open.token === token) {
-      core.setFresh(token, (f) => ({ ...f, pending: null, draft: restoreDraft(text, f.draft), error: errorText(e) }));
-      return;
-    }
-    // The user had gone to another chat: the text is not lost, it comes back in a new fresh chat.
-    const workspace = core.fresh.get(token)?.workspace ?? '';
-    const reopened: FreshOpen = { kind: 'fresh', token: core.newToken(), workspace, draft: text, pending: null, error: errorText(e) };
-    core.set({ ...core.state(), open: reopened });
+    core.patchFresh(token, (f) => ({ ...f, pending: null, draft: restoreDraft(text, f.draft), error: errorText(e) }));
   }
 
   async function sendFresh(token: number, text: string): Promise<void> {
@@ -74,12 +66,11 @@ export function createSending(core: Core, loading: Loading): Sending {
       }
       return;
     }
-    const open = core.state().open;
-    if (open.kind !== 'fresh' || open.token !== token) return;
-    core.fresh.set(token, { workspace: open.workspace, text });
-    core.setFresh(token, (f) => ({ ...f, pending: text, draft: '', error: null }));
+    const entry = core.state().fresh[token];
+    if (!entry) return;
+    core.patchFresh(token, (f) => ({ ...f, pending: text, draft: '', error: null }));
     const start = core.api
-      .sendMessage({ conversation: null, workspace: open.workspace, goal: text, ...runDefaults(core.state().bootstrap) }, core.onEvents(token))
+      .sendMessage({ conversation: null, workspace: entry.workspace, goal: text, ...runDefaults(core.state().bootstrap) }, core.onEvents(token))
       .then((started) => {
         loading.adopt(token, started.conversation);
         return started.conversation;

@@ -9,8 +9,9 @@ export interface Batcher<T> {
 
 // A hidden page runs no frames, and a visible one may not run them for a while (an unfocused window),
 // so a timer is the bound: whichever of the frame and the timer comes first runs the batch, once.
-// About one frame: a stalled frame costs no more than a normal one.
-const FALLBACK_MS = 16;
+// A frame at 60 Hz is 16.7 ms, so a shorter timer would beat it and drift off the paint. The timer is
+// only for a frame that never comes.
+const FALLBACK_MS = 100;
 const nextFrame = (cb: () => void) => {
   if (typeof document !== 'undefined' && document.hidden) {
     setTimeout(cb, 0);

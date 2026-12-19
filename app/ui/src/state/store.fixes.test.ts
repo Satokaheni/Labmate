@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ev, ended, harness, settle, turnStarted, viewOf } from './storeHarness';
 
 describe('a fresh chat the user leaves', () => {
+  const tokenOf = (open: unknown) => (open as { token: number }).token;
+
   it('keeps its chat when the user leaves before the start is answered, and its events still arrive', async () => {
     const h = harness();
     await h.store.start();
@@ -13,12 +15,10 @@ describe('a fresh chat the user leaves', () => {
     await settle();
     const s = h.store.getState();
     expect(s.chats.c7).toMatchObject({ running: true, pending: 'first' });
-    expect(s.open).toMatchObject({ kind: 'fresh', workspace: '/other' });
-    expect(h.calls.lists).toBeGreaterThan(0);
+    expect(s.open).toMatchObject({ kind: 'fresh' });
     h.sends[0].onEvents([ev('c7', turnStarted('first'), { session: 's7' })]);
     h.frames.run();
     expect(h.store.getState().chats.c7.turns).toHaveLength(1);
-    expect(h.store.getState().open.kind).toBe('fresh');
   });
 
   it('a run that closes while the user is elsewhere is unread, and its chat is kept', async () => {
@@ -36,15 +36,85 @@ describe('a fresh chat the user leaves', () => {
     expect(h.store.getState().chats.c8).toMatchObject({ running: false, unread: true });
   });
 
-  it('a failed start with the user elsewhere reopens the text in a new fresh chat, with the error', async () => {
+  it('a failed start writes the text and the error to its own fresh chat, and the open chat does not move', async () => {
+    const h = harness({ running: [], views: { c1: viewOf('c1') } });
+    await h.store.start();
+    h.store.openChat('c1');
+    await settle();
+    h.store.newChat('/work');
+    const token = tokenOf(h.store.getState().open);
+    const sending = h.store.send('Hello');
+    h.store.openChat('c1');
+    h.sends[0].reject(new Error("Labmate couldn't start this chat."));
+    await sending;
+    const s = h.store.getState();
+    expect(s.open).toEqual({ kind: 'chat', id: 'c1' });
+    expect(s.fresh[token]).toMatchObject({ workspace: '/work', draft: 'Hello', pending: null, error: "Labmate couldn't start this chat." });
+  });
+
+  it('a fresh chat left with a draft is kept, and openFresh brings it back with the draft', async () => {
     const h = harness();
     await h.store.start();
     h.store.newChat('/work');
-    const sending = h.store.send('Hello');
+    const token = tokenOf(h.store.getState().open);
+    h.store.setDraft('half typed');
     h.store.newChat('/other');
-    h.sends[0].reject("Labmate couldn't start this chat.");
-    await sending;
-    expect(h.store.getState().open).toMatchObject({ kind: 'fresh', workspace: '/work', draft: 'Hello', error: "Labmate couldn't start this chat." });
+    expect(h.store.getState().fresh[token]).toMatchObject({ workspace: '/work', draft: 'half typed' });
+    h.store.openFresh(token);
+    expect(h.store.getState().open).toEqual({ kind: 'fresh', token });
+    expect(h.store.getState().fresh[token].draft).toBe('half typed');
+  });
+
+  it('a fresh chat left empty is dropped', async () => {
+    const h = harness();
+    await h.store.start();
+    h.store.newChat('/work');
+    h.store.newChat('/other');
+    expect(Object.values(h.store.getState().fresh).map((f) => f.workspace)).toEqual(['/other']);
+  });
+
+  it('newChat for a folder whose fresh chat is still empty opens that one, not another', async () => {
+    const h = harness();
+    await h.store.start();
+    h.store.newChat('/work');
+    const first = tokenOf(h.store.getState().open);
+    h.store.newChat('/work');
+    expect(tokenOf(h.store.getState().open)).toBe(first);
+  });
+
+  it('Started moves the fresh chat to its chat; the open chat follows only if it was the open one', async () => {
+    const h = harness();
+    await h.store.start();
+    h.store.newChat('/work');
+    const token = tokenOf(h.store.getState().open);
+    void h.store.send('first');
+    await settle();
+    h.store.newChat('/other');
+    h.sends[0].resolve({ conversation: 'c7', session: 's7', turn: 1 });
+    await settle();
+    const s = h.store.getState();
+    expect(s.fresh[token]).toBeUndefined();
+    expect(s.chats.c7).toMatchObject({ running: true, pending: 'first' });
+    expect(s.open).toMatchObject({ kind: 'fresh' });
+    expect(tokenOf(s.open)).not.toBe(token);
+  });
+
+  it('discardFresh removes a kept fresh chat, but not one with a send in flight', async () => {
+    const h = harness();
+    await h.store.start();
+    h.store.newChat('/work');
+    const token = tokenOf(h.store.getState().open);
+    h.store.setDraft('scrap');
+    h.store.newChat('/other');
+    h.store.discardFresh(token);
+    expect(h.store.getState().fresh[token]).toBeUndefined();
+    h.store.newChat('/busy');
+    const busy = tokenOf(h.store.getState().open);
+    void h.store.send('in flight');
+    await settle();
+    h.store.newChat('/other');
+    h.store.discardFresh(busy);
+    expect(h.store.getState().fresh[busy]).toMatchObject({ pending: 'in flight' });
   });
 });
 

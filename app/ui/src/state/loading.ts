@@ -59,11 +59,13 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
     m.loaded = true;
     const s = core.state();
     const existing = s.chats[id];
-    const sent = core.fresh.get(token)?.text ?? null;
-    const open = s.open;
-    const isOpen = open.kind === 'fresh' && open.token === token;
+    const sent = s.fresh[token]?.pending ?? null;
+    const isOpen = s.open.kind === 'fresh' && s.open.token === token;
     const chats = existing ? s.chats : { ...s.chats, [id]: { ...emptyChat(id), running: true, pending: sent } };
-    core.set({ ...s, chats, open: isOpen ? { kind: 'chat', id } : s.open });
+    // The fresh chat is now a chat: it goes from the fresh list, and open follows only if it was open.
+    const fresh = { ...s.fresh };
+    delete fresh[token];
+    core.set({ ...s, chats, fresh, open: isOpen ? { kind: 'chat', id } : s.open });
     if (!existing) void core.refreshList();
   }
 

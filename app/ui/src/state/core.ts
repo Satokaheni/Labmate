@@ -2,7 +2,7 @@
 // per-chat bookkeeping that says what has been read and what has been removed.
 import type { Api, OnEvents } from '../api/types';
 import type { UiEnvelope } from '../bindings/UiEnvelope';
-import type { StoreState, FreshOpen } from './model';
+import type { StoreState, FreshChat } from './model';
 import type { Chat } from './types';
 
 /** An event on its way in: `token` names the fresh chat whose send it came from, if any. */
@@ -23,12 +23,10 @@ export interface Meta {
 
 export interface Core {
   api: Api;
-  /** The text and workspace of each fresh chat's send, by token, for a chat that may not be open. */
-  fresh: Map<number, { workspace: string; text: string }>;
   state(): StoreState;
   set(next: StoreState): void;
   patchChat(id: string, change: (c: Chat) => Chat): void;
-  setFresh(token: number, change: (f: FreshOpen) => FreshOpen): void;
+  patchFresh(token: number, change: (f: FreshChat) => FreshChat): void;
   metaOf(id: string): Meta;
   isGone(id: string): boolean;
   forget(id: string): void;

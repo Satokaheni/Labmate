@@ -6,14 +6,25 @@ import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { Settings } from '../bindings/Settings';
 import type { Chat } from './types';
 
-export type FreshOpen = { kind: 'fresh'; token: number; workspace: string; draft: string; pending: string | null; error: string | null };
-export type OpenChat = { kind: 'chat'; id: string } | FreshOpen;
+/** A fresh chat not yet started. It is kept while it has a draft, a send in flight, or an error. */
+export interface FreshChat {
+  token: number;
+  workspace: string;
+  draft: string;
+  pending: string | null;
+  error: string | null;
+}
+
+/** What is on screen: a chat, or a fresh chat (by its token). */
+export type OpenChat = { kind: 'chat'; id: string } | { kind: 'fresh'; token: number };
 
 export interface StoreState {
   bootstrap: Bootstrap | null;
   list: ConversationInfo[];
   chats: Record<string, Chat>;
   open: OpenChat;
+  /** Fresh chats kept by token: the open one, and any the user left with something in them. */
+  fresh: Record<number, FreshChat>;
   /** Why the store could not start (the engine could not be read); the view shows it and can retry. */
   startError: string | null;
   /** The last settings save that failed. */
@@ -27,6 +38,10 @@ export interface Store {
   start(): Promise<void>;
   openChat(id: string): void;
   newChat(workspace?: string): void;
+  /** Opens a kept fresh chat. */
+  openFresh(token: number): void;
+  /** Drops a kept fresh chat. A chat with a send in flight is not dropped. */
+  discardFresh(token: number): void;
   send(text: string): Promise<void>;
   stop(): Promise<void>;
   answer(callId: string, answer: AnswerChoice): Promise<void>;

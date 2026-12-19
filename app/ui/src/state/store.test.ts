@@ -41,7 +41,9 @@ describe('sending in a fresh chat', () => {
     const h = harness();
     await h.store.start();
     h.store.newChat('/work');
-    expect(h.store.getState().open).toMatchObject({ kind: 'fresh', workspace: '/work' });
+    const open = h.store.getState().open as { kind: string; token: number };
+    expect(open.kind).toBe('fresh');
+    expect(h.store.getState().fresh[open.token]).toMatchObject({ workspace: '/work' });
     expect(h.store.getState().chats).toEqual({});
 
     const sending = h.store.send('Hello');
@@ -92,8 +94,9 @@ describe('sending in a fresh chat', () => {
     const sending = h.store.send('Hello');
     h.sends[0].reject("Labmate couldn't start this chat.");
     await sending;
-    expect(h.store.getState().open).toMatchObject({
-      kind: 'fresh',
+    const open = h.store.getState().open as { kind: string; token: number };
+    expect(h.store.getState().open).toEqual({ kind: 'fresh', token: open.token });
+    expect(h.store.getState().fresh[open.token]).toMatchObject({
       draft: 'Hello',
       pending: null,
       error: "Labmate couldn't start this chat.",
