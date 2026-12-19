@@ -4,8 +4,6 @@ use std::path::PathBuf;
 
 use lm_store::Store;
 
-use crate::paths;
-
 pub fn conversations(store: Option<PathBuf>) -> i32 {
     match try_conversations(store) {
         Ok(()) => 0,
@@ -17,7 +15,7 @@ pub fn conversations(store: Option<PathBuf>) -> i32 {
 }
 
 fn try_conversations(store: Option<PathBuf>) -> Result<(), String> {
-    let path = paths::store_path(store);
+    let path = lm_core::setup::store_path(store);
     if !path.is_file() {
         eprintln!("no conversations");
         return Ok(());

@@ -78,6 +78,9 @@ pub struct RunResult {
     /// The conversation this turn belongs to; `None` if the store could not create it.
     pub conversation: Option<ConversationId>,
     pub stats: RunStats,
+    /// True only when the turn's history was saved to the conversation. False for a turn that
+    /// lost a race with another writer, and for a turn with no conversation.
+    pub saved: bool,
 }
 
 pub struct Agent {
@@ -507,13 +510,14 @@ impl Agent {
                 },
             }),
         );
-        self.end_turn(conv, &session, status, &log);
+        let saved = self.end_turn(conv, &session, status, &log);
         RunResult {
             status,
             answer,
             session,
             conversation: conv.id().cloned(),
             stats,
+            saved,
         }
     }
 
@@ -553,14 +557,15 @@ impl Agent {
 
     /// Ends the turn in the store and saves the history with it. The turn counts only once it is
     /// saved, so a turn that failed to save, or lost a race with another writer, leaves the count
-    /// as the store has it. A store failure warns once; a lost race warns every time.
+    /// as the store has it. A store failure warns once; a lost race warns every time. Returns
+    /// whether the history was saved.
     fn end_turn(
         &self,
         conv: &mut Conversation,
         session: &SessionId,
         status: Status,
         log: &Log<'_>,
-    ) {
+    ) -> bool {
         match conv.id().cloned() {
             Some(id) => {
                 let saved = conversation::encode(&conv.history)
@@ -579,18 +584,28 @@ impl Agent {
                         )
                     });
                 match saved {
-                    Ok(true) => conv.turns += 1,
-                    Ok(false) => eprintln!(
-                        "warning: conversation {} was continued elsewhere during this turn; this turn is in the store (labmate trace {}) but not in the conversation's saved history",
-                        id.0, session.0
-                    ),
-                    Err(e) => log.warn_once(&e),
+                    Ok(true) => {
+                        conv.turns += 1;
+                        true
+                    }
+                    Ok(false) => {
+                        eprintln!(
+                            "warning: conversation {} was continued elsewhere during this turn; this turn is in the store (labmate trace {}) but not in the conversation's saved history",
+                            id.0, session.0
+                        );
+                        false
+                    }
+                    Err(e) => {
+                        log.warn_once(&e);
+                        false
+                    }
                 }
             }
             None => {
                 if let Err(e) = self.store.finish(session, status.as_str()) {
                     log.warn_once(&e);
                 }
+                false
             }
         }
     }

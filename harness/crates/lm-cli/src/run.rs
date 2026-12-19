@@ -1,19 +1,13 @@
 //! Shared setup for `run` and `chat`, plus the `run` command itself.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use lm_core::agent::{Agent, RunResult, Status};
-use lm_core::config::load_harness_with;
-use lm_core::conversation::{Conversation, ResumeError};
+use lm_core::agent::{RunResult, Status};
+use lm_core::conversation::Conversation;
 use lm_core::permissions::PermissionMode;
-use lm_model::client_for;
-use lm_model::config::load_models;
-use lm_store::{ConversationRow, Store};
-use lm_tools::Registry;
+use lm_core::setup::{Setup, SetupOptions, setup as build};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-
-use crate::paths;
 
 /// A usage or config problem: exit 2 with a one-line message.
 #[derive(Debug)]
@@ -51,144 +45,32 @@ pub struct Common {
     pub permission: Option<PermissionMode>,
 }
 
-pub struct Setup {
-    pub agent: Agent,
-    pub workspace: PathBuf,
-    pub mode: PermissionMode,
-    /// The saved conversation being resumed, if any.
-    pub resumed: Option<ConversationRow>,
-}
-
-fn open_store(path: &Path) -> Result<Store, CliError> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| CliError(format!("cannot create {}: {e}", parent.display())))?;
+impl Common {
+    /// The settings `lm_core::setup` takes, from these flags. `default_mode` applies when neither
+    /// `--permission` nor harness.toml sets a mode.
+    pub fn options(&self, default_mode: PermissionMode, resume: Option<&str>) -> SetupOptions {
+        SetupOptions {
+            workspace: self.workspace.clone(),
+            model: self.model.clone(),
+            config_dir: lm_core::setup::config_dir(self.config.clone()),
+            store_path: lm_core::setup::store_path(self.store.clone()),
+            deadline_s: self.deadline_s,
+            sets: self.sets.clone(),
+            permission: self.permission,
+            default_mode,
+            turn_budget: None,
+            resume: resume.map(str::to_string),
+        }
     }
-    Store::open(path).map_err(|e| CliError(format!("cannot open store {}: {e}", path.display())))
 }
 
-/// The conversation `key` names: a full id, a unique prefix, or `latest`.
-fn find_conversation(store: &Store, key: &str) -> Result<ConversationRow, ResumeError> {
-    let mut ids = store.resolve_conversation(key)?;
-    let id = match ids.len() {
-        0 => return Err(ResumeError::NotFound(key.to_string())),
-        1 => ids.remove(0),
-        _ => return Err(ResumeError::Ambiguous(key.to_string())),
-    };
-    let (row, _) = store
-        .conversation(&id)?
-        .ok_or_else(|| ResumeError::NotFound(key.to_string()))?;
-    Ok(row)
-}
-
-/// Builds the agent. `default_mode` applies when neither `--permission` nor harness.toml sets
-/// a mode. With `resume`, the conversation is read first: it picks the model when `--model` is
-/// not given, and its workspace when `--workspace` is not given.
+/// Builds the agent for these flags. See `lm_core::setup::setup`.
 pub fn setup(
     c: &Common,
     default_mode: PermissionMode,
     resume: Option<&str>,
 ) -> Result<Setup, CliError> {
-    let store_path = paths::store_path(c.store.clone());
-    let (early_store, resumed) = match resume {
-        Some(key) => {
-            let store = open_store(&store_path)?;
-            let row = find_conversation(&store, key).map_err(|e| CliError(e.to_string()))?;
-            (Some(store), Some(row))
-        }
-        None => (None, None),
-    };
-
-    let workspace = match (&c.workspace, &resumed) {
-        (Some(w), _) => w.clone(),
-        (None, Some(row)) => PathBuf::from(&row.workspace),
-        (None, None) => std::env::current_dir()?,
-    };
-    if !workspace.is_dir() {
-        return Err(CliError(format!(
-            "workspace {} does not exist or is not a directory",
-            workspace.display()
-        )));
-    }
-    let workspace = workspace.canonicalize().unwrap_or(workspace);
-    if let Some(row) = resumed
-        .as_ref()
-        .filter(|r| c.workspace.is_some() && Path::new(&r.workspace) != workspace.as_path())
-    {
-        return Err(CliError(format!(
-            "conversation {} works in {}; drop --workspace or pass that path",
-            row.id.0, row.workspace
-        )));
-    }
-
-    let config_dir = paths::config_dir(c.config.clone());
-    let mut cfg = load_harness_with(&config_dir, &c.sets)?;
-    if let Some(d) = c.deadline_s {
-        cfg.deadline_s = d;
-    }
-    let models = load_models(&config_dir.join("models.toml"))?;
-    let name = match (&c.model, &resumed) {
-        (Some(m), _) => m.clone(),
-        (None, Some(row)) if models.contains_key(&row.model) => row.model.clone(),
-        (None, Some(row)) => {
-            return Err(CliError(format!(
-                "conversation {} used model {}, which models.toml no longer defines; pass --model",
-                row.id.0, row.model
-            )));
-        }
-        (None, None) => cfg.default_model.clone(),
-    };
-    let model_cfg = models.get(&name).ok_or_else(|| {
-        let known: Vec<&str> = models.keys().map(String::as_str).collect();
-        CliError(format!(
-            "unknown model {name:?} (models.toml defines: {})",
-            known.join(", ")
-        ))
-    })?;
-    let client = client_for(model_cfg)?;
-    let prompt_path = config_dir.join(&cfg.system_prompt);
-    let mut system_prompt = std::fs::read_to_string(&prompt_path)
-        .map_err(|e| CliError(format!("cannot read {}: {e}", prompt_path.display())))?;
-    for rule in &cfg.prompt_rules {
-        let rule_path = config_dir.join(rule);
-        let text = std::fs::read_to_string(&rule_path)
-            .map_err(|e| CliError(format!("cannot read {}: {e}", rule_path.display())))?;
-        system_prompt.push_str("\n\n");
-        system_prompt.push_str(text.trim_end());
-    }
-    // Read now, so a missing file stops the run before it starts rather than at its first summary.
-    let summary_prompt = if cfg.context.enabled {
-        let path = config_dir.join(&cfg.context.summary_prompt);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| CliError(format!("cannot read {}: {e}", path.display())))?;
-        Some(text.trim_end().to_string())
-    } else {
-        None
-    };
-    let registry = Registry::checked(&cfg.tools).map_err(CliError)?;
-    let mode = c.permission.or(cfg.permission_mode).unwrap_or(default_mode);
-
-    let store = match early_store {
-        Some(store) => store,
-        None => open_store(&store_path)?,
-    };
-
-    let mut agent = Agent::new(client, registry, store, cfg, system_prompt, name)
-        .with_model_fingerprint(model_cfg.fingerprint())
-        .with_context_limits(
-            model_cfg.context_window,
-            model_cfg.max_tokens,
-            model_cfg.effective_summary_budget(),
-        );
-    if let Some(text) = summary_prompt {
-        agent = agent.with_summary_prompt(text);
-    }
-    Ok(Setup {
-        agent,
-        workspace,
-        mode,
-        resumed,
-    })
+    Ok(build(&c.options(default_mode, resume))?)
 }
 
 pub fn exit_code(s: Status) -> i32 {

@@ -103,6 +103,13 @@ pub enum Delta {
         index: usize,
         name: String,
     },
+    /// Raw JSON text of a call's `arguments`, after that call's `ToolCallStart`. The fragments of
+    /// one call (`index`) join to the `arguments` the reply ends up with. Empty fragments are not
+    /// sent. A client with no partial output sends none.
+    ToolCallArgs {
+        index: usize,
+        fragment: String,
+    },
     /// The attempt that streamed the deltas before this failed, and a new attempt starts. Text
     /// and reasoning from the failed attempt are not part of the reply.
     Restart,

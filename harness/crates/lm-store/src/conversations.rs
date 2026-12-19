@@ -12,6 +12,18 @@ const TITLE_MIN_CUT: usize = 30;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConversationId(pub String);
 
+/// One turn of a conversation: the session that ran it, with its goal and status. A session
+/// row with no goal or status (never written by this build) reads as empty text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnRow {
+    pub session: SessionId,
+    pub turn: u32,
+    pub goal: String,
+    pub status: String,
+    /// Seconds since the epoch, as the store records times.
+    pub started_at: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConversationRow {
     pub id: ConversationId,
@@ -145,6 +157,30 @@ impl Store {
             .map_err(sql("query conversations"))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sql("read conversations"))
+    }
+
+    /// The conversation's turns, by turn.
+    pub fn turns(&self, id: &ConversationId) -> Result<Vec<TurnRow>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, turn, goal, status, started_at FROM sessions \
+                 WHERE conversation_id = ?1 ORDER BY turn",
+            )
+            .map_err(sql("prepare turns"))?;
+        let rows = stmt
+            .query_map(params![id.0], |r| {
+                Ok(TurnRow {
+                    session: SessionId(r.get(0)?),
+                    turn: r.get(1)?,
+                    goal: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    status: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    started_at: r.get::<_, Option<f64>>(4)?.unwrap_or_default(),
+                })
+            })
+            .map_err(sql("query turns"))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql("read turns"))
     }
 
     /// The conversation's sessions, by turn.

@@ -120,13 +120,15 @@ let mut events = agent.subscribe();   // before the run starts; earlier events a
 It returns a `tokio::sync::broadcast::Receiver<lm_core::events::RunEvent>`. The channel holds 4,096 events (`STREAM_CAPACITY`). The loop never waits for a subscriber.
 
 - `RunEvent::Stored(Arc<StoredEvent>)`: everything the store logs, published after the store write. `seq` is the store sequence number within its session, or `None` if the write failed.
-- `RunEvent::Delta { session, delta }`: live model output (text, reasoning, tool-call starts, restarts). Deltas are never stored.
+- `RunEvent::Delta { session, delta }`: live model output (text, reasoning, tool-call starts, tool-call arguments as they stream, restarts). Deltas are never stored.
 
 Rules for a consumer:
 
 - On `Delta::Restart`, drop the text from that attempt. The reply is what comes after the restart.
+- `Delta::ToolCallArgs { index, fragment }` is raw JSON text of that call's `arguments`, after its `ToolCallStart` for the same `index`. The fragments of one call join to the `arguments` the reply ends up with. Empty fragments are not sent. A `Restart` drops them with the rest of the attempt. `claude_cli` sends none, since it has no partial output.
 - If the last attempt fails partway through, no `Restart` and no `model_response` follow. Drop pending deltas when the next `Stored` event after a `model_request` arrives.
 - The `end` event is published before the turn is saved. Read the conversation after `run_turn` returns, not on `end`.
+- `RunResult::saved` is true only when the turn's history was saved to the conversation. It is false when another writer moved the conversation on during the turn: the turn is then in the store (its session and events) but not in the conversation's history.
 - Deltas from a summary call are not the reply. A `model_request` with a `purpose` is a summary call. Attribute each delta to the `model_request` before it, and skip the deltas of a request that has a `purpose`.
 - A subscriber that falls behind gets `Lagged`. Then re-read the store for each session of the conversation (`Store::conversation_sessions`) from the last seq you saw for that session, and go on from there. `seq` counts within a session and restarts at 1 in each turn. Lost deltas are replaced by the stored `model_response`.
 - An approval request is stored before the loop waits for an answer. A subscriber that catches up finds the pending request in the store as an `approval` event.

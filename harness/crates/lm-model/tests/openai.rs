@@ -68,6 +68,7 @@ async fn run(
             Delta::Text(t) => format!("text:{t}"),
             Delta::Reasoning(t) => format!("reasoning:{t}"),
             Delta::ToolCallStart { index, name } => format!("tool:{index}:{name}"),
+            Delta::ToolCallArgs { index, fragment } => format!("args:{index}:{fragment}"),
             Delta::Restart => "restart".to_string(),
         })
     };
@@ -191,7 +192,14 @@ async fn streamed_tool_call_is_assembled() {
     assert_eq!(r.tool_calls[0].name, "read");
     assert_eq!(r.tool_calls[0].arguments, r#"{"path":"a.txt"}"#);
     assert_eq!(r.finish, Finish::ToolCalls);
-    assert_eq!(seen, vec!["tool:0:read".to_string()]);
+    assert_eq!(
+        seen,
+        vec![
+            "tool:0:read".to_string(),
+            r#"args:0:{"path":"#.to_string(),
+            r#"args:0:"a.txt"}"#.to_string(),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -494,4 +502,87 @@ async fn restart_delta_marks_a_retried_attempt() {
     let (r, seen) = run(&server, &cfg(&server.uri())).await;
     assert_eq!(r.unwrap().attempts, 2);
     assert_eq!(seen, ["restart", "text:hi"]);
+}
+
+#[tokio::test]
+async fn arguments_stream_after_the_start() {
+    let server = MockServer::start().await;
+    let chunks = [
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"finish","arguments":"{\"ans"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":""}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"wer\":\"hi\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+    ];
+    Mock::given(method("POST"))
+        .respond_with(sse_resp(sse(&chunks, true)))
+        .mount(&server)
+        .await;
+    let (r, seen) = run(&server, &cfg(&server.uri())).await;
+    let r = r.unwrap();
+    assert_eq!(r.tool_calls[0].arguments, r#"{"answer":"hi"}"#);
+    assert_eq!(
+        seen,
+        vec![
+            "tool:0:finish".to_string(),
+            r#"args:0:{"ans"#.to_string(),
+            r#"args:0:wer":"hi"}"#.to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn arguments_sent_before_the_name_follow_the_start_joined() {
+    let server = MockServer::start().await;
+    let chunks = [
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"ans"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"finish","arguments":"wer\":\"hi\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+    ];
+    Mock::given(method("POST"))
+        .respond_with(sse_resp(sse(&chunks, true)))
+        .mount(&server)
+        .await;
+    let (r, seen) = run(&server, &cfg(&server.uri())).await;
+    let r = r.unwrap();
+    assert_eq!(r.tool_calls[0].arguments, r#"{"answer":"hi"}"#);
+    assert_eq!(
+        seen,
+        vec![
+            "tool:0:finish".to_string(),
+            r#"args:0:{"ans"#.to_string(),
+            r#"args:0:wer":"hi"}"#.to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_attempt_restarts() {
+    let server = MockServer::start().await;
+    let partial = sse_resp(sse(
+        &[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"old","function":{"name":"stale","arguments":"{\"a"}}]}}]}"#,
+        ],
+        false,
+    ));
+    let good = sse_resp(sse(
+        &[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"new","function":{"name":"fresh","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#,
+        ],
+        true,
+    ));
+    Mock::given(method("POST"))
+        .respond_with(Seq(0.into(), vec![partial, good]))
+        .mount(&server)
+        .await;
+    let (r, seen) = run(&server, &cfg(&server.uri())).await;
+    let r = r.unwrap();
+    assert_eq!(r.tool_calls[0].arguments, "{}");
+    assert_eq!(
+        seen,
+        vec![
+            "tool:0:stale".to_string(),
+            r#"args:0:{"a"#.to_string(),
+            "restart".to_string(),
+            "tool:0:fresh".to_string(),
+            "args:0:{}".to_string(),
+        ]
+    );
 }

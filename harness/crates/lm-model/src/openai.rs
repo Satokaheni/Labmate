@@ -275,6 +275,8 @@ struct Parsed {
 struct PendingCall {
     call: Option<ToolCall>,
     started: bool,
+    /// Argument text that arrived before the call's name, sent once the call starts.
+    early: String,
 }
 
 #[derive(Default)]
@@ -344,15 +346,29 @@ impl Accumulator {
                 if let Some(n) = c["function"]["name"].as_str() {
                     call.name.push_str(n);
                 }
-                if let Some(a) = c["function"]["arguments"].as_str() {
-                    call.arguments.push_str(a);
-                }
                 if !p.started && !call.name.is_empty() {
                     p.started = true;
                     on_delta(Delta::ToolCallStart {
                         index,
                         name: call.name.clone(),
                     });
+                    if !p.early.is_empty() {
+                        on_delta(Delta::ToolCallArgs {
+                            index,
+                            fragment: std::mem::take(&mut p.early),
+                        });
+                    }
+                }
+                if let Some(a) = c["function"]["arguments"].as_str() {
+                    call.arguments.push_str(a);
+                    if !p.started {
+                        p.early.push_str(a);
+                    } else if !a.is_empty() {
+                        on_delta(Delta::ToolCallArgs {
+                            index,
+                            fragment: a.to_string(),
+                        });
+                    }
                 }
             }
         }

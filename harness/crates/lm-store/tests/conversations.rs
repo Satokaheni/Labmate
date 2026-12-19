@@ -255,3 +255,27 @@ fn timeline_skips_unknown_kinds() {
         }]
     );
 }
+
+#[test]
+fn turns_lists_each_turn_of_one_conversation_by_turn() {
+    let (_d, p) = temp_db();
+    let store = Store::open(&p).unwrap();
+    let c = store.new_conversation("chat", "ws", "m").unwrap();
+    let other = store.new_conversation("other", "ws", "m").unwrap();
+    let s1 = store.new_session(&c, 1, "first goal", "m", "h").unwrap();
+    store.new_session(&other, 1, "elsewhere", "m", "h").unwrap();
+    let s2 = store.new_session(&c, 2, "second goal", "m", "h").unwrap();
+    assert!(store.finish_turn(&s1, "done", &c, 0, "m", "a").unwrap());
+
+    let turns = store.turns(&c).unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].session, s1);
+    assert_eq!(turns[0].turn, 1);
+    assert_eq!(turns[0].goal, "first goal");
+    assert_eq!(turns[0].status, "done");
+    assert!(turns[0].started_at > 0.0);
+    assert_eq!(turns[1].session, s2);
+    assert_eq!(turns[1].turn, 2);
+    assert_eq!(turns[1].goal, "second goal");
+    assert_eq!(turns[1].status, "running");
+}

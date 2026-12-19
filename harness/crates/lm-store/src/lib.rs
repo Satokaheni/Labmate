@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, TransactionBehavior, params};
 
-pub use conversations::{ConversationId, ConversationRow, title_from_goal};
+pub use conversations::{ConversationId, ConversationRow, TurnRow, title_from_goal};
 
 /// The schema this build reads and writes. Files at a higher version are refused.
 pub const SCHEMA_VERSION: u32 = 1;

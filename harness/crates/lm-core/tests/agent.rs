@@ -992,3 +992,49 @@ async fn out_of_scope_edit_is_denied_once_as_a_failed_call() {
     assert_eq!(deny[0].payload["guard"], "scope");
     assert_eq!(deny[0].payload["action"], "deny");
 }
+
+#[tokio::test]
+async fn a_normal_turn_is_saved() {
+    let env = Env::new();
+    let agent = env.agent(FakeModel::new(vec![finish("done")]), cfg(5, 60));
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
+    let r = agent
+        .run_turn(&mut conv, "goal", CancellationToken::new())
+        .await;
+    assert_eq!(r.status, Status::Done);
+    assert!(r.saved);
+    assert_eq!(conv.turns, 1);
+}
+
+#[tokio::test]
+async fn a_turn_that_lost_the_race_is_not_saved() {
+    let env = Env::new();
+    let agent = env.agent(
+        FakeModel::new(vec![finish("one"), finish("two")]),
+        cfg(5, 60),
+    );
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
+    let first = agent
+        .run_turn(&mut conv, "first", CancellationToken::new())
+        .await;
+    assert!(first.saved);
+
+    // Another writer moves the conversation on before this one's next turn is saved.
+    let other = Store::open(&env.db).unwrap();
+    let id = conv.id().cloned().unwrap();
+    let s = other
+        .new_session(&id, 2, "elsewhere", "fake-model", "h")
+        .unwrap();
+    assert!(
+        other
+            .finish_turn(&s, "done", &id, 1, "fake-model", "[]")
+            .unwrap()
+    );
+
+    let second = agent
+        .run_turn(&mut conv, "second", CancellationToken::new())
+        .await;
+    assert_eq!(second.status, Status::Done);
+    assert!(!second.saved);
+    assert_eq!(conv.turns, 1);
+}

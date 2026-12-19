@@ -5,8 +5,6 @@ use std::path::PathBuf;
 use lm_store::{EventKind, EventRow, SessionId, SkippedEvent, Store};
 use serde_json::Value;
 
-use crate::paths;
-
 fn s(v: &Value) -> String {
     match v {
         Value::String(x) => x.clone(),
@@ -152,7 +150,7 @@ pub fn trace(session: Option<String>, store: Option<PathBuf>) -> i32 {
 }
 
 fn try_trace(session: Option<String>, store: Option<PathBuf>) -> Result<(), String> {
-    let path = paths::store_path(store);
+    let path = lm_core::setup::store_path(store);
     if !path.is_file() {
         return Err(format!("no event store at {}", path.display()));
     }

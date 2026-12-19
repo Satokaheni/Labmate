@@ -3,7 +3,6 @@
 mod approve;
 mod chat;
 mod conversations;
-mod paths;
 mod run;
 mod trace;
 
