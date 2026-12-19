@@ -150,11 +150,12 @@ pub async fn answer_approval(
     engine: State<'_, Engine>,
     conversation: String,
     call_id: String,
+    command: String,
     answer: AnswerChoice,
 ) -> Result<(), String> {
     let sessions = engine.sessions().await?;
     sessions
-        .answer(&conversation, &call_id, answer.into())
+        .answer(&conversation, &call_id, &command, answer.into())
         .await
         .map_err(|e| e.to_string())
 }

@@ -9,7 +9,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::approvals::Approvals;
-use crate::error::AppError;
+use crate::error::{AppError, from_store};
 use crate::sessions::Sessions;
 use crate::ui_event::{UiEnvelope, UiEvent, from_stored};
 
@@ -55,7 +55,8 @@ impl Sessions {
         Ok(self
             .shared()
             .store
-            .conversations()?
+            .conversations()
+            .map_err(|e| from_store(e, &self.shared().store_path))?
             .iter()
             .map(info)
             .collect())
@@ -65,11 +66,16 @@ impl Sessions {
         let store = &self.shared().store;
         let id = ConversationId(conversation.to_string());
         let (row, history) = store
-            .conversation(&id)?
+            .conversation(&id)
+            .map_err(|e| from_store(e, &self.shared().store_path))?
             .ok_or_else(|| AppError::NotFound(conversation.to_string()))?;
         let mut events = Vec::new();
-        for turn in store.turns(&id)? {
-            match store.timeline(&turn.session) {
+        let path = self.shared().store_path.clone();
+        for turn in store.turns(&id).map_err(|e| from_store(e, &path))? {
+            match store
+                .timeline(&turn.session)
+                .map_err(|e| from_store(e, &path))
+            {
                 Ok(timeline) => {
                     for event in timeline.events {
                         events.push(UiEnvelope {
@@ -111,7 +117,12 @@ impl Sessions {
 
     pub fn rename(&self, conversation: &str, title: &str) -> Result<(), AppError> {
         let id = ConversationId(conversation.to_string());
-        if self.shared().store.rename_conversation(&id, title)? {
+        let renamed = self
+            .shared()
+            .store
+            .rename_conversation(&id, title)
+            .map_err(|e| from_store(e, &self.shared().store_path))?;
+        if renamed {
             Ok(())
         } else {
             Err(AppError::NotFound(conversation.to_string()))
@@ -127,10 +138,14 @@ impl Sessions {
             .claim(conversation, Arc::new(Approvals::new()))
             .map_err(|e| match e {
                 AppError::AlreadyRunning => AppError::DeleteWhileRunning,
+                AppError::ShuttingDown => AppError::ClosingDelete,
                 other => other,
             })?;
         let id = ConversationId(conversation.to_string());
-        let removed = shared.store.delete_conversation(&id)?;
+        let removed = shared
+            .store
+            .delete_conversation(&id)
+            .map_err(|e| from_store(e, &shared.store_path))?;
         drop(claim);
         if removed {
             Ok(())

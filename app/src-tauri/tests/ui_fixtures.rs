@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 
 use labmate_app::ui_event::{UiEnvelope, UiEvent};
+use serde_json::Value;
 
 const CLEAN: &str = include_str!("../../ui/src/fixtures/clean.json");
 const GUARD: &str = include_str!("../../ui/src/fixtures/guard.json");
@@ -26,6 +27,29 @@ const ALL: [(&str, &str); 7] = [
 
 fn parse(name: &str, text: &str) -> Vec<UiEnvelope> {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{name} does not parse: {e}"))
+}
+
+/// The typed reader drops fields it does not know, so a fixture could carry a field the app never
+/// sends and still pass. Every field of every fixture event must be one its type has.
+#[test]
+fn every_fixture_event_has_only_the_fields_its_type_has() {
+    for (name, text) in ALL {
+        let raw: Vec<Value> = serde_json::from_str(text).unwrap();
+        let typed = parse(name, text);
+        assert_eq!(raw.len(), typed.len(), "{name}: one envelope per entry");
+        for (r, t) in raw.iter().zip(&typed) {
+            let want = serde_json::to_value(&t.event).unwrap();
+            let want = want.as_object().unwrap();
+            let got = r["event"].as_object().unwrap();
+            for field in got.keys() {
+                assert!(
+                    want.contains_key(field),
+                    "{name}: a {} event has a field {field:?} its type does not have",
+                    r["event"]["type"]
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -244,7 +268,7 @@ fn check_run(name: &str, events: &[UiEnvelope]) {
     let mut waiting: Vec<String> = Vec::new();
     // Whether a model call is open, waiting for its reply.
     let mut in_call = false;
-    // Names drafted since the last model call or restart, in index order.
+    // Names drafted since the last model call or restart, in arrival order.
     let mut drafted: Vec<String> = Vec::new();
     let mut started = 0u32;
     let mut ended: Option<(String, u32)> = None;

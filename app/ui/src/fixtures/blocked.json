@@ -180,8 +180,6 @@
     "event": {
       "type": "approval_answered",
       "call_id": "call-2",
-      "tool": "run_tests",
-      "command": "cargo test --no-fail-fast --message-format=json --manifest-path /Users/you/ab-fixtures/Cargo.toml -p calc",
       "answer": "once",
       "waited_ms": 4370
     }

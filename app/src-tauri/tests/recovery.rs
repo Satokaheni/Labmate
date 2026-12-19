@@ -98,7 +98,12 @@ async fn attach_mid_approval_shows_the_question_again() {
     assert_eq!(shown.turn, 1);
 
     sessions
-        .answer(&started.conversation, "c1", ApprovalAnswer::AllowOnce)
+        .answer(
+            &started.conversation,
+            "c1",
+            "echo again",
+            ApprovalAnswer::AllowOnce,
+        )
         .await
         .unwrap();
     second.until_closed().await;
@@ -210,7 +215,12 @@ async fn an_attach_after_an_unsaved_turn_shows_the_new_turn() {
         "the attached view shows the running turn only"
     );
     sessions
-        .answer(&first.conversation, "new", ApprovalAnswer::AllowOnce)
+        .answer(
+            &first.conversation,
+            "new",
+            "echo new",
+            ApprovalAnswer::AllowOnce,
+        )
         .await
         .unwrap();
     late.until_closed().await;
@@ -285,7 +295,12 @@ async fn a_failed_catch_up_is_retried_before_the_next_event_is_sent() {
         .unwrap();
 
     sessions
-        .answer(&started.conversation, "c1", ApprovalAnswer::AllowOnce)
+        .answer(
+            &started.conversation,
+            "c1",
+            "echo x",
+            ApprovalAnswer::AllowOnce,
+        )
         .await
         .unwrap();
     late.until_closed().await;
@@ -345,7 +360,12 @@ async fn a_catch_up_that_never_recovers_says_so_before_closing() {
         .attach(&started.conversation, late.clone())
         .unwrap();
     sessions
-        .answer(&started.conversation, "c1", ApprovalAnswer::AllowOnce)
+        .answer(
+            &started.conversation,
+            "c1",
+            "echo x",
+            ApprovalAnswer::AllowOnce,
+        )
         .await
         .unwrap();
     late.until_closed().await;
@@ -360,11 +380,14 @@ async fn a_catch_up_that_never_recovers_says_so_before_closing() {
                 .to_string()
         })
         .collect();
+    // The marker sits at the hole, before the events that came after it; the close is last.
     let n = kinds.len();
-    assert!(
-        n >= 2 && kinds[n - 2] == "incomplete" && kinds[n - 1] == "run_closed",
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "incomplete").count(),
+        1,
         "got {kinds:?}"
     );
+    assert!(kinds[n - 1] == "run_closed", "got {kinds:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -450,7 +473,12 @@ async fn an_attached_sink_gets_each_stored_event_exactly_once() {
         .attach(&started.conversation, late.clone())
         .unwrap();
     sessions
-        .answer(&started.conversation, "c1", ApprovalAnswer::AllowOnce)
+        .answer(
+            &started.conversation,
+            "c1",
+            "echo x",
+            ApprovalAnswer::AllowOnce,
+        )
         .await
         .unwrap();
     late.until_closed().await;
@@ -465,4 +493,75 @@ async fn an_attached_sink_gets_each_stored_event_exactly_once() {
         seqs.windows(2).all(|w| w[0] < w[1]),
         "each seq once, in order: {seqs:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_that_keeps_failing_gives_up_and_the_run_goes_on_live() {
+    // The store stays unreadable for this view. After about three seconds of failed tries the view
+    // is told it is incomplete, once, and goes on live: the next question still shows. This takes
+    // real time (about 3 s), since the store reads run on blocking threads.
+    let fx = Fixture::new().await;
+    fx.write_harness(&["write_file", "list_dir", "shell"]);
+    fx.script(vec![
+        tool("c1", "shell", json!({"command": "echo x"})),
+        tool("c2", "shell", json!({"command": "echo y"})),
+        text("Done."),
+    ])
+    .await;
+    let sessions = fx.sessions();
+    let first = Collect::new();
+    let started = sessions
+        .start(
+            &fx.config(),
+            args(None, &fx.ws(), "Ask", PermissionMode::WorkspaceWrite),
+            first.clone(),
+        )
+        .await
+        .unwrap();
+    first
+        .until(|e| matches!(&e.event, UiEvent::ApprovalAsked { call_id, .. } if call_id == "c1"))
+        .await;
+
+    let conn = rusqlite::Connection::open(fx.store()).unwrap();
+    conn.execute("UPDATE events SET payload = 'x' WHERE seq = 1", [])
+        .unwrap();
+    let late = Collect::new();
+    sessions
+        .attach(&started.conversation, late.clone())
+        .unwrap();
+    sessions
+        .answer(
+            &started.conversation,
+            "c1",
+            "echo x",
+            ApprovalAnswer::AllowOnce,
+        )
+        .await
+        .unwrap();
+
+    late.until(|e| matches!(&e.event, UiEvent::ApprovalAsked { call_id, .. } if call_id == "c2"))
+        .await;
+    let incomplete = late
+        .all()
+        .iter()
+        .filter(|e| matches!(e.event, UiEvent::Incomplete))
+        .count();
+    assert_eq!(incomplete, 1, "the view says it is incomplete, once");
+
+    sessions
+        .answer(
+            &started.conversation,
+            "c2",
+            "echo y",
+            ApprovalAnswer::AllowOnce,
+        )
+        .await
+        .unwrap();
+    late.until_closed().await;
+    let incomplete_at_close = late
+        .all()
+        .iter()
+        .filter(|e| matches!(e.event, UiEvent::Incomplete))
+        .count();
+    assert_eq!(incomplete_at_close, 1, "it is not said again at the close");
 }

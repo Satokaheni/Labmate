@@ -3,6 +3,7 @@ pub mod approvals;
 pub mod build;
 pub mod catalog;
 pub mod commands;
+pub(crate) mod config_message;
 pub mod env_path;
 pub mod error;
 pub mod files;

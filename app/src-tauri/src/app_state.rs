@@ -35,9 +35,10 @@ impl Engine {
             .sessions
             .get_or_init(|| async {
                 let path = self.store_path.clone();
+                let shown = path.display().to_string();
                 tokio::task::spawn_blocking(move || Sessions::open(&path))
                     .await
-                    .unwrap_or_else(|_| Err(AppError::Store("the store task stopped".into())))
+                    .unwrap_or_else(|_| Err(AppError::Store { path: shown }))
             })
             .await;
         stored.as_ref().cloned().map_err(|e| e.to_string())

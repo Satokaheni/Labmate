@@ -222,11 +222,11 @@ async fn two_conversations_run_at_once() {
 
     let once = lm_core::permissions::ApprovalAnswer::AllowOnce;
     sessions
-        .answer(&alpha.conversation, "call-a", once)
+        .answer(&alpha.conversation, "call-a", "echo alpha", once)
         .await
         .unwrap();
     sessions
-        .answer(&beta.conversation, "call-b", once)
+        .answer(&beta.conversation, "call-b", "echo beta", once)
         .await
         .unwrap();
     a.until_closed().await;

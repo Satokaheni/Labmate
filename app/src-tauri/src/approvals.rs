@@ -1,9 +1,10 @@
 //! Approvals for one run. A call the user is asked about waits here until `answer` names it, or
 //! until the run stops and the wait is dropped.
 //!
-//! A call id that has been answered is refused at once, so a second answer for it (a double
-//! click, or a reused id) cannot approve a different command. The id is cleared only when the
-//! model asks about that id again.
+//! An answer carries the command the card showed. It is applied only to a question whose command
+//! is that same command: an answer for a card that has since changed is refused, so a click
+//! never approves a command nobody read. A call id that has been answered is refused at once, and
+//! the id is cleared only when the model asks about it again.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -22,7 +23,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct State {
-    waiting: HashMap<String, oneshot::Sender<ApprovalAnswer>>,
+    /// The open questions: the command each one asks about, and where its answer goes.
+    waiting: HashMap<String, (String, oneshot::Sender<ApprovalAnswer>)>,
     /// Call ids answered since they were last asked about.
     answered: HashSet<String>,
 }
@@ -41,9 +43,15 @@ impl Approvals {
         }
     }
 
-    /// Gives the user's answer to the question for `call_id`. An id already answered is refused.
-    /// If the question has not opened yet, waits up to `ANSWER_WAIT` for it.
-    pub(crate) async fn answer(&self, call_id: &str, a: ApprovalAnswer) -> Result<(), AppError> {
+    /// Gives the user's answer to the question for `call_id`, which the card showed as `command`.
+    /// An id already answered is refused. If the question has not opened yet, waits up to
+    /// `ANSWER_WAIT` for it. A question whose command is not `command` is refused, and stays open.
+    pub(crate) async fn answer(
+        &self,
+        call_id: &str,
+        command: &str,
+        a: ApprovalAnswer,
+    ) -> Result<(), AppError> {
         let deadline = Instant::now() + ANSWER_WAIT;
         loop {
             // Register for the wake-up before looking, so an open between the look and the wait
@@ -57,7 +65,11 @@ impl Approvals {
                 if state.answered.contains(call_id) {
                     return Err(AppError::NoQuestion);
                 }
-                if let Some(tx) = state.waiting.remove(call_id) {
+                if let Some((asked, _)) = state.waiting.get(call_id) {
+                    if asked != command {
+                        return Err(AppError::CardChanged);
+                    }
+                    let (_, tx) = state.waiting.remove(call_id).expect("checked above");
                     state.answered.insert(call_id.to_string());
                     return tx.send(a).map_err(|_| AppError::NoQuestion);
                 }
@@ -77,7 +89,9 @@ impl Approver for Approvals {
             let mut state = lock(&self.state);
             // Asked again: the id is a new question, so it can be answered again.
             state.answered.remove(&req.call_id);
-            state.waiting.insert(req.call_id.clone(), tx);
+            state
+                .waiting
+                .insert(req.call_id.clone(), (req.command.clone(), tx));
         }
         self.opened.notify_waiters();
         // Dropped when the wait ends by any route, including the run being stopped, so a
