@@ -41,16 +41,29 @@ const WORDS: Record<string, Words> = {
 
 const COMMANDS = new Set(['shell', 'run_tests']);
 
+/**
+ * A command the harness reported nothing about never ran: its facts are null. A test run is the same
+ * when it gives no exit code and no figures, and was not stopped by the clock.
+ */
+export function neverRan(call: CallView, facts: Facts | null | undefined): boolean {
+  if (!COMMANDS.has(call.name)) return false;
+  if (!facts) return true;
+  return call.name === 'run_tests' && facts.exit_code === null && facts.tests_total === null && !facts.timed_out;
+}
+
+/** Null facts on a call the engine calls ok are not taken as never ran: only an error with no facts is. */
+function neverRanCall(call: CallView, facts: Facts | null | undefined, state: string): boolean {
+  return neverRan(call, facts) && (facts != null || state === 'error');
+}
+
 /** The row's label for a call in a state. A tool with no words of its own keeps its name. */
 export function toolLabel(call: CallView, state: string, facts: Facts | null | undefined): string {
   const words = WORDS[call.name];
   if (!words) return call.label;
   if (state === 'running' || state === 'drafting' || state === 'waiting') return words.doing;
   if (state === 'skipped' || state === 'unfinished') return words.base;
-  if (state === 'error') {
-    if (COMMANDS.has(call.name)) return facts ? words.did : "Didn't run";
-    return words.failed;
-  }
+  if (COMMANDS.has(call.name) && neverRanCall(call, facts, state)) return "Didn't run";
+  if (state === 'error') return COMMANDS.has(call.name) ? words.did : words.failed;
   return words.did;
 }
 
@@ -86,12 +99,13 @@ function commandOutcome(label: string, facts: Facts): Outcome {
   const counts = testWords(facts);
   const fail = (tail: string): Outcome => ({ dot: 'error', label, tail: `· ${tail}`, failed: true, sr: 'failed' });
   if (facts.timed_out) return fail('timed out');
-  if (facts.exit_code === null) {
-    if (counts) return counts.failed ? fail(counts.text) : { dot: 'ok', label, tail: `· ${counts.text}`, sr: 'done' };
-    return fail('stopped');
-  }
+  // No exit code and not timed out: the run was stopped. Never green, whatever figures it had.
+  if (facts.exit_code === null) return fail(counts ? `${counts.text} · stopped` : 'stopped');
   if (counts?.failed) return fail(counts.text);
-  if (facts.exit_code === 0) return { dot: 'ok', label, tail: counts ? `· ${counts.text}` : undefined, sr: 'done' };
+  if (facts.exit_code === 0) {
+    if (facts.tests_total === 0) return { dot: 'skipped', label, tail: '· no tests found', sr: 'done' };
+    return { dot: 'ok', label, tail: counts ? `· ${counts.text}` : undefined, sr: 'done' };
+  }
   if (facts.tests_total === 0) return fail(`no tests ran · exit ${facts.exit_code}`);
   return fail(`exit ${facts.exit_code}`);
 }
@@ -107,9 +121,8 @@ export function toolOutcome(call: CallView, state: string, facts: Facts | null |
   if (state === 'skipped') return { dot: 'skipped', label, visible: 'not run', sr: 'not run' };
   if (state === 'unfinished') return { dot: 'skipped', label, visible: 'no result recorded', sr: 'no result recorded' };
   if (state !== 'ok' && state !== 'error') return { dot: 'skipped', label, visible: state, sr: state };
-  if (words && COMMANDS.has(call.name) && (facts || state === 'error')) {
-    return facts ? commandOutcome(label, facts) : { dot: 'error', label, failed: true, sr: 'failed' };
-  }
+  if (words && COMMANDS.has(call.name) && neverRanCall(call, facts, state)) return { dot: 'error', label, failed: true, sr: 'failed' };
+  if (words && COMMANDS.has(call.name) && facts) return commandOutcome(label, facts);
   if (state === 'error') return { dot: 'error', label, failed: true, sr: 'failed' };
   const counts = facts ? testWords(facts) : null;
   if (counts?.failed) return { dot: 'error', label, tail: `· ${counts.text}`, failed: true, sr: 'failed' };

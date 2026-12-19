@@ -5,7 +5,7 @@ import type { Chat, Turn } from '../state/types';
 import { TurnBoundary } from './TurnBoundary';
 import { UserBubble } from './UserBubble';
 import { TurnView } from './TurnView';
-import { isUpKey, needsPin, onScrolled, pinnedAt, readerUp, startFollow, stopFollow, type Follow } from './scroll';
+import { isUpKey, needsPin, onScrolled, pinnedAt, readerUp, shouldStick, startFollow, stopFollow, type Follow } from './scroll';
 import styles from './ChatView.module.css';
 
 /** The turn as plain text, for a turn that cannot be drawn. */
@@ -25,11 +25,15 @@ function ChatViewImpl({ chat }: { chat: Chat }) {
   const ref = useRef<HTMLDivElement>(null);
   const follow = useRef<Follow>(startFollow);
   const touchY = useRef(0);
+  /** A row was just unfolded or folded: once it is laid out, the view follows again if it is at the bottom. */
+  const reflow = useRef(false);
   const columnRef = useRef<HTMLDivElement>(null);
 
   const up = () => {
     follow.current = readerUp(follow.current);
   };
+  // Nothing above to scroll to: a key or a touch changes nothing, so it does not stop following either.
+  const canScrollUp = () => (ref.current?.scrollTop ?? 0) > 0;
   const onScroll = () => {
     const el = ref.current;
     if (el) follow.current = onScrolled(follow.current, el.scrollTop, el.clientHeight, el.scrollHeight);
@@ -38,7 +42,12 @@ function ChatViewImpl({ chat }: { chat: Chat }) {
   // Pin to the bottom only while following, and only when a height changed.
   const pin = () => {
     const el = ref.current;
-    if (!el || !needsPin(follow.current, el.scrollHeight, el.clientHeight)) return;
+    if (!el) return;
+    if (reflow.current) {
+      reflow.current = false;
+      if (shouldStick(el.scrollTop, el.clientHeight, el.scrollHeight)) follow.current = { ...follow.current, stuck: true };
+    }
+    if (!needsPin(follow.current, el.scrollHeight, el.clientHeight)) return;
     el.scrollTop = el.scrollHeight;
     follow.current = pinnedAt(follow.current, el.scrollTop, el.scrollHeight, el.clientHeight);
   };
@@ -57,7 +66,10 @@ function ChatViewImpl({ chat }: { chat: Chat }) {
   // A row unfolded or folded is the reader's choice: the view stays where it is, to read the row.
   const onClick = (e: MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
-    if (target.closest?.('[aria-expanded]')) follow.current = stopFollow(follow.current);
+    if (target.closest?.('[aria-expanded]')) {
+      follow.current = stopFollow(follow.current);
+      reflow.current = true;
+    }
   };
 
   const last = chat.turns.length - 1;
@@ -74,11 +86,11 @@ function ChatViewImpl({ chat }: { chat: Chat }) {
         const el = ref.current;
         if (e.deltaY < 0 && el && el.scrollTop > 0 && !innerScrollerTakes(e.target, el)) up();
       }}
-      onKeyDown={(e) => isUpKey(e.key, e.shiftKey) && up()}
+      onKeyDown={(e) => isUpKey(e.key, e.shiftKey) && canScrollUp() && up()}
       onTouchStart={(e) => (touchY.current = e.touches[0]?.clientY ?? 0)}
       onTouchMove={(e) => {
         const y = e.touches[0]?.clientY ?? 0;
-        if (y > touchY.current) up(); // finger down: the content scrolls up
+        if (y > touchY.current && canScrollUp()) up(); // finger down: the content scrolls up
         touchY.current = y;
       }}
     >

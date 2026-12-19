@@ -49,7 +49,8 @@ describe('toolLabel', () => {
     expect(toolLabel(shell, 'running', none)).toBe('Running');
     expect(toolLabel(tests, 'running', none)).toBe('Running tests');
     expect(toolLabel(shell, 'ok', none)).toBe('Ran');
-    expect(toolLabel(tests, 'ok', none)).toBe('Ran tests');
+    // A test run with no exit code and no figures never ran, whatever state it was given (the fix 7-2 table).
+    expect(toolLabel(tests, 'ok', none)).toBe("Didn't run");
   });
 
   it('gives a call that never ran or left no result its plain verb', () => {

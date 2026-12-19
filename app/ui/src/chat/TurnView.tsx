@@ -22,6 +22,11 @@ interface Props {
 const END_FIRST = new Set(['blocked', 'model_error', 'cancelled', 'stopped']);
 const STOPPED = new Set(['cancelled', 'stopped']);
 
+/** A call that has a result, of any kind, is no longer waiting for an answer. */
+function hasResult(state: string): boolean {
+  return ['ok', 'error', 'skipped', 'unfinished'].includes(state);
+}
+
 function TurnViewImpl({ turn, running, approval }: Props) {
   const status = turn.end?.status ?? '';
   const endFirst = END_FIRST.has(status);
@@ -48,7 +53,7 @@ function TurnViewImpl({ turn, running, approval }: Props) {
       {turn.goal && <UserBubble text={turn.goal} />}
       <div className={styles.steps}>
         {turn.steps.map((step, i) => (
-          <StepView key={i} step={step} waiting={step.kind === 'tool' && step.id === approval?.callId} />
+          <StepView key={i} step={step} waiting={step.kind === 'tool' && step.id === approval?.callId && !hasResult(step.state)} />
         ))}
       </div>
       {running && <RunningLine startedAt={turn.startedAt} answering={turn.answering} paused={approval !== undefined} />}

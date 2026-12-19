@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitBlocks } from './blocks';
+import { holdBack, openFence, openMath, splitBlocks } from './blocks';
 import { fixture } from '../state/testing';
 
 describe('splitBlocks', () => {
@@ -42,5 +42,46 @@ describe('splitBlocks', () => {
     const r = splitBlocks(md);
     expect(r.done.join('') + r.tail).toBe(md);
     expect(r.done.length).toBeGreaterThan(2);
+  });
+});
+
+describe('fences and open formulas while streaming', () => {
+  it('a four-backtick fence is closed only by four backticks, not by an inner three', () => {
+    const open = openFence('````md\n```python\nx = 1\n');
+    expect(open?.lang).toBe('md');
+    expect(open?.code).toBe('```python\nx = 1');
+  });
+
+  it('a line of inline code in triple backticks is text, not the start of a fence', () => {
+    expect(openFence('```x``` is inline\n')).toBeNull();
+    expect(splitBlocks('```x``` is inline\n\nNext.\n').done).toHaveLength(1);
+  });
+
+  it('splitting and the open fence agree: "```python" after a fence does not close it', () => {
+    const text = '```python\nx = 1\n```python\n';
+    expect(openFence(text)).not.toBeNull();
+    expect(splitBlocks(text + '\nmore').done).toEqual([]);
+  });
+
+  it('an open display formula starts at its line, with the text before it kept apart', () => {
+    expect(openMath('Here:\n\n$$\nx^2')).toEqual({ before: 'Here:\n\n', source: '$$\nx^2' });
+    expect(openMath('Here:\n\n\\[ a = b +')).toEqual({ before: 'Here:\n\n', source: '\\[ a = b +' });
+  });
+
+  it('a formula that has closed is not open', () => {
+    expect(openMath('$$\nx^2\n$$\n')).toBeNull();
+    expect(openMath('\\[ a \\]')).toBeNull();
+  });
+
+  it('dollars in inline code and in a fence open no formula', () => {
+    expect(openMath('In bash `$$` is the PID.')).toBeNull();
+    expect(openMath('```\n$$\n```\n')).toBeNull();
+  });
+
+  it('a last line of only rule or heading characters is held back until more arrives', () => {
+    expect(holdBack('The steps are:\n-')).toBe('The steps are:\n');
+    expect(holdBack('The steps are:\n---')).toBe('The steps are:\n');
+    expect(holdBack('Text\n\nMore')).toBe('Text\n\nMore');
+    expect(holdBack('-')).toBe('');
   });
 });

@@ -7,11 +7,13 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { CodeBlock } from './CodeBlock';
-import { displayMaths } from './maths';
+import { mathRules, unfinishedLinks } from './remarkMaths';
 import { MarkdownImage, MarkdownLink } from './MarkdownLink';
 import styles from './Markdown.module.css';
 
-const remarkPlugins = [remarkGfm, remarkMath];
+const remarkPlugins = [remarkGfm, remarkMath, mathRules];
+// The block still arriving: a bare address at its end is not a link yet.
+const unfinishedPlugins = [remarkGfm, remarkMath, mathRules, unfinishedLinks];
 // Maths from the answer can't load anything: no trust, and size and expansion are capped.
 const rehypePlugins: [typeof rehypeKatex, Record<string, unknown>][] = [
   [rehypeKatex, { trust: false, throwOnError: false, errorColor: 'var(--err)', maxSize: 10, maxExpand: 1000 }],
@@ -35,11 +37,15 @@ const components: Components = {
   pre: Pre,
 };
 
-function MarkdownBody({ text }: { text: string }) {
+function MarkdownBody({ text, unfinished = false }: { text: string; unfinished?: boolean }) {
   return (
     <div className={styles.md}>
-      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
-        {displayMaths(text)}
+      <ReactMarkdown
+        remarkPlugins={unfinished ? unfinishedPlugins : remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        components={components}
+      >
+        {text}
       </ReactMarkdown>
     </div>
   );

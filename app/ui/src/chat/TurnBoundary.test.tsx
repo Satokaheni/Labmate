@@ -34,3 +34,28 @@ describe('a turn that cannot be drawn', () => {
     expect(screen.getByText('fine')).toBeTruthy();
   });
 });
+
+describe('a turn that failed once', () => {
+  it('is drawn again when its text changes, so one bad frame does not stay on screen', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let fail = true;
+    function Flaky({ text }: { text: string }): React.ReactElement {
+      if (fail) throw new Error('one bad frame');
+      return <p>{text}</p>;
+    }
+    const { rerender } = render(
+      <TurnBoundary raw="first">
+        <Flaky text="first" />
+      </TurnBoundary>,
+    );
+    expect(screen.getByText("This message couldn't be drawn.")).toBeTruthy();
+    fail = false;
+    rerender(
+      <TurnBoundary raw="first, and more">
+        <Flaky text="first, and more" />
+      </TurnBoundary>,
+    );
+    expect(screen.getByText('first, and more')).toBeTruthy();
+    expect(screen.queryByText("This message couldn't be drawn.")).toBeNull();
+  });
+});

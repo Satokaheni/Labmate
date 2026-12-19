@@ -30,7 +30,7 @@ function ToolWords({ step, outcome }: { step: ToolStep; outcome: Outcome }) {
       <span data-dot={outcome.dot} className={rows.dot} aria-hidden="true" />
       <span className={rows.label}>{outcome.label}</span>
       {call.detail && <Detail detail={call.detail} />}
-      {isEdit(call) && step.state !== 'error' && (
+      {isEdit(call) && step.state === 'ok' && (
         <span className={styles.edit}>
           <span className={styles.added}>+{call.added ?? 0}</span>{' '}
           <span className={styles.removed}>−{call.removed ?? 0}</span>
@@ -51,7 +51,7 @@ function accessibleName(step: ToolStep, outcome: Outcome): string {
   const { call, facts } = step;
   const tests = facts ? testWords(facts) : null;
   const detail = call.detail.trim() === '.' ? 'the workspace' : call.detail;
-  const edit = isEdit(call) && step.state !== 'error' ? `+${call.added ?? 0} −${call.removed ?? 0}` : '';
+  const edit = isEdit(call) && step.state === 'ok' ? `+${call.added ?? 0} −${call.removed ?? 0}` : '';
   return [outcome.label, detail, edit, outcome.tail ?? (tests?.text ?? ''), outcome.visible ?? outcome.sr]
     .filter((part) => part !== '')
     .join(' ');

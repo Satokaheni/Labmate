@@ -12,3 +12,14 @@
   line-height: var(--leading-body);
   white-space: pre-wrap;
 }
+
+/* A display formula still being written: its source as plain text, so it is not drawn as an error. */
+.openMath {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  line-height: var(--leading-body);
+  color: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 0.75em;
+}

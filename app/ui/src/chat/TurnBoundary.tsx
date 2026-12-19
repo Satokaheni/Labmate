@@ -20,6 +20,11 @@ export class TurnBoundary extends Component<Props, State> {
     return { failed: true };
   }
 
+  // A turn that failed while its text was still arriving is drawn again when the text changes.
+  componentDidUpdate(prev: Props) {
+    if (this.state.failed && prev.raw !== this.props.raw) this.setState({ failed: false });
+  }
+
   render() {
     if (!this.state.failed) return this.props.children;
     return (

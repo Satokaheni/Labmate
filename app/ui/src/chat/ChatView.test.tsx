@@ -149,6 +149,51 @@ describe('the chat column', () => {
     expect(scroller().scrollTop).toBe(1400);
   });
 
+  it('a row opened and closed at the bottom: following starts again, and new text follows', () => {
+    const { rerender } = withApi(<ChatView chat={chatOf(fixture('stream'))} />);
+    const think = screen.getByRole('button', { name: /Think/ });
+    fireEvent.click(think);
+    contentHeight = 1800;
+    act(() => resized.forEach((cb) => cb()));
+    fireEvent.click(think);
+    contentHeight = 1000;
+    act(() => resized.forEach((cb) => cb()));
+    contentHeight = 1400;
+    rerender(<ChatView chat={chatOf(fixture('stream'), { running: true })} />);
+    act(() => resized.forEach((cb) => cb()));
+    expect(scroller().scrollTop).toBe(1400);
+  });
+
+  it('a chat that still fits with a row open follows the text that arrives after it', () => {
+    contentHeight = 200;
+    const { rerender } = withApi(<ChatView chat={chatOf(fixture('stream'))} />);
+    fireEvent.click(screen.getByRole('button', { name: /Think/ }));
+    contentHeight = 250;
+    act(() => resized.forEach((cb) => cb()));
+    expect(scroller().scrollTop).toBe(250);
+    contentHeight = 400;
+    rerender(<ChatView chat={chatOf(fixture('stream'), { running: true })} />);
+    expect(scroller().scrollTop).toBe(400);
+  });
+
+  it('an up key with nothing above to scroll does not stop following', () => {
+    contentHeight = 200;
+    const { rerender } = withApi(<ChatView chat={chatOf(envelopes([turnStarted()]))} />);
+    scroller().scrollTop = 0;
+    fireEvent.keyDown(scroller(), { key: 'ArrowUp' });
+    contentHeight = 1400;
+    rerender(<ChatView chat={chatOf(envelopes([turnStarted(), { type: 'answer_delta', text: 'More text.' }]))} />);
+    expect(scroller().scrollTop).toBe(1400);
+  });
+
+  it('switching to another chat opens it at its bottom, not where the last chat was left', () => {
+    const { rerender } = withApi(<ChatView key="a" chat={chatOf(fixture('stream'))} />);
+    readerScrollsTo(200);
+    contentHeight = 1600;
+    rerender(<ChatView key="b" chat={chatOf(fixture('stream'))} />);
+    expect(scroller().scrollTop).toBe(1600);
+  });
+
   it('a message sent after an interrupted turn does not make that old turn look running', () => {
     withApi(<ChatView chat={chatOf(envelopes([turnStarted('Old goal')]), { running: true, pending: 'New message' })} />);
     expect(screen.queryByText(/Working/)).toBeNull();

@@ -82,7 +82,7 @@ describe('tool rows', () => {
 
   it('says no result recorded for a call that started and was never finished', () => {
     const call = { id: 'u1', name: 'run_tests', label: 'Ran tests', detail: 'calc', added: null, removed: null, arguments: '{}' };
-    // The reducer does not make this state yet; the row must still draw it.
+    // The reducer makes this state for a call that started and never finished; the row must draw it.
     const turn = { ...chatOf(envelopes([turnStarted()])).turns[0], steps: [{ kind: 'tool' as const, id: 'u1', call, state: 'unfinished' as never }] };
     const { container } = withApi(<TurnView turn={turn} running={false} />);
     const row = container.querySelector('[data-row="tool"]') as HTMLElement;
@@ -264,8 +264,35 @@ describe('permission refusals', () => {
 
 
 describe('the rows of a turn stay in the same place', () => {
-  it('a row that moves between two engine labels keeps the same words in the engine table', () => {
+  it('the turn view has no content-visibility, so no row is laid out lazily', () => {
     const source = readFileSync(resolve(process.cwd(), 'src/chat/TurnView.module.css'), 'utf8');
     expect(source).not.toContain('content-visibility');
+  });
+});
+
+describe('the words of rows that are not finished', () => {
+  it('an edit that never ran shows no counts, only not run', () => {
+    const chat = chatOf(
+      envelopes([turnStarted(), { type: 'model_reply', summary: false, text: '', reasoning: null, calls: [{ id: 'n1', name: 'edit_file', label: 'Edited', detail: 'a.py', added: 3, removed: 1, arguments: '{}' }], answer: null, elapsed_ms: 10, prompt_tokens: 1, completion_tokens: 1, reasoning_tokens: 0 }, { type: 'ended', status: 'blocked', answer: '', elapsed_s: 1, tool_calls: 0, guard_refusals: 0, tokens: 2 }]),
+    );
+    const { container } = renderTurn(chat);
+    const row = container.querySelector('[data-row="tool"]') as HTMLElement;
+    expect(textOf(row)).toContain('not run');
+    expect(textOf(row)).not.toContain('+3');
+  });
+
+  it('a finished call that shares the waiting call id does not say Wants to run', () => {
+    const chat = chatOf(
+      envelopes([
+        turnStarted(),
+        { type: 'tool_started', id: 'x', call: { id: 'x', name: 'shell', label: 'Ran', detail: 'ls', added: null, removed: null, arguments: '{}' } },
+        { type: 'tool_done', id: 'x', ok: true, duration_ms: 0, preview: '', chars: 0, cut: false, facts: { exit_code: 0, timed_out: false, tests_total: null, tests_failed: null, results: null } },
+      ]),
+    );
+    const approval: Approval = { callId: 'x', tool: 'shell', command: 'ls', folder: '.', covers: '' };
+    const { container } = renderTurn(chat, true, approval);
+    const row = container.querySelector('[data-row="tool"]') as HTMLElement;
+    expect(textOf(row)).not.toContain('Wants to run');
+    expect(textOf(row)).toContain('Ran');
   });
 });
