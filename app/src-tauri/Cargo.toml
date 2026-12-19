@@ -19,6 +19,7 @@ tauri-build = { version = "=2.8.1", features = [] }
 [dependencies]
 tauri = { version = "=2.13.1", features = ["macos-private-api"] }
 tauri-plugin-dialog = "=2.9.0"
+tauri-plugin-opener = "=2.7.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = "=12.0.1"
@@ -26,6 +27,9 @@ tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
 tokio-util = "0.7"
 async-trait = "0.1"
 thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+ignore = "0.4"
+url = "2.5.9"
 lm-core = { path = "../../harness/crates/lm-core" }
 lm-model = { path = "../../harness/crates/lm-model" }
 lm-store = { path = "../../harness/crates/lm-store" }

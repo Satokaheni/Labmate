@@ -7,8 +7,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use labmate_app::app_state::Bootstrap;
 use labmate_app::catalog::{ConversationInfo, ConversationView};
+use labmate_app::commands::AnswerChoice;
+use labmate_app::model_check::ModelCheck;
+use labmate_app::models::{ConfigState, ModelInfo};
 use labmate_app::sessions::{StartArgs, Started};
+use labmate_app::settings::Settings;
 use labmate_app::ui_event::{CallView, Facts, UiEnvelope, UiEvent};
 use ts_rs::{Config, TS};
 
@@ -43,4 +48,10 @@ fn bindings_are_written() {
     write_one::<StartArgs>(&cfg, &dir);
     write_one::<ConversationInfo>(&cfg, &dir);
     write_one::<ConversationView>(&cfg, &dir);
+    write_one::<Bootstrap>(&cfg, &dir);
+    write_one::<Settings>(&cfg, &dir);
+    write_one::<ConfigState>(&cfg, &dir);
+    write_one::<ModelInfo>(&cfg, &dir);
+    write_one::<ModelCheck>(&cfg, &dir);
+    write_one::<AnswerChoice>(&cfg, &dir);
 }
