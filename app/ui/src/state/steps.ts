@@ -1,0 +1,147 @@
+// The turn rules: how each event changes one turn's steps, answer and end. Live-only steps are
+// marked `live` and are dropped when the stored reply for their call arrives, so a live run and a
+// reopened chat end up with the same steps.
+import type { UiEvent } from '../bindings/UiEvent';
+import type { CallView } from '../bindings/CallView';
+import type { Step, Turn } from './types';
+import { findLast } from './helpers';
+
+/** The harness's answer tool. It is shown as the answer, never as a row. */
+export const FINISH = 'finish';
+
+type Event = UiEvent;
+
+export function placeholderTurn(session: string, turn: number, at: number): Turn {
+  return { session, turn, startedAt: at, goal: '', model: '', steps: [], answer: '', answering: false };
+}
+
+/** The steps a call streamed before its reply: the think and text of the current call. */
+function dropStreamed(steps: Step[]): Step[] {
+  return steps.filter((s) => !(((s.kind === 'think' || s.kind === 'text') && s.live) || (s.kind === 'tool' && s.state === 'drafting')));
+}
+
+function appendLive(steps: Step[], kind: 'think' | 'text', text: string): Step[] {
+  const last = steps[steps.length - 1];
+  if (last && last.kind === kind && last.live) {
+    return [...steps.slice(0, -1), { ...last, text: last.text + text }];
+  }
+  return [...steps, { kind, text, live: true }];
+}
+
+function hasTool(steps: Step[], id: string): boolean {
+  return steps.some((s) => s.kind === 'tool' && s.id === id);
+}
+
+function withTool(steps: Step[], id: string, change: (row: Extract<Step, { kind: 'tool' }>) => Step): Step[] {
+  const i = steps.findIndex((s) => s.kind === 'tool' && s.id === id);
+  if (i < 0) return steps;
+  const row = steps[i] as Extract<Step, { kind: 'tool' }>;
+  return steps.map((s, j) => (j === i ? change(row) : s));
+}
+
+function draftRow(index: number, name: string): Step {
+  const call: CallView = { id: `draft-${index}`, name, label: name, detail: '', added: null, removed: null, arguments: '' };
+  return { kind: 'tool', id: call.id, call, state: 'drafting' };
+}
+
+function replyTurn(t: Turn, e: Extract<Event, { type: 'model_reply' }>): Turn {
+  // A summary call's text is the condensed history, not a reply to the user.
+  if (e.summary) return t;
+  let steps = dropStreamed(t.steps);
+  if (e.reasoning) steps = [...steps, { kind: 'think', text: e.reasoning, ms: e.elapsed_ms, live: false }];
+  if (e.text) steps = [...steps, { kind: 'text', text: e.text, live: false }];
+  for (const call of e.calls) {
+    if (call.name === FINISH) continue;
+    steps = [...steps, { kind: 'tool', id: call.id, call, state: 'running' }];
+  }
+  const tokensPerSecond = e.elapsed_ms > 0 ? e.completion_tokens / (e.elapsed_ms / 1000) : 0;
+  return {
+    ...t,
+    steps,
+    answer: e.answer ?? '',
+    answering: false,
+    lastCall: { tokensPerSecond, promptTokens: e.prompt_tokens },
+  };
+}
+
+function guardStep(t: Turn, e: Extract<Event, { type: 'guard' }>): Turn {
+  const refused: Step = { kind: 'guard', guard: e.guard, action: e.action, message: e.message };
+  // A refused finish keeps its answer on the guard row, so it can be seen and not shown as final.
+  const step: Step = t.answer ? { ...refused, draft: t.answer } : refused;
+  return { ...t, steps: [...t.steps, step], answer: '', answering: false };
+}
+
+function endTurn(t: Turn, e: Extract<Event, { type: 'ended' }>): Turn {
+  let steps = dropStreamed(t.steps);
+  const last = findLast(steps, (s) => s.kind === 'text');
+  if (e.answer && last >= 0) {
+    const step = steps[last] as Extract<Step, { kind: 'text' }>;
+    if (step.text.trim() === e.answer.trim()) steps = steps.filter((_, i) => i !== last);
+  }
+  return {
+    ...t,
+    steps,
+    answer: e.answer,
+    answering: false,
+    end: {
+      status: e.status,
+      elapsedS: e.elapsed_s,
+      toolCalls: e.tool_calls,
+      guardRefusals: e.guard_refusals,
+      tokens: e.tokens,
+    },
+  };
+}
+
+/** One turn-level event applied to its turn. Returns the same object when nothing changes. */
+export function turnStep(t: Turn, e: Event): Turn {
+  switch (e.type) {
+    case 'model_call':
+      return { ...t, steps: dropStreamed(t.steps) };
+    case 'model_reply':
+      return replyTurn(t, e);
+    case 'reasoning_delta':
+      return { ...t, steps: appendLive(t.steps, 'think', e.text) };
+    case 'text_delta':
+      return { ...t, steps: appendLive(t.steps, 'text', e.text) };
+    case 'answer_delta':
+      return { ...t, answer: t.answer + e.text, answering: true };
+    case 'call_drafted':
+      if (e.name === FINISH) return { ...t, answering: true };
+      return { ...t, steps: [...t.steps, draftRow(e.index, e.name)] };
+    case 'tool_started': {
+      if (e.call.name === FINISH) return t;
+      const row: Step = { kind: 'tool', id: e.id, call: e.call, state: 'running' };
+      if (!hasTool(t.steps, e.id)) return { ...t, steps: [...t.steps, row] };
+      return { ...t, steps: withTool(t.steps, e.id, () => row) };
+    }
+    case 'tool_done':
+      if (!hasTool(t.steps, e.id)) return t;
+      return {
+        ...t,
+        steps: withTool(t.steps, e.id, (row) => ({
+          ...row,
+          state: e.ok ? 'ok' : 'error',
+          ms: e.duration_ms,
+          preview: e.preview,
+          chars: e.chars,
+          cut: e.cut,
+          facts: e.facts,
+        })),
+      };
+    case 'guard':
+      return guardStep(t, e);
+    case 'compacted':
+      return { ...t, steps: [...t.steps, { kind: 'note', text: `Earlier messages were condensed (${e.stage}).` }] };
+    case 'budget':
+      return { ...t, steps: [...t.steps, { kind: 'note', text: `Stopped by the budget: ${e.reason}.` }] };
+    case 'cancelled':
+      return { ...t, steps: dropStreamed(t.steps), answering: false };
+    case 'restarted':
+      return { ...t, steps: dropStreamed(t.steps), answer: '', answering: false };
+    case 'ended':
+      return endTurn(t, e);
+    default:
+      return t;
+  }
+}

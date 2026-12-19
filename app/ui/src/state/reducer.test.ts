@@ -1,0 +1,311 @@
+import { describe, expect, it } from 'vitest';
+import type { UiEnvelope } from '../bindings/UiEnvelope';
+import type { UiEvent } from '../bindings/UiEvent';
+import type { CallView } from '../bindings/CallView';
+import { apply } from './reducer';
+import { emptyChat, type Chat } from './types';
+
+const ENV = { conversation: 'c1', session: 's1', turn: 1 };
+
+function env(event: UiEvent, extra: Partial<UiEnvelope> = {}): UiEnvelope {
+  return { ...ENV, seq: null, at: 1000, event, ...extra };
+}
+
+function stored(event: UiEvent, seq: number, extra: Partial<UiEnvelope> = {}): UiEnvelope {
+  return env(event, { seq, ...extra });
+}
+
+function call(id: string, name: string): CallView {
+  return { id, name, label: `${name} label`, detail: '', added: null, removed: null, arguments: '{}' };
+}
+
+const started = (extra: Partial<UiEvent> = {}) =>
+  ({ type: 'turn_started', goal: 'Fix it', workspace: '/w', model: 'm1', permission_mode: 'workspace-write', ...extra }) as UiEvent;
+
+const reply = (extra: Record<string, unknown> = {}) =>
+  ({
+    type: 'model_reply',
+    summary: false,
+    text: '',
+    reasoning: null,
+    calls: [],
+    answer: null,
+    elapsed_ms: 1000,
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    reasoning_tokens: 0,
+    ...extra,
+  }) as UiEvent;
+
+const turnOf = (chat: Chat, i = 0) => chat.turns[i];
+
+describe('turn_started', () => {
+  it('creates the turn with its goal, model and start time', () => {
+    const chat = apply(emptyChat('c1'), [env(started(), { at: 1700 })]);
+    expect(chat.turns).toHaveLength(1);
+    expect(turnOf(chat)).toMatchObject({ session: 's1', turn: 1, goal: 'Fix it', model: 'm1', startedAt: 1700 });
+  });
+
+  it('resets a turn it has already seen, so an attach can replay it', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ text: 'old' }), 2),
+      env(started()),
+    ]);
+    expect(chat.turns).toHaveLength(1);
+    expect(turnOf(chat).steps).toEqual([]);
+  });
+});
+
+describe('streamed steps and the reply that replaces them', () => {
+  it('builds live think and text steps, and the reply replaces them with stored ones', () => {
+    const live = apply(emptyChat('c1'), [
+      env(started()),
+      env({ type: 'reasoning_delta', text: 'a' }),
+      env({ type: 'reasoning_delta', text: 'b' }),
+      env({ type: 'text_delta', text: 'x' }),
+    ]);
+    expect(turnOf(live).steps).toEqual([
+      { kind: 'think', text: 'ab', live: true },
+      { kind: 'text', text: 'x', live: true },
+    ]);
+
+    const done = apply(live, [stored(reply({ reasoning: 'ab', text: 'x', elapsed_ms: 2500 }), 2)]);
+    expect(turnOf(done).steps).toEqual([
+      { kind: 'think', text: 'ab', ms: 2500, live: false },
+      { kind: 'text', text: 'x', live: false },
+    ]);
+  });
+
+  it('a reply records its speed and prompt size on the turn', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ elapsed_ms: 2000, prompt_tokens: 300, completion_tokens: 50 }), 2),
+    ]);
+    expect(turnOf(chat).lastCall).toEqual({ tokensPerSecond: 25, promptTokens: 300 });
+  });
+
+  it('a reply with no time gives a speed of zero, not a division by zero', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ elapsed_ms: 0, completion_tokens: 50 }), 2),
+    ]);
+    expect(turnOf(chat).lastCall?.tokensPerSecond).toBe(0);
+  });
+
+  it('a call being drafted shows a drafting row, and the reply replaces it with the real calls', () => {
+    const drafting = apply(emptyChat('c1'), [
+      env(started()),
+      env({ type: 'call_drafted', index: 0, name: 'read_file' }),
+    ]);
+    expect(turnOf(drafting).steps).toEqual([
+      expect.objectContaining({ kind: 'tool', id: 'draft-0', state: 'drafting' }),
+    ]);
+
+    const replied = apply(drafting, [stored(reply({ calls: [call('c1', 'read_file')] }), 2)]);
+    expect(turnOf(replied).steps).toEqual([
+      expect.objectContaining({ kind: 'tool', id: 'c1', state: 'running' }),
+    ]);
+  });
+
+  it('finish is drafted as an answer, not as a row, and its deltas fill the answer', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      env({ type: 'call_drafted', index: 0, name: 'finish' }),
+      env({ type: 'answer_delta', text: 'Hi' }),
+    ]);
+    expect(turnOf(chat).steps).toEqual([]);
+    expect(turnOf(chat)).toMatchObject({ answer: 'Hi', answering: true });
+  });
+
+  it('finish is never a row, in a reply or in its tool events', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('f1', 'finish')], answer: 'Done.' }), 2),
+      stored({ type: 'tool_started', id: 'f1', call: call('f1', 'finish') }, 3),
+      stored({ type: 'tool_done', id: 'f1', ok: true, duration_ms: 1, preview: '', chars: 0, cut: false, facts: { exit_code: null, timed_out: false, tests_total: null, tests_failed: null, results: null } }, 4),
+    ]);
+    expect(turnOf(chat).steps.filter((s) => s.kind === 'tool')).toEqual([]);
+    expect(turnOf(chat)).toMatchObject({ answer: 'Done.', answering: false });
+  });
+
+  it('a reply with a finish answer sets the answer', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ answer: 'Done.' }), 2),
+    ]);
+    expect(turnOf(chat).answer).toBe('Done.');
+  });
+});
+
+describe('tool rows', () => {
+  it('a tool start moves its row to running, and its done event finishes it', () => {
+    const facts = { exit_code: 1, timed_out: false, tests_total: 6, tests_failed: 2, results: null };
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('c1', 'run_tests')] }), 2),
+      stored({ type: 'tool_started', id: 'c1', call: call('c1', 'run_tests') }, 3),
+      stored({ type: 'tool_done', id: 'c1', ok: false, duration_ms: 12, preview: 'boom', chars: 4, cut: false, facts }, 4),
+    ]);
+    expect(turnOf(chat).steps).toEqual([
+      expect.objectContaining({
+        kind: 'tool',
+        id: 'c1',
+        state: 'error',
+        ms: 12,
+        preview: 'boom',
+        chars: 4,
+        cut: false,
+        facts,
+      }),
+    ]);
+  });
+
+  it('a tool start with no row adds one', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored({ type: 'tool_started', id: 'c9', call: call('c9', 'shell') }, 2),
+    ]);
+    expect(turnOf(chat).steps).toEqual([expect.objectContaining({ kind: 'tool', id: 'c9', state: 'running' })]);
+  });
+});
+
+describe('restarted', () => {
+  it('drops the failed attempt: its streamed steps and its answer', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      env({ type: 'text_delta', text: 'bad' }),
+      env({ type: 'answer_delta', text: 'bad answer' }),
+      env({ type: 'restarted' }),
+    ]);
+    expect(turnOf(chat)).toMatchObject({ steps: [], answer: '', answering: false });
+  });
+});
+
+describe('guards', () => {
+  it('a refusal after a finish moves the streamed answer into the guard row and clears the answer', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ answer: 'Done.' }), 2),
+      stored({ type: 'guard', guard: 'verification', action: 'refuse', message: 'Run the tests first.' }, 3),
+    ]);
+    expect(turnOf(chat).answer).toBe('');
+    expect(turnOf(chat).steps).toEqual([
+      { kind: 'guard', guard: 'verification', action: 'refuse', message: 'Run the tests first.', draft: 'Done.' },
+    ]);
+  });
+});
+
+describe('ended', () => {
+  const ended = (extra: Record<string, unknown> = {}) =>
+    ({
+      type: 'ended',
+      status: 'done',
+      answer: 'Done.',
+      elapsed_s: 3.5,
+      tool_calls: 4,
+      guard_refusals: 1,
+      tokens: 900,
+      ...extra,
+    }) as UiEvent;
+
+  it('sets the answer and the end, and drops the last text step when it says the same', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ text: 'Done.' }), 2),
+      stored(ended(), 3),
+    ]);
+    expect(turnOf(chat).answer).toBe('Done.');
+    expect(turnOf(chat).steps.filter((s) => s.kind === 'text')).toEqual([]);
+    expect(turnOf(chat).end).toEqual({ status: 'done', elapsedS: 3.5, toolCalls: 4, guardRefusals: 1, tokens: 900 });
+  });
+
+  it('keeps a last text step that says something else', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ text: 'Checking the file.' }), 2),
+      stored(ended(), 3),
+    ]);
+    expect(turnOf(chat).steps).toEqual([{ kind: 'text', text: 'Checking the file.', live: false }]);
+  });
+
+  it('drops streamed steps that never got a reply, so a failed call leaves none behind', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      env({ type: 'text_delta', text: 'partial' }),
+      stored(ended({ status: 'model_error', answer: 'failed' }), 2),
+    ]);
+    expect(turnOf(chat).steps).toEqual([]);
+    expect(turnOf(chat).end?.status).toBe('model_error');
+  });
+
+  it('a turn with no ended event has no end', () => {
+    const chat = apply(emptyChat('c1'), [env(started()), stored(reply({ text: 'x' }), 2)]);
+    expect(turnOf(chat).end).toBeUndefined();
+  });
+});
+
+describe('approvals', () => {
+  const asked = stored({ type: 'approval_asked', call_id: 'a1', tool: 'shell', command: 'rm -rf x', folder: '/w', covers: null }, 2);
+
+  it('the approval card appears only while the chat is running', () => {
+    const idle = apply(emptyChat('c1'), [env(started()), asked]);
+    expect(idle.approval).toBeUndefined();
+
+    const running = apply({ ...emptyChat('c1'), running: true }, [env(started()), asked]);
+    expect(running.approval).toEqual({ callId: 'a1', tool: 'shell', command: 'rm -rf x', folder: '/w', covers: null });
+  });
+
+  it('an answer to the open question clears the card', () => {
+    const running = apply({ ...emptyChat('c1'), running: true }, [env(started()), asked]);
+    const answered = apply(running, [stored({ type: 'approval_answered', call_id: 'a1', answer: 'once', waited_ms: 10 }, 3)]);
+    expect(answered.approval).toBeUndefined();
+  });
+
+  it('run_closed ends the run, drops the card and records whether the turn was saved', () => {
+    const running = apply({ ...emptyChat('c1'), running: true }, [env(started()), asked]);
+    const closed = apply(running, [env({ type: 'run_closed', saved: true })]);
+    expect(closed).toMatchObject({ running: false, approval: undefined });
+    expect(turnOf(closed).saved).toBe(true);
+  });
+
+  it('run_closed clears a pending message that never started', () => {
+    const pending = { ...emptyChat('c1'), running: true, pending: 'Hello' };
+    expect(apply(pending, [env({ type: 'run_closed', saved: false })]).pending).toBeNull();
+  });
+});
+
+describe('notes and incomplete turns', () => {
+  it('compaction and a budget stop each add a note step', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored({ type: 'compacted', stage: 'trim' }, 2),
+      stored({ type: 'budget', reason: 'deadline' }, 3),
+    ]);
+    expect(turnOf(chat).steps).toEqual([
+      { kind: 'note', text: 'Earlier messages were condensed (trim).' },
+      { kind: 'note', text: 'Stopped by the budget: deadline.' },
+    ]);
+  });
+
+  it('incomplete marks its turn, creating the turn if the store could not give it', () => {
+    const chat = apply(emptyChat('c1'), [env({ type: 'incomplete' }, { session: 's9', turn: 2 })]);
+    expect(chat.turns).toEqual([
+      expect.objectContaining({ session: 's9', turn: 2, incomplete: true }),
+    ]);
+  });
+});
+
+describe('the rest of the chat', () => {
+  it('a finished turn keeps its object when a later turn changes', () => {
+    const first = apply(emptyChat('c1'), [env(started()), stored(reply({ text: 'a' }), 2)]);
+    const second = apply(first, [env(started(), { session: 's2', turn: 2 })]);
+    expect(second.turns[0]).toBe(first.turns[0]);
+  });
+
+  it('an unknown event type changes nothing', () => {
+    const chat = emptyChat('c1');
+    const unknown = { ...env(started()), event: { type: 'from_a_future_build' } } as unknown as UiEnvelope;
+    expect(apply(chat, [unknown])).toBe(chat);
+  });
+});

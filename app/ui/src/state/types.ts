@@ -1,0 +1,77 @@
+// What a chat looks like to the view. The reducer builds it from typed events; nothing here is
+// stored by the app.
+import type { CallView } from '../bindings/CallView';
+import type { Facts } from '../bindings/Facts';
+
+export type ToolState = 'drafting' | 'running' | 'ok' | 'error';
+
+export type Step =
+  | { kind: 'think'; text: string; ms?: number; live: boolean }
+  | { kind: 'text'; text: string; live: boolean }
+  | {
+      kind: 'tool';
+      id: string;
+      call: CallView;
+      state: ToolState;
+      ms?: number;
+      preview?: string;
+      chars?: number;
+      cut?: boolean;
+      facts?: Facts;
+    }
+  | { kind: 'guard'; guard: string; action: string; message: string; draft?: string }
+  | { kind: 'note'; text: string };
+
+/** How a turn ended, from its `ended` event. A turn without one has no `end`. */
+export interface End {
+  status: string;
+  elapsedS: number;
+  toolCalls: number;
+  guardRefusals: number;
+  tokens: number;
+}
+
+export interface Turn {
+  session: string;
+  turn: number;
+  startedAt: number;
+  goal: string;
+  model: string;
+  steps: Step[];
+  answer: string;
+  /** A `finish` call is streaming its answer. */
+  answering: boolean;
+  end?: End;
+  /** Whether the turn's history was saved. Only a live run knows this. */
+  saved?: boolean;
+  lastCall?: { tokensPerSecond: number; promptTokens: number };
+  /** Part of this turn could not be read from the store. */
+  incomplete?: boolean;
+}
+
+export interface Approval {
+  callId: string;
+  tool: string;
+  command: string;
+  folder: string;
+  covers: string | null;
+}
+
+export interface Chat {
+  id: string;
+  turns: Turn[];
+  /** Shown only while the chat is running. */
+  approval?: Approval;
+  running: boolean;
+  unread: boolean;
+  queue: string[];
+  draft: string;
+  /** The message just sent, shown until its turn starts. */
+  pending: string | null;
+  /** The last thing that went wrong when sending or answering. */
+  error: string | null;
+}
+
+export function emptyChat(id: string): Chat {
+  return { id, turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null };
+}
