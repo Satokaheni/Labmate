@@ -1,14 +1,14 @@
 // The input box under the chat: the message, the + and permission pill on the left, the model pill
 // and Send (Stop during a run) on the right. The queue, the notice and the approval card sit around
-// it. The box is not controlled by the store on each key: the draft is written on blur, on send,
-// on a switch of chat, and when an approval card appears.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+// it. The text lives in `useDraft`, and sending in `useSend`; this file wires them to the store.
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { runDefaults } from '../state/helpers';
 import { useBootstrap, useChat, useChatList, useOpenChat } from '../state/hooks';
 import type { Chat } from '../state/types';
 import { ApprovalCard } from './ApprovalCard';
+import { approvalKey } from './approvalKey';
 import { Banner } from './Banner';
 import { FilePicker, type PickerHandle } from './FilePicker';
 import { Meters } from './Meters';
@@ -16,29 +16,31 @@ import { ModePill } from './ModePill';
 import { ModelPill } from './ModelPill';
 import { PlusMenu } from './PlusMenu';
 import { QueueList } from './QueueList';
-import { checkNow, useModelChecks } from './modelChecks';
-import { enterKey, escapeKey, recallKey, sendable } from './keys';
+import { useModelChecks } from './modelChecks';
+import { enterKey, escapeKey, recallKey } from './keys';
+import { useDraft } from './useDraft';
 import { useOpenFresh } from './useOpenFresh';
+import { useSend } from './useSend';
 import styles from './composer.module.css';
 
-/** The file picker: from the + menu ('menu') or from an "@" typed in the box ('typed', from `start`). */
+/** The file picker, open from an "@" typed in the box, from `start` to the caret. */
 interface Picker {
-  mode: 'menu' | 'typed';
   query: string;
   start: number;
-}
-
-/** A notice the box raised itself: a model that did not answer. Retry checks again, then sends. */
-interface Notice {
-  message: string;
 }
 
 const WINDOW_CHECK_MS = 10_000;
 const BLOCKED_NOTE = "This chat's folder is gone, so it can be read but not continued.";
 
-function grow(el: HTMLTextAreaElement) {
-  el.style.height = 'auto';
-  el.style.height = `${el.scrollHeight}px`;
+/** Whether a menu or the picker is open: an Esc then closes it, and does not count toward a stop. */
+function menuIsOpen(): boolean {
+  return Array.from(document.querySelectorAll('[popover]')).some((el) => {
+    try {
+      return el.matches(':popover-open');
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function Composer() {
@@ -59,57 +61,51 @@ export function Composer() {
   const folderLocked = open.kind === 'chat' || (fresh?.pending ?? null) !== null;
   const canSend = (open.kind === 'chat' ? blocked === null : workspace !== '') && defaults.model !== '';
   const key = open.kind === 'chat' ? `chat:${open.id}` : `fresh:${fresh?.token ?? 0}`;
-  const draft = chat?.draft ?? fresh?.draft ?? '';
+  const draftText = chat?.draft ?? fresh?.draft ?? '';
   const running = chat?.running ?? false;
   const approval = running ? chat?.approval : undefined;
   const queue = chat?.queue ?? [];
-  const lastCall = chat?.turns.slice().reverse().find((t) => t.lastCall)?.lastCall;
+  const lastTurn = chat?.turns.slice().reverse().find((t) => t.lastCall);
+  const lastCall = lastTurn?.lastCall;
+  // The meter reads the window of the model that made the last call, not the selected one.
+  const lastWindow = models.find((m) => m.name === lastTurn?.model)?.context_window ?? 0;
   const storeError = chat?.error ?? fresh?.error ?? null;
 
-  const textRef = useRef<HTMLTextAreaElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
+  const draft = useDraft(key, draftText, store);
+  const { submit, checking, notice, setNotice, lastSent } = useSend({
+    api,
+    store,
+    draft,
+    model: defaults.model,
+    canSend,
+    running,
+  });
   const pickerRef = useRef<PickerHandle>(null);
-  const synced = useRef({ key: '', draft: '' });
-  const lastSent = useRef<string | null>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const escAt = useRef<number | null>(null);
   const lastCheck = useRef(0);
-  const [hasText, setHasText] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [notice, setNotice] = useState<Notice | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [picker, setPicker] = useState<Picker | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const { checks, checkOne, checkAll } = useModelChecks();
-
-  // Writes what the box shows into the store, when it differs from what the store has.
-  const flush = () => {
-    const el = textRef.current;
-    if (!el || el.value === synced.current.draft) return;
-    synced.current = { key, draft: el.value };
-    store.setDraft(el.value);
-  };
-
-  // Shows the store's draft when the chat changes, or when the store's draft changes under the box
-  // (a failed send gives its text back). Text typed since the last write stays, after the text back.
-  useLayoutEffect(() => {
-    const el = textRef.current;
-    if (!el) return;
-    const prev = synced.current;
-    if (prev.key !== key) {
-      el.value = draft;
-    } else if (draft !== prev.draft && el.value !== draft) {
-      const typed = el.value;
-      el.value = typed.trim() === '' || typed === prev.draft ? draft : `${draft}\n\n${typed}`;
-    }
-    synced.current = { key, draft };
-    grow(el);
-    setHasText(el.value.trim() !== '');
-  }, [key, draft]);
-
-  // An approval card replaces the box: the draft is written before it hides.
-  useLayoutEffect(() => {
-    if (approval) flush();
+  const live = useRef({ running, store });
+  useEffect(() => {
+    live.current = { running, store };
   });
+
+  // Esc twice stops a live run wherever focus is in the window. A key held down is one press; Esc
+  // that closes a menu or the picker is not counted.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.repeat || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (!live.current.running || menuIsOpen()) return;
+      const step = escapeKey(escAt.current, Date.now());
+      escAt.current = step.at;
+      if (step.stop) void live.current.store.stop();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const checkChosen = useCallback(() => {
     if (!defaults.model) return;
@@ -126,44 +122,80 @@ export function Composer() {
     return () => window.removeEventListener('focus', onFocus);
   }, [checkChosen]);
 
-  const focusBox = () => textRef.current?.focus();
+  // An approval card replaces the box: the text is written before the box hides.
+  useEffect(() => {
+    if (approval) draft.flush();
+  });
 
-  const clearBox = () => {
-    const el = textRef.current;
-    if (el) {
-      el.value = '';
-      grow(el);
+  const focusBox = () => draft.textRef.current?.focus();
+
+  const closePicker = () => setPicker(null);
+
+  const pick = (path: string) => {
+    const el = draft.textRef.current;
+    if (!el || !picker) return;
+    const caret = el.selectionStart;
+    // The caret moved before the "@": the word is no longer the one the picker was opened for.
+    if (caret < picker.start || el.value[picker.start] !== '@') {
+      setPicker(null);
+      return;
     }
-    synced.current = { key, draft: '' };
-    setHasText(false);
+    const token = /\s/.test(path) ? `"${path}"` : path;
+    const insert = `@${token} `;
+    el.value = el.value.slice(0, picker.start) + insert + el.value.slice(caret);
+    const at = picker.start + insert.length;
+    el.setSelectionRange(at, at);
+    draft.changed();
+    setPicker(null);
+    el.focus();
   };
 
-  // Sends the box's text: a run takes it as the next message; otherwise the model is checked first,
-  // and a model that does not answer keeps the text in the box with the reason.
-  const submit = async () => {
-    const el = textRef.current;
+  // "Mention a file" puts an "@" at the caret and opens the same picker as typing one.
+  const mention = () => {
+    setPlusOpen(false);
+    const el = draft.textRef.current;
     if (!el) return;
-    const text = el.value;
-    if (!sendable(text)) return;
-    if (running) {
-      clearBox();
-      lastSent.current = text;
-      store.queueText(text);
+    const at = el.selectionStart;
+    el.setRangeText('@', at, at, 'end');
+    draft.changed();
+    setPicker({ query: '', start: at });
+    el.focus();
+  };
+
+  const chooseFolder = async () => {
+    setPlusOpen(false);
+    const path = await api.chooseFolder();
+    if (!path) return;
+    draft.flush();
+    store.newChat(path);
+  };
+
+  const search = useCallback((query: string) => api.searchFiles(workspace, query), [api, workspace]);
+
+  const onInput = () => {
+    const el = draft.textRef.current;
+    if (!el) return;
+    draft.changed();
+    const caret = el.selectionStart;
+    const m = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, caret));
+    if (m) setPicker({ query: m[2], start: caret - m[2].length - 1 });
+    else if (picker) setPicker(null);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // An input method's keys are its own: nothing here, not even the picker, may use them.
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
+    const el = e.currentTarget;
+    if (picker && pickerRef.current?.key(e)) return;
+    if (recallKey({ key: e.key, isComposing: false }, el.value) && lastSent.current !== null) {
+      e.preventDefault();
+      draft.setText(lastSent.current);
       return;
     }
-    if (!canSend || checking) return;
-    setChecking(true);
-    const result = await checkNow(api, defaults.model);
-    setChecking(false);
-    if (!result.answers) {
-      setNotice({ message: result.detail });
-      return;
+    if (enterKey({ key: e.key, shiftKey: e.shiftKey, isComposing: false, keyCode: e.keyCode }, el.value) === 'send') {
+      e.preventDefault();
+      void submit();
     }
-    setNotice(null);
-    lastSent.current = text;
-    clearBox();
-    store.setDraft('');
-    await store.send(text);
   };
 
   const shownError = storeError !== null && storeError !== dismissed ? storeError : null;
@@ -175,77 +207,6 @@ export function Composer() {
         ? { message: blocked, onRetry: undefined, onClose: undefined }
         : null;
 
-  const closePicker = () => {
-    const menu = picker?.mode === 'menu';
-    setPicker(null);
-    if (menu) focusBox();
-  };
-
-  const pick = (path: string) => {
-    const el = textRef.current;
-    if (!el || !picker) return;
-    const caret = el.selectionStart;
-    const start = picker.mode === 'typed' ? picker.start : caret;
-    const insert = `@${path} `;
-    el.value = el.value.slice(0, start) + insert + el.value.slice(caret);
-    const at = start + insert.length;
-    el.setSelectionRange(at, at);
-    grow(el);
-    setHasText(true);
-    setPicker(null);
-    el.focus();
-  };
-
-  const mention = () => {
-    setPlusOpen(false);
-    const el = textRef.current;
-    setPicker({ mode: 'menu', query: '', start: el?.selectionStart ?? 0 });
-  };
-
-  const chooseFolder = async () => {
-    setPlusOpen(false);
-    const path = await api.chooseFolder();
-    if (!path) return;
-    flush();
-    store.newChat(path);
-  };
-
-  const search = useCallback((query: string) => api.searchFiles(workspace, query), [api, workspace]);
-
-  const onInput = () => {
-    const el = textRef.current;
-    if (!el) return;
-    grow(el);
-    setHasText(el.value.trim() !== '');
-    const caret = el.selectionStart;
-    const m = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, caret));
-    if (m) setPicker({ mode: 'typed', query: m[2], start: caret - m[2].length - 1 });
-    else if (picker?.mode === 'typed') setPicker(null);
-  };
-
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    const el = e.currentTarget;
-    if (picker?.mode === 'typed' && pickerRef.current?.key(e)) return;
-    if (e.key === 'Escape') {
-      if (!running) return;
-      const step = escapeKey(escAt.current, Date.now());
-      escAt.current = step.at;
-      if (step.stop) void store.stop();
-      return;
-    }
-    if (recallKey({ key: e.key, isComposing: e.nativeEvent.isComposing }, el.value) && lastSent.current !== null) {
-      e.preventDefault();
-      el.value = lastSent.current;
-      grow(el);
-      setHasText(true);
-      return;
-    }
-    if (enterKey({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode }, el.value) === 'send') {
-      e.preventDefault();
-      void submit();
-    }
-  };
-
   const openModels = () => {
     lastCheck.current = Date.now();
     checkAll(models.map((m) => m.name));
@@ -256,22 +217,27 @@ export function Composer() {
       {banner && <Banner message={banner.message} onRetry={banner.onRetry} onClose={banner.onClose} />}
       {queue.length > 0 && <QueueList queue={queue} onRemove={(i) => store.removeQueued(i)} />}
       {approval && (
-        <ApprovalCard approval={approval} onAnswer={(answer) => store.answer(approval.callId, answer)} onStop={() => void store.stop()} />
+        <ApprovalCard
+          key={approvalKey(approval)}
+          approval={approval}
+          onAnswer={(answer) => store.answer(approval.callId, answer)}
+          onStop={() => void store.stop()}
+        />
       )}
       <div ref={cardRef} className={styles.card} hidden={approval !== undefined}>
-        {!canSend && open.kind === 'fresh' && (
+        {!canSend && open.kind === 'fresh' && workspace === '' && (
           <button type="button" className={styles.folder} onClick={() => void chooseFolder()}>
             Choose a folder to work in
           </button>
         )}
         <textarea
-          ref={textRef}
+          ref={draft.textRef}
           className={styles.text}
           aria-label="Message Labmate"
           placeholder="Ask Labmate, or give it a goal…"
           rows={1}
           onInput={onInput}
-          onBlur={flush}
+          onBlur={draft.flush}
           onKeyDown={onKeyDown}
         />
         <div className={styles.row}>
@@ -283,35 +249,33 @@ export function Composer() {
             onMention={mention}
             onChooseFolder={() => void chooseFolder()}
             onClose={() => setPlusOpen(false)}
+            returnFocus={focusBox}
           />
-          <ModePill
-            mode={defaults.mode}
-            running={running}
-            onChoose={(m) => void store.saveSettings({ mode: m })}
-            onDone={focusBox}
-          />
+          <ModePill mode={defaults.mode} running={running} onChoose={(m) => void store.saveSettings({ mode: m })} onDone={focusBox} />
           <span className={styles.spacer} />
           <ModelPill
             models={models}
             current={defaults.model}
             budget={defaults.turn_budget}
             canSetBudget={selected?.can_set_budget ?? false}
+            running={running}
             checks={checks}
             onOpen={openModels}
             onChoose={(name) => void store.saveSettings({ model: name })}
             onBudget={(b) => void store.saveSettings({ turn_budget: b })}
             onDone={focusBox}
           />
-          {running && !hasText ? (
+          {running && (
             <button type="button" className={styles.stopButton} aria-label="Stop" onClick={() => void store.stop()}>
               ■
             </button>
-          ) : (
+          )}
+          {(!running || draft.hasText) && (
             <button
               type="button"
               className={styles.send}
               aria-label="Send"
-              disabled={!hasText || checking || (!running && !canSend)}
+              disabled={!draft.hasText || checking || (!running && !canSend)}
               onClick={() => void submit()}
             >
               ↑
@@ -319,14 +283,13 @@ export function Composer() {
           )}
         </div>
       </div>
-      <Meters lastCall={lastCall} contextWindow={selected?.context_window ?? 0} />
+      <Meters lastCall={lastCall} contextWindow={lastWindow} />
       <FilePicker
         ref={pickerRef}
         open={picker !== null}
         anchor={cardRef.current}
         query={picker?.query ?? ''}
         search={search}
-        focusList={picker?.mode === 'menu'}
         onPick={pick}
         onClose={closePicker}
       />

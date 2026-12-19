@@ -11,6 +11,7 @@ function pill(over: Partial<Parameters<typeof ModelPill>[0]> = {}) {
   const props = {
     models: MODELS,
     current: 'qwen38-27b',
+    running: false,
     budget: null,
     canSetBudget: true,
     checks: {},
@@ -77,8 +78,10 @@ describe('ModelPill', () => {
     fireEvent.click(screen.getByRole('button', { name: 'qwen38-27b · think 128' }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: '512' }));
     expect(props.onBudget).toHaveBeenCalledWith(512);
+    fireEvent.click(screen.getByRole('button', { name: 'qwen38-27b · think 128' }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Default' }));
     expect(props.onBudget).toHaveBeenCalledWith(null);
+    fireEvent.click(screen.getByRole('button', { name: 'qwen38-27b · think 128' }));
     expect(screen.getByRole('menuitemradio', { name: '0' })).toBeTruthy();
     expect(screen.getByRole('menuitemradio', { name: '128' }).getAttribute('aria-checked')).toBe('true');
   });

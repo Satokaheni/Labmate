@@ -15,7 +15,7 @@
   box-shadow: var(--shadow-soft);
   margin: 0 auto;
   padding: 12px 14px 10px;
-  width: min(632px, calc(100% - 48px));
+  width: min(712px, calc(100% - 48px));
 }
 
 .card[hidden] {
@@ -28,7 +28,8 @@
   color: var(--text);
   font: inherit;
   line-height: var(--leading-body);
-  max-height: calc(14 * var(--leading-body));
+  /* 14 lines, but never so tall that the chat above is squeezed out of a short window. */
+  max-height: min(calc(14 * var(--leading-body)), 35vh);
   min-height: var(--leading-body);
   outline: none;
   overflow-y: auto;
@@ -151,7 +152,7 @@
   gap: 12px;
   margin: 0 auto;
   padding: 0 10px;
-  width: min(632px, calc(100% - 48px));
+  width: min(712px, calc(100% - 48px));
 }
 
 .meters [data-warn='true'] {

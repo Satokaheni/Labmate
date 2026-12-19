@@ -7,7 +7,7 @@
   list-style: none;
   margin: 0 auto;
   padding: 0;
-  width: min(632px, calc(100% - 48px));
+  width: min(712px, calc(100% - 48px));
 }
 
 .queueRow {
@@ -55,7 +55,7 @@
   gap: 10px;
   margin: 0 auto;
   padding: 6px 8px 6px 12px;
-  width: min(632px, calc(100% - 48px));
+  width: min(712px, calc(100% - 48px));
 }
 
 .bannerText {
@@ -81,7 +81,13 @@
   box-shadow: var(--shadow-soft);
   margin: 0 auto;
   padding: 12px 14px 10px;
-  width: min(632px, calc(100% - 48px));
+  width: min(712px, calc(100% - 48px));
+}
+
+.kind {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  margin: 0;
 }
 
 .approvalTitle {
@@ -89,6 +95,7 @@
   margin: 0 0 6px;
 }
 
+/* Half a line of the cut-off text shows, so the reader sees there is more. */
 .command {
   background: var(--code);
   border-radius: var(--radius-row);
@@ -96,15 +103,33 @@
   font-size: var(--text-code);
   line-height: var(--leading-code);
   margin: 0;
-  max-height: calc(12 * var(--leading-code) + 8px);
+  max-height: min(calc(12.5 * var(--leading-code) + 8px), 24vh);
   overflow: auto;
   overflow-wrap: anywhere;
   padding: 4px 8px;
   white-space: pre-wrap;
 }
 
+.hint {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  margin: 4px 0 0;
+}
+
+.warnLine {
+  color: var(--warn);
+  font-size: var(--text-meta);
+  margin: 4px 0 0;
+}
+
+.isolated {
+  unicode-bidi: isolate;
+  font-style: normal;
+}
+
 .folderLine {
   color: var(--text-3);
+  margin: 6px 0 0;
 }
 
 .answers {
@@ -117,22 +142,25 @@
 
 .button,
 .buttonPrimary {
-  background: var(--hover);
+  align-items: flex-start;
   border: 0;
   border-radius: var(--radius-button);
-  color: var(--text);
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
   font: inherit;
   padding: 6px 12px;
+  text-align: left;
+}
+
+.button {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .buttonPrimary {
-  align-items: flex-start;
   background: var(--accent);
   color: var(--bg);
-  display: flex;
-  flex-direction: column;
-  text-align: left;
 }
 
 .scope {

@@ -1,8 +1,39 @@
 // A menu is a native popover: the browser draws it on top, closes it on Esc and on an outside
-// click, and the menu says so with a toggle. Arrow keys move between its items.
-import { useLayoutEffect, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+// click, and reports the close as a toggle. Arrow keys move between its items. Focus goes back to
+// the box after every close except an outside click, which the user made on the page itself.
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { moveFocus } from './menuFocus';
 import styles from './composer.module.css';
+
+/** Time of the last press on the page; a close that follows one closed by an outside click. */
+let lastPointerAt = 0;
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', () => (lastPointerAt = Date.now()), true);
+}
+const OUTSIDE_MS = 150;
+
+/** Room kept between a menu and the window's edges. */
+const EDGE = 8;
+
+interface Place {
+  bottom: number;
+  maxHeight: number;
+  left?: number;
+  right?: number;
+}
+
+/**
+ * Above the anchor, inside the window. Lined up with the anchor's right edge, or its left edge
+ * for `align: 'left'`. Its height is limited to the room above the anchor.
+ */
+function placeAbove(anchor: HTMLElement | null, align: 'left' | 'right'): Place {
+  if (!anchor) return { bottom: EDGE, maxHeight: 240, right: EDGE };
+  const r = anchor.getBoundingClientRect();
+  const bottom = window.innerHeight - r.top + 6;
+  const maxHeight = Math.max(96, r.top - 6 - EDGE);
+  if (align === 'left') return { bottom, maxHeight, left: Math.max(EDGE, r.left) };
+  return { bottom, maxHeight, right: Math.max(EDGE, window.innerWidth - r.right) };
+}
 
 interface MenuProps {
   /** The element the menu opens beside. Its place is read when the menu opens. */
@@ -11,24 +42,20 @@ interface MenuProps {
   role?: 'menu' | 'listbox';
   /** Puts focus on the first item when the menu opens. */
   focusFirst?: boolean;
-  /** Called when the browser closes the menu itself (Esc, an outside click). */
+  align?: 'left' | 'right';
+  /** Called when the menu closes, by Esc or by the browser. */
   onClose: () => void;
+  /** Where focus goes after a close that was not an outside click. */
+  returnFocus?: () => void;
   children: ReactNode;
 }
 
-/** Above the anchor, its right edge lined up with the anchor's. Read once, so the menu does not follow a moving card. */
-function placeAbove(anchor: HTMLElement | null): { right: number; bottom: number } {
-  if (!anchor) return { right: 8, bottom: 8 };
-  const r = anchor.getBoundingClientRect();
-  return { right: Math.max(8, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 6 };
-}
-
-export function Menu({ anchor, label, role = 'menu', focusFirst = true, onClose, children }: MenuProps) {
+export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 'right', onClose, returnFocus, children }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const [placed] = useState(() => placeAbove(anchor));
-  const close = useRef(onClose);
+  const [placed] = useState(() => placeAbove(anchor, align));
+  const callbacks = useRef({ onClose, returnFocus });
   useEffect(() => {
-    close.current = onClose;
+    callbacks.current = { onClose, returnFocus };
   });
 
   useLayoutEffect(() => {
@@ -47,7 +74,10 @@ export function Menu({ anchor, label, role = 'menu', focusFirst = true, onClose,
     const el = ref.current;
     if (!el) return;
     const onToggle = (e: Event) => {
-      if ((e as Event & { newState?: string }).newState === 'closed') close.current();
+      if ((e as Event & { newState?: string }).newState !== 'closed') return;
+      const outside = Date.now() - lastPointerAt < OUTSIDE_MS;
+      callbacks.current.onClose();
+      if (!outside) callbacks.current.returnFocus?.();
     };
     el.addEventListener('toggle', onToggle);
     return () => el.removeEventListener('toggle', onToggle);
@@ -55,10 +85,11 @@ export function Menu({ anchor, label, role = 'menu', focusFirst = true, onClose,
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
-      // Esc that closes a menu is not a press of Esc for the run; the box never hears it.
+      // Esc that closes a menu is not a press of Esc for the run: it stops here.
       e.stopPropagation();
       e.preventDefault();
-      close.current();
+      callbacks.current.onClose();
+      callbacks.current.returnFocus?.();
       return;
     }
     if (ref.current && moveFocus(ref.current, e.key)) e.preventDefault();
@@ -71,7 +102,7 @@ export function Menu({ anchor, label, role = 'menu', focusFirst = true, onClose,
       role={role}
       aria-label={label}
       className={styles.menu}
-      style={placed}
+      style={{ bottom: placed.bottom, left: placed.left, right: placed.right, maxHeight: placed.maxHeight }}
       onKeyDown={onKeyDown}
     >
       {children}

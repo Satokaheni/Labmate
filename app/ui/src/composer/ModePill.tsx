@@ -41,7 +41,7 @@ export function ModePill({ mode, running, onChoose, onDone }: ModePillProps) {
         {label} <span aria-hidden="true">▾</span>
       </button>
       {open && (
-        <Menu anchor={anchor.current} label="Permission" onClose={() => setOpen(false)}>
+        <Menu anchor={anchor.current} label="Permission" onClose={() => setOpen(false)} returnFocus={onDone}>
           {MODES.map((m) => (
             <button
               key={m.mode}

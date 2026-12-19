@@ -12,6 +12,7 @@ interface ModelPillProps {
   current: string;
   budget: number | null;
   canSetBudget: boolean;
+  running: boolean;
   checks: Record<string, Check>;
   onOpen: () => void;
   onChoose: (name: string) => void;
@@ -37,7 +38,7 @@ function detailOf(check: Check | undefined): string {
   return check.status === 'checking' ? 'Checking…' : check.detail;
 }
 
-export function ModelPill({ models, current, budget, canSetBudget, checks, onOpen, onChoose, onBudget, onDone }: ModelPillProps) {
+export function ModelPill({ models, current, budget, canSetBudget, running, checks, onOpen, onChoose, onBudget, onDone }: ModelPillProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const label = modelPillText(current, budget, canSetBudget);
@@ -57,7 +58,7 @@ export function ModelPill({ models, current, budget, canSetBudget, checks, onOpe
         {label} <span aria-hidden="true">▾</span>
       </button>
       {open && (
-        <Menu anchor={anchor.current} label="Model" onClose={() => setOpen(false)}>
+        <Menu anchor={anchor.current} label="Model" onClose={() => setOpen(false)} returnFocus={onDone}>
           {models.map((m) => {
             const check = checks[m.name];
             return (
@@ -81,6 +82,7 @@ export function ModelPill({ models, current, budget, canSetBudget, checks, onOpe
               </button>
             );
           })}
+          {running && <p className={styles.note}>Applies to your next message</p>}
           {canSetBudget && (
             <div role="group" aria-label="Thinking" className={styles.group}>
               <span className={styles.groupLabel}>Thinking</span>
@@ -91,7 +93,11 @@ export function ModelPill({ models, current, budget, canSetBudget, checks, onOpe
                   role="menuitemradio"
                   aria-checked={budget === b.value}
                   className={styles.item}
-                  onClick={() => onBudget(b.value)}
+                  onClick={() => {
+                    setOpen(false);
+                    onBudget(b.value);
+                    onDone?.();
+                  }}
                 >
                   {b.label}
                 </button>

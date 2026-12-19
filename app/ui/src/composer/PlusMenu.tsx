@@ -12,9 +12,10 @@ interface PlusMenuProps {
   onMention: () => void;
   onChooseFolder: () => void;
   onClose: () => void;
+  returnFocus?: () => void;
 }
 
-export function PlusMenu({ open, onOpen, canMention, folderLocked, onMention, onChooseFolder, onClose }: PlusMenuProps) {
+export function PlusMenu({ open, onOpen, canMention, folderLocked, onMention, onChooseFolder, onClose, returnFocus }: PlusMenuProps) {
   const anchor = useRef<HTMLButtonElement>(null);
   return (
     <>
@@ -30,7 +31,7 @@ export function PlusMenu({ open, onOpen, canMention, folderLocked, onMention, on
         +
       </button>
       {open && (
-        <Menu anchor={anchor.current} label="Add to message" onClose={onClose}>
+        <Menu anchor={anchor.current} label="Add to message" align="left" onClose={onClose} returnFocus={returnFocus}>
           <button type="button" role="menuitem" className={styles.item} disabled={!canMention} onClick={onMention}>
             Mention a file
           </button>
