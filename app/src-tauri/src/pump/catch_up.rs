@@ -27,10 +27,7 @@ impl Pump {
         for stored in std::mem::take(&mut self.held) {
             self.take(RunEvent::Stored(stored));
         }
-        // The replay may have started a reply again; a delta dropped before it still leaves a hole.
-        if hole {
-            self.gap = true;
-        }
+        self.keep_hole(hole);
     }
 
     /// Feeds the stored events after `last_seq` through the mapper, in order. `lost` is true when
@@ -50,9 +47,11 @@ impl Pump {
                     }
                     // The turn has no session in the store, so nothing was written: what was held
                     // while the store was unreadable is all there is, and it goes out in order.
+                    let hole = std::mem::take(&mut self.dropped_delta);
                     for stored in std::mem::take(&mut self.held) {
                         self.take(RunEvent::Stored(stored));
                     }
+                    self.keep_hole(hole);
                     return;
                 }
                 Err(e) => return self.owe(e),
@@ -68,6 +67,7 @@ impl Pump {
                 // Events whose write failed have no seq and are not in the store. Each goes out
                 // after the stored rows that came before it and before those that came after, so
                 // a question that was not saved still comes before its saved answer.
+                let hole = std::mem::take(&mut self.dropped_delta);
                 let held = std::mem::take(&mut self.held);
                 for (i, stored) in held.iter().enumerate() {
                     if stored.seq.is_some() {
@@ -78,8 +78,18 @@ impl Pump {
                     self.take(RunEvent::Stored(stored.clone()));
                 }
                 self.feed(&session, &timeline.events, i64::MAX);
+                self.keep_hole(hole);
             }
             Err(e) => self.owe(e),
+        }
+    }
+
+    /// Words were dropped while a stored event was missing. The replay may have started a reply
+    /// again, which clears `gap`, so a hole before it is marked again: the rest of that reply
+    /// would show without its start.
+    fn keep_hole(&mut self, hole: bool) {
+        if hole {
+            self.gap = true;
         }
     }
 

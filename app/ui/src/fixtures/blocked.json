@@ -87,13 +87,7 @@
       "preview": "     1\tpub fn total(v: &[i64]) -> i64 {\n     2\t    v.iter().sum()\n     3\t}",
       "chars": 74,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {

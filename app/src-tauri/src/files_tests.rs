@@ -111,8 +111,9 @@ fn symlinks_are_not_followed() {
 fn a_gitignore_in_a_parent_folder_does_not_hide_the_workspace() {
     let root = tree(&["ws/a.txt"]);
     fs::write(root.path().join(".gitignore"), "*\n").unwrap();
-    // Inside a repo, so the first walk finds nothing and the second has to run.
-    fs::create_dir(root.path().join("ws/.git")).unwrap();
+    // The repo is the parent, so its `*` applies to the first walk, which finds nothing, and the
+    // second walk has to run. A `.git` in `ws` itself would stop the parent rules at `ws`.
+    fs::create_dir(root.path().join(".git")).unwrap();
     assert_eq!(search(&root.path().join("ws"), ""), vec!["a.txt"]);
 }
 
@@ -217,4 +218,13 @@ fn a_repo_root_target_rule_applies_whether_git_is_a_folder_or_a_file() {
         let hits = search(&dir.path().join("app/src-tauri"), "");
         assert_eq!(hits, vec!["src/main.rs"], "git as file: {git_is_file}");
     }
+}
+
+#[test]
+fn the_two_walks_share_one_total_time() {
+    let (first, second) = (Duration::from_millis(300), Duration::from_millis(700));
+    let total = first + second;
+    assert_eq!(walk_times(first, second), [(first, total), (total, total)]);
+    let none = Duration::ZERO;
+    assert_eq!(walk_times(none, second), [(none, second), (second, second)]);
 }

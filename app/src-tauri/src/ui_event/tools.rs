@@ -70,12 +70,12 @@ fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, Stri
     (label.to_string(), clip(&detail, DETAIL_CAP))
 }
 
-/// A shell command's first line. When more non-blank lines follow, ` …` is added, so a script
-/// does not look like a one-line command. The result is at most `DETAIL_CAP` characters.
+/// A shell command's first non-blank line. When more non-blank lines follow, ` …` is added, so a
+/// script does not look like a one-line command. The result is at most `DETAIL_CAP` characters.
 fn shell_detail(command: &str) -> String {
-    let mut lines = command.lines();
+    let mut lines = command.lines().filter(|line| !line.trim().is_empty());
     let first = lines.next().unwrap_or("");
-    let more = lines.any(|line| !line.trim().is_empty());
+    let more = lines.next().is_some();
     if more {
         format!("{} …", clip(first, DETAIL_CAP - 2))
     } else {
@@ -132,8 +132,18 @@ pub fn covers(tool: &str, command: &str) -> Option<String> {
     Some(distinct.join(", "))
 }
 
+/// What the harness writes as the result of a call it cut off at the run's deadline. That result
+/// has no metadata, but the call did run.
+const DEADLINE_RESULT: &str = "interrupted: the run deadline passed";
+
 /// The numbers a tool reported in its result metadata, read only for the tools that report them.
-pub fn facts(name: &str, meta: &Value) -> Facts {
+/// `None` when the harness gave no metadata: the call was refused, cancelled while its question
+/// was open, had bad arguments or named no tool, so it never ran. The one exception is a call cut
+/// off by the run's deadline, which has no metadata either but did run.
+pub fn facts(name: &str, meta: &Value, is_error: bool, content: &str) -> Option<Facts> {
+    if meta.is_null() {
+        return (is_error && content == DEADLINE_RESULT).then(Facts::default);
+    }
     let mut facts = Facts::default();
     match name {
         "shell" => {
@@ -152,5 +162,5 @@ pub fn facts(name: &str, meta: &Value) -> Facts {
         "web_search" => facts.results = opt_u32(meta, "results"),
         _ => {}
     }
-    facts
+    Some(facts)
 }

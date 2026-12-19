@@ -204,8 +204,8 @@ impl Pump {
                     return;
                 }
                 // While a catch-up is owed, a stored event waits, whether or not it has a seq. A
-                // catch-up reads the stored ones in order and sends the rest after them; giving
-                // up plays them all through in arrival order.
+                // catch-up sends the stored ones in order and puts each one without a seq between
+                // the stored rows around it; giving up plays them all through in arrival order.
                 if self.owed {
                     if let RunEvent::Stored(stored) = event {
                         self.held.push(stored);

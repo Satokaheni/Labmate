@@ -96,13 +96,7 @@
       "preview": "     1\tdef factorial(n):\n     2\t    \"\"\"Return n! (product of 1..n). 0! == 1.\"\"\"\n     3\t    result = 1\n     4\t    for i in range(1, n):          # bug: excludes n\n     5\t        result *= i\n     6\t    return result",
       "chars": 213,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -139,13 +133,7 @@
       "preview": "ab_buggy.py\nab_factorial.py\nab_multi.py\nab_off.py",
       "chars": 49,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -222,13 +210,7 @@
       "preview": "wrote 883 bytes to test_ab_factorial.py",
       "chars": 39,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -388,13 +370,7 @@
       "preview": "replaced 1 occurrence in ab_factorial.py (171 chars -> 342 chars)",
       "chars": 65,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -554,13 +530,7 @@
       "preview": "old_string and new_string are identical; nothing to change",
       "chars": 58,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -720,13 +690,7 @@
       "preview": "replaced 1 occurrence in test_ab_factorial.py (191 chars -> 236 chars)",
       "chars": 70,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -886,13 +850,7 @@
       "preview": "finished",
       "chars": 8,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {

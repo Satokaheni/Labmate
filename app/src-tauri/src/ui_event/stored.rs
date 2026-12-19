@@ -116,7 +116,12 @@ fn tool_done(payload: &Value) -> UiEvent {
         preview,
         chars,
         cut,
-        facts: facts(&str_of(payload, "name"), meta),
+        facts: facts(
+            &str_of(payload, "name"),
+            meta,
+            bool_of(payload, "is_error"),
+            &content,
+        ),
     }
 }
 

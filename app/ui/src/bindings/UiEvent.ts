@@ -10,7 +10,13 @@ answer: string | null, elapsed_ms: number, prompt_tokens: number, completion_tok
 /**
  * Length of the full result, which `preview` may cut short.
  */
-chars: number, cut: boolean, facts: Facts, } | { "type": "guard", guard: string, action: string, message: string, } | { "type": "approval_asked", call_id: string, tool: string, command: string, folder: string,
+chars: number, cut: boolean,
+/**
+ * What the tool reported. Missing when the harness gave no metadata, which for a command
+ * is a call that never ran (refused, cancelled before it ran, bad arguments, unknown
+ * tool). A call cut short while it ran has facts, with nothing filled in.
+ */
+facts: Facts | null, } | { "type": "guard", guard: string, action: string, message: string, } | { "type": "approval_asked", call_id: string, tool: string, command: string, folder: string,
 /**
  * What "Always allow" would cover: a tool's name, or a shell command's first words.
  * `None` means only this exact command.

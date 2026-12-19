@@ -87,13 +87,7 @@
       "preview": "ab_buggy.py\nab_factorial.py\nab_multi.py\nab_off.py",
       "chars": 49,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {

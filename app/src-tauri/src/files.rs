@@ -3,8 +3,7 @@
 //! hidden files are skipped. Symlinks are not followed. Inside a git repo, the `.gitignore` files
 //! of the folders above the workspace apply too, as git's do. If the first walk finds nothing,
 //! a second walk reads the workspace's own `.gitignore` only, so a parent ignore that hides the
-//! whole workspace cannot leave the picker empty. A workspace without its own `.git`, inside a
-//! repo that ignores `*`, shows what git would show.
+//! whole workspace cannot leave the picker empty.
 
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -32,8 +31,8 @@ pub fn search(workspace: &Path, query: &str) -> Vec<String> {
 /// `.gitignore` files, so a parent ignore that hides the whole workspace cannot leave the picker
 /// empty. `search` gives `first` and `second` half of the second each.
 ///
-/// A workspace without its own `.git`, inside a repo that ignores `*`, shows what git would
-/// show. That is intended, and the second walk does not change it.
+/// If the workspace has no `.git` of its own and a `!` rule brings back some files, only those
+/// are shown, as in git: the first walk found something, so the second doesn't run.
 pub fn search_limited(
     workspace: &Path,
     query: &str,
@@ -48,10 +47,10 @@ pub fn search_limited(
     let real = real.as_deref().unwrap_or(workspace);
     let in_repo = real.ancestors().any(|p| p.join(".git").exists());
     let start = Instant::now();
-    let total = first + second;
-    let mut files = walk(workspace, entries, start, first, total, in_repo);
+    let [(give_up, total), (again, _)] = walk_times(first, second);
+    let mut files = walk(workspace, entries, start, give_up, total, in_repo);
     if files.is_empty() {
-        files = walk(workspace, entries, start, total, total, false);
+        files = walk(workspace, entries, start, again, total, false);
     }
     if query.trim().is_empty() {
         let mut dated: Vec<(SystemTime, String)> = files;
@@ -101,6 +100,13 @@ fn in_order(query: &[char], text: &str) -> bool {
         }
     }
     next.is_none()
+}
+
+/// The `(give_up, total)` times of the two walks. Both count from one start: the first may give
+/// up after `first` if it has found nothing, and both end `first + second` after the start.
+fn walk_times(first: Duration, second: Duration) -> [(Duration, Duration); 2] {
+    let total = first + second;
+    [(first, total), (total, total)]
 }
 
 /// Whether a walk stops now. Past `give_up` it stops only while it has found nothing; past

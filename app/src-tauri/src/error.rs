@@ -93,7 +93,7 @@ pub(crate) fn from_resume(e: ResumeError, store: &Path) -> AppError {
 /// A setup failure. A store failure during setup is reported as the store's, not as setup's.
 pub(crate) fn from_setup(e: &SetupError, store: &Path) -> AppError {
     let text = e.to_string();
-    if text.contains("is newer than this labmate understands") {
+    if !is_config_text(&text) && text.contains("is newer than this labmate understands") {
         eprintln!("store error during setup: {text}");
         return AppError::NewerStore;
     }
@@ -122,7 +122,8 @@ pub(crate) fn is_store_text(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppError, setup_message};
+    use super::{AppError, from_setup, setup_message};
+    use lm_core::setup::SetupError;
 
     // The loaders' own messages are checked from real files in `tests/config_messages.rs`. This
     // checks the fallback: a message no rule knows shows no part of its text.
@@ -131,6 +132,27 @@ mod tests {
         let shown = setup_message("something new went wrong with sk-FAKE-PROBE-VALUE");
         assert_eq!(shown, "A config file has a value that isn't valid.");
         assert!(!shown.contains("sk-FAKE"));
+    }
+
+    // A broken regex in a config file can hold any words, a store error's included. Its text
+    // is about a config value, so it is never taken for the store's, and never logged.
+    #[test]
+    fn a_config_regex_with_a_store_errors_words_is_still_a_config_error() {
+        for words in [
+            "is newer than this labmate understands",
+            "json error",
+            "sqlite error",
+        ] {
+            let text = format!(
+                "harness.toml: guards.failure_markers: invalid regex \"{words} sk-PROBE(\": unclosed group"
+            );
+            let shown = from_setup(&SetupError(text), std::path::Path::new("/s"));
+            let AppError::Setup(message) = shown else {
+                panic!("{words}: taken for a store error: {shown:?}");
+            };
+            assert!(message.contains("guards.failure_markers"), "{message}");
+            assert!(!message.contains("PROBE"), "{message}");
+        }
     }
 
     #[test]
