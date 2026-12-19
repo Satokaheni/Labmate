@@ -1,0 +1,140 @@
+//! What a tool call looks like in a row: its label, its detail, the edit counts and the facts
+//! its result reported. The label and detail words are the view's, not the model's.
+
+use std::path::Path;
+
+use lm_core::guards::workspace_relative;
+use lm_core::permissions::shell_words;
+use serde_json::Value;
+
+use super::fields::{bool_of, clip, opt_i32, opt_u32, str_of, u32_of};
+use super::{CallView, Facts};
+
+/// The most arguments a call keeps.
+pub const ARG_CAP: usize = 4000;
+/// The most of a shell command's first line a row shows.
+const FIRST_LINE_CAP: usize = 200;
+
+pub fn call_view(id: &str, name: &str, arguments: &str, workspace: &Path) -> CallView {
+    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let (label, detail) = label_and_detail(name, &args, workspace);
+    let (added, removed) = if name == "edit_file" {
+        let (added, removed) =
+            edit_counts(&str_of(&args, "old_string"), &str_of(&args, "new_string"));
+        (Some(added), Some(removed))
+    } else {
+        (None, None)
+    };
+    CallView {
+        id: id.to_string(),
+        name: name.to_string(),
+        label,
+        detail,
+        added,
+        removed,
+        arguments: clip(arguments, ARG_CAP),
+    }
+}
+
+fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, String) {
+    let path = || path_text(&str_of(args, "path"), workspace);
+    let (label, detail) = match name {
+        "read_file" | "read_symbol" => ("Read", path()),
+        "write_file" => ("Wrote", path()),
+        "edit_file" => ("Edited", path()),
+        // A listing with no path lists the workspace.
+        "list_dir" => (
+            "Listed",
+            match str_of(args, "path").as_str() {
+                "" => ".".to_string(),
+                _ => path(),
+            },
+        ),
+        "glob" | "grep" | "find_symbol" => ("Searched", str_of(args, "pattern")),
+        "shell" => (
+            "Ran",
+            clip(
+                str_of(args, "command").lines().next().unwrap_or(""),
+                FIRST_LINE_CAP,
+            ),
+        ),
+        "run_tests" => ("Ran tests", path()),
+        "web_search" => ("Searched the web", str_of(args, "query")),
+        "web_fetch" => ("Fetched", str_of(args, "url")),
+        "finish" => ("Finish", String::new()),
+        other => return (other.to_string(), String::new()),
+    };
+    (label.to_string(), detail)
+}
+
+/// A path inside the workspace is shown relative to it, the workspace itself as `.`. Any other
+/// path is shown as written. Models often pass absolute paths.
+pub fn path_text(path: &str, workspace: &Path) -> String {
+    if path.is_empty() || workspace.as_os_str().is_empty() {
+        return path.to_string();
+    }
+    match workspace_relative(workspace, path) {
+        Some(rel) if rel.is_empty() => ".".to_string(),
+        Some(rel) => rel,
+        None => path.to_string(),
+    }
+}
+
+/// The changed lines of an edit: the lines both strings share at the start and the end are
+/// dropped, and what is left on each side is counted. `(added, removed)`.
+pub fn edit_counts(old: &str, new: &str) -> (u32, u32) {
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a_rest, b_rest) = (&a[head..], &b[head..]);
+    let tail = a_rest
+        .iter()
+        .rev()
+        .zip(b_rest.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let added = b_rest.len() - tail;
+    let removed = a_rest.len() - tail;
+    (
+        u32::try_from(added).unwrap_or(u32::MAX),
+        u32::try_from(removed).unwrap_or(u32::MAX),
+    )
+}
+
+/// What "Always allow" would cover: the tool's name, or for a shell command the distinct first
+/// words of its commands. `None` for a shell line that cannot be checked by its first words.
+pub fn covers(tool: &str, command: &str) -> Option<String> {
+    if tool != "shell" {
+        return Some(tool.to_string());
+    }
+    let mut distinct: Vec<String> = Vec::new();
+    for word in shell_words(command)? {
+        if !distinct.contains(&word) {
+            distinct.push(word);
+        }
+    }
+    Some(distinct.join(", "))
+}
+
+/// The numbers a tool reported in its result metadata, read only for the tools that report them.
+pub fn facts(name: &str, meta: &Value) -> Facts {
+    let mut facts = Facts::default();
+    match name {
+        "shell" => {
+            facts.exit_code = opt_i32(meta, "exit_code");
+            facts.timed_out = bool_of(meta, "timed_out");
+        }
+        "run_tests" => {
+            facts.exit_code = opt_i32(meta, "exit_code");
+            facts.timed_out = bool_of(meta, "timed_out");
+            facts.tests_total = opt_u32(meta, "total");
+            if meta.get("failed").is_some() || meta.get("errors").is_some() {
+                facts.tests_failed =
+                    Some(u32_of(meta, "failed").saturating_add(u32_of(meta, "errors")));
+            }
+        }
+        "web_search" => facts.results = opt_u32(meta, "results"),
+        _ => {}
+    }
+    facts
+}

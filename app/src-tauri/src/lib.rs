@@ -5,6 +5,8 @@ use lm_model as _;
 use lm_store as _;
 use lm_tools as _;
 
+pub mod ui_event;
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())

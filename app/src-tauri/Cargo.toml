@@ -21,8 +21,12 @@ tauri = { version = "=2.13.1", features = ["macos-private-api"] }
 tauri-plugin-dialog = "=2.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ts-rs = "=12.0.1"
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 lm-core = { path = "../../harness/crates/lm-core" }
 lm-model = { path = "../../harness/crates/lm-model" }
 lm-store = { path = "../../harness/crates/lm-store" }
 lm-tools = { path = "../../harness/crates/lm-tools" }
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -1,0 +1,40 @@
+//! Writes the TypeScript bindings for the view's types into `ui/src/bindings`.
+//!
+//! ts-rs can write them itself, but its output ends lines with spaces, which the repo's
+//! pre-commit trailing-whitespace hook strips. The bindings would then never match what
+//! `cargo test` writes, so this trims the spaces the same way before writing.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use labmate_app::ui_event::{CallView, Facts, UiEnvelope, UiEvent};
+use ts_rs::{Config, TS};
+
+fn bindings_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui/src/bindings")
+}
+
+fn write_one<T: TS + 'static>(cfg: &Config, dir: &Path) {
+    let text = T::export_to_string(cfg).expect("ts-rs renders the type");
+    let trimmed: String = text
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(
+        dir.join(format!("{}.ts", T::ident(cfg))),
+        format!("{trimmed}\n"),
+    )
+    .expect("the bindings folder is writable");
+}
+
+#[test]
+fn bindings_are_written() {
+    let dir = bindings_dir();
+    fs::create_dir_all(&dir).expect("the bindings folder can be created");
+    let cfg = Config::new();
+    write_one::<UiEnvelope>(&cfg, &dir);
+    write_one::<UiEvent>(&cfg, &dir);
+    write_one::<CallView>(&cfg, &dir);
+    write_one::<Facts>(&cfg, &dir);
+}

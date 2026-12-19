@@ -1,0 +1,174 @@
+[
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 1,
+    "at": 1796700000.37,
+    "event": {
+      "type": "turn_started",
+      "goal": "Fix the off-by-one in calc/src/lib.rs and run the calc tests.",
+      "workspace": "/Users/you/ab-fixtures",
+      "model": "qwen38-27b",
+      "permission_mode": "workspace-write"
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 2,
+    "at": 1796700000.74,
+    "event": {
+      "type": "model_call",
+      "summary": false
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 3,
+    "at": 1796700001.11,
+    "event": {
+      "type": "model_reply",
+      "summary": false,
+      "text": "",
+      "reasoning": null,
+      "calls": [
+        {
+          "id": "call-1",
+          "name": "edit_file",
+          "label": "Edited",
+          "detail": "calc/src/lib.rs",
+          "added": 1,
+          "removed": 1,
+          "arguments": "{\"path\": \"calc/src/lib.rs\", \"old_string\": \"    for i in 1..n {\", \"new_string\": \"    for i in 1..=n {\"}"
+        }
+      ],
+      "answer": null,
+      "elapsed_ms": 2310,
+      "prompt_tokens": 2140,
+      "completion_tokens": 96,
+      "reasoning_tokens": 0
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 4,
+    "at": 1796700001.48,
+    "event": {
+      "type": "tool_started",
+      "id": "call-1",
+      "call": {
+        "id": "call-1",
+        "name": "edit_file",
+        "label": "Edited",
+        "detail": "calc/src/lib.rs",
+        "added": 1,
+        "removed": 1,
+        "arguments": "{\"path\": \"calc/src/lib.rs\", \"old_string\": \"    for i in 1..n {\", \"new_string\": \"    for i in 1..=n {\"}"
+      }
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 5,
+    "at": 1796700001.85,
+    "event": {
+      "type": "tool_done",
+      "id": "call-1",
+      "ok": true,
+      "duration_ms": 3,
+      "preview": "replaced 1 occurrence in calc/src/lib.rs",
+      "chars": 41,
+      "cut": false,
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 6,
+    "at": 1796700002.22,
+    "event": {
+      "type": "model_call",
+      "summary": false
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 7,
+    "at": 1796700002.59,
+    "event": {
+      "type": "model_reply",
+      "summary": false,
+      "text": "The loop stopped one short. Next I run the tests.",
+      "reasoning": null,
+      "calls": [
+        {
+          "id": "call-2",
+          "name": "shell",
+          "label": "Ran",
+          "detail": "cargo test -p calc",
+          "added": null,
+          "removed": null,
+          "arguments": "{\"command\": \"cargo test -p calc\"}"
+        }
+      ],
+      "answer": null,
+      "elapsed_ms": 1840,
+      "prompt_tokens": 2390,
+      "completion_tokens": 71,
+      "reasoning_tokens": 0
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 8,
+    "at": 1796700002.96,
+    "event": {
+      "type": "tool_started",
+      "id": "call-2",
+      "call": {
+        "id": "call-2",
+        "name": "shell",
+        "label": "Ran",
+        "detail": "cargo test -p calc",
+        "added": null,
+        "removed": null,
+        "arguments": "{\"command\": \"cargo test -p calc\"}"
+      }
+    }
+  },
+  {
+    "conversation": "conv-approval",
+    "session": "sess-approval",
+    "turn": 1,
+    "seq": 9,
+    "at": 1796700003.33,
+    "event": {
+      "type": "approval_asked",
+      "call_id": "call-2",
+      "tool": "shell",
+      "command": "cargo test -p calc",
+      "folder": "/Users/you/ab-fixtures",
+      "covers": "cargo"
+    }
+  }
+]

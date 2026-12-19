@@ -1,0 +1,126 @@
+[
+  {
+    "conversation": "conv-model-error",
+    "session": "sess-model-error",
+    "turn": 1,
+    "seq": 1,
+    "at": 1796700000.37,
+    "event": {
+      "type": "turn_started",
+      "goal": "List the files in the workspace and summarise them.",
+      "workspace": "/Users/you/ab-fixtures",
+      "model": "gemma4-26b-a4b",
+      "permission_mode": "read-only"
+    }
+  },
+  {
+    "conversation": "conv-model-error",
+    "session": "sess-model-error",
+    "turn": 1,
+    "seq": 2,
+    "at": 1796700000.74,
+    "event": {
+      "type": "model_call",
+      "summary": false
+    }
+  },
+  {
+    "conversation": "conv-model-error",
+    "session": "sess-model-error",
+    "turn": 1,
+    "seq": 3,
+    "at": 1796700001.11,
+    "event": {
+      "type": "model_reply",
+      "summary": false,
+      "text": "",
+      "reasoning": null,
+      "calls": [
+        {
+          "id": "call-1",
+          "name": "list_dir",
+          "label": "Listed",
+          "detail": ".",
+          "added": null,
+          "removed": null,
+          "arguments": "{\"path\": \".\"}"
+        }
+      ],
+      "answer": null,
+      "elapsed_ms": 910,
+      "prompt_tokens": 1490,
+      "completion_tokens": 18,
+      "reasoning_tokens": 0
+    }
+  },
+  {
+    "conversation": "conv-model-error",
+    "session": "sess-model-error",
+    "turn": 1,
+    "seq": 4,
+    "at": 1796700001.48,
+    "event": {
+      "type": "tool_started",
+      "id": "call-1",
+      "call": {
+        "id": "call-1",
+        "name": "list_dir",
+        "label": "Listed",
+        "detail": ".",
+        "added": null,
+        "removed": null,
+        "arguments": "{\"path\": \".\"}"
+      }
+    }
+  },
+  {
+    "conversation": "conv-model-error",
+    "session": "sess-model-error",
+    "turn": 1,
+    "seq": 5,
+    "at": 1796700001.85,
+    "event": {
+      "type": "tool_done",
+      "id": "call-1",
+      "ok": true,
+      "duration_ms": 0,
+      "preview": "ab_buggy.py\nab_factorial.py",
+      "chars": 26,
+      "cut": false,
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
+    }
+  },
+  {
+    "conversation": "conv-model-error",
+    "session": "sess-model-error",
+    "turn": 1,
+    "seq": 6,
+    "at": 1796700002.22,
+    "event": {
+      "type": "model_call",
+      "summary": false
+    }
+  },
+  {
+    "conversation": "conv-model-error",
+    "session": "sess-model-error",
+    "turn": 1,
+    "seq": 7,
+    "at": 1796700002.59,
+    "event": {
+      "type": "ended",
+      "status": "model_error",
+      "answer": "error sending request for url (http://127.0.0.1:8000/v1/chat/completions): Connection refused (os error 61)",
+      "elapsed_s": 2.4,
+      "tool_calls": 1,
+      "guard_refusals": 0,
+      "tokens": 1508
+    }
+  }
+]

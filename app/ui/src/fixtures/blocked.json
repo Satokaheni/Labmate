@@ -1,0 +1,209 @@
+[
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 1,
+    "at": 1796700000.37,
+    "event": {
+      "type": "turn_started",
+      "goal": "Review the calc module and fix any bug you find.",
+      "workspace": "/Users/you/ab-fixtures",
+      "model": "qwen38-27b",
+      "permission_mode": "workspace-write"
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 2,
+    "at": 1796700000.74,
+    "event": {
+      "type": "model_call",
+      "summary": false
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 3,
+    "at": 1796700001.11,
+    "event": {
+      "type": "model_reply",
+      "summary": false,
+      "text": "",
+      "reasoning": null,
+      "calls": [
+        {
+          "id": "call-1",
+          "name": "read_file",
+          "label": "Read",
+          "detail": "calc/src/lib.rs",
+          "added": null,
+          "removed": null,
+          "arguments": "{\"path\": \"calc/src/lib.rs\"}"
+        }
+      ],
+      "answer": null,
+      "elapsed_ms": 1620,
+      "prompt_tokens": 1980,
+      "completion_tokens": 54,
+      "reasoning_tokens": 0
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 4,
+    "at": 1796700001.48,
+    "event": {
+      "type": "tool_started",
+      "id": "call-1",
+      "call": {
+        "id": "call-1",
+        "name": "read_file",
+        "label": "Read",
+        "detail": "calc/src/lib.rs",
+        "added": null,
+        "removed": null,
+        "arguments": "{\"path\": \"calc/src/lib.rs\"}"
+      }
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 5,
+    "at": 1796700001.85,
+    "event": {
+      "type": "tool_done",
+      "id": "call-1",
+      "ok": true,
+      "duration_ms": 1,
+      "preview": "pub fn total(v: &[i64]) -> i64 { ... }",
+      "chars": 812,
+      "cut": false,
+      "facts": {
+        "exit_code": null,
+        "timed_out": false,
+        "tests_total": null,
+        "tests_failed": null,
+        "results": null
+      }
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 6,
+    "at": 1796700002.22,
+    "event": {
+      "type": "model_call",
+      "summary": false
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 7,
+    "at": 1796700002.59,
+    "event": {
+      "type": "model_reply",
+      "summary": false,
+      "text": "",
+      "reasoning": null,
+      "calls": [
+        {
+          "id": "call-2",
+          "name": "run_tests",
+          "label": "Ran tests",
+          "detail": "calc/tests",
+          "added": null,
+          "removed": null,
+          "arguments": "{\"runner\": \"cargo\", \"path\": \"calc/tests\"}"
+        }
+      ],
+      "answer": null,
+      "elapsed_ms": 2950,
+      "prompt_tokens": 2600,
+      "completion_tokens": 88,
+      "reasoning_tokens": 0
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 8,
+    "at": 1796700002.96,
+    "event": {
+      "type": "tool_started",
+      "id": "call-2",
+      "call": {
+        "id": "call-2",
+        "name": "run_tests",
+        "label": "Ran tests",
+        "detail": "calc/tests",
+        "added": null,
+        "removed": null,
+        "arguments": "{\"runner\": \"cargo\", \"path\": \"calc/tests\"}"
+      }
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 9,
+    "at": 1796700003.33,
+    "event": {
+      "type": "tool_done",
+      "id": "call-2",
+      "ok": true,
+      "duration_ms": 4120,
+      "preview": "FAILED: 2 of 6 tests (cargo)",
+      "chars": 28,
+      "cut": false,
+      "facts": {
+        "exit_code": 101,
+        "timed_out": false,
+        "tests_total": 6,
+        "tests_failed": 2,
+        "results": null
+      }
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 10,
+    "at": 1796700003.7,
+    "event": {
+      "type": "budget",
+      "reason": "deadline"
+    }
+  },
+  {
+    "conversation": "conv-blocked",
+    "session": "sess-blocked",
+    "turn": 1,
+    "seq": 11,
+    "at": 1796700004.07,
+    "event": {
+      "type": "ended",
+      "status": "blocked",
+      "answer": "Blocked: the time limit for this run ended before the goal was finished.\n\nTwo tests still fail in calc/tests. The run did not change any file.",
+      "elapsed_s": 580.0,
+      "tool_calls": 2,
+      "guard_refusals": 0,
+      "tokens": 4722
+    }
+  }
+]
