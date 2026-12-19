@@ -3,6 +3,19 @@ import { splitBlocks } from './blocks';
 import { fixture } from '../state/testing';
 
 describe('splitBlocks', () => {
+  it('a tilde fence with a blank line inside is one block', () => {
+    const { done, tail } = splitBlocks('~~~python\na\n\nb\n~~~\n\nafter\n');
+    expect(done).toHaveLength(1);
+    expect(done[0].startsWith('~~~python')).toBe(true);
+    expect(tail).toBe('after\n');
+  });
+
+  it('dollars inside inline code do not open a maths block', () => {
+    const { done, tail } = splitBlocks('In bash `$$` is the PID.\n\nNext para\n');
+    expect(done).toEqual(['In bash `$$` is the PID.\n\n']);
+    expect(tail).toBe('Next para\n');
+  });
+
   it('blocks_split_on_blank_lines', () => {
     expect(splitBlocks('a\n\nb\n\nc')).toEqual({ done: ['a\n\n', 'b\n\n'], tail: 'c' });
   });

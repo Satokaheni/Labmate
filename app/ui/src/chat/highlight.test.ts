@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { highlight, MAX_HIGHLIGHT_LINES } from './highlight';
+import { cachedHighlight, highlight, MAX_HIGHLIGHT_LINES } from './highlight';
 
 describe('highlight', () => {
   it('highlights each of the ten languages the jobs need', async () => {
@@ -31,5 +31,28 @@ describe('highlight', () => {
     expect(await highlight('python', long)).toBeNull();
     const at = Array.from({ length: MAX_HIGHLIGHT_LINES }, () => 'x = 1').join('\n');
     expect(await highlight('python', at)).toContain('<span');
+  });
+
+  it('colours the short names models write, whatever the case', async () => {
+    expect(await highlight('py', 'a = 1')).not.toBeNull();
+    expect(await highlight('Python', 'a = 1')).not.toBeNull();
+    expect(await highlight('sh', 'echo hi')).not.toBeNull();
+    expect(await highlight('rs', 'fn main() {}')).not.toBeNull();
+  });
+
+  it('leaves a block with one very long line plain', async () => {
+    expect(await highlight('json', 'x'.repeat(5001))).toBeNull();
+  });
+
+  it('leaves a block with more characters than the cap plain, though no line is over the cap', async () => {
+    const big = Array.from({ length: 50 }, () => 'x'.repeat(2500)).join('\n');
+    expect(await highlight('python', big)).toBeNull();
+  });
+
+  it('keeps at most 200 highlighted blocks', async () => {
+    await highlight('python', 'first = 0');
+    for (let i = 1; i <= 200; i++) await highlight('python', `value = ${i}`);
+    expect(cachedHighlight('python', 'first = 0')).toBeUndefined();
+    expect(cachedHighlight('python', 'value = 200')).toBeDefined();
   });
 });

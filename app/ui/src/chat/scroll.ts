@@ -8,14 +8,18 @@ export function atBottom(scrollTop: number, clientHeight: number, scrollHeight: 
   return scrollHeight - scrollTop - clientHeight <= 2;
 }
 
-/** Whether the view follows new content, the last scrollTop seen, and the height last pinned to. */
+/**
+ * Whether the view follows new content, the last scrollTop seen, and the heights last pinned to: the
+ * column's and the scroller's own, since a shorter window hides the bottom just as growth does.
+ */
 export interface Follow {
   stuck: boolean;
   top: number;
   height: number;
+  client: number;
 }
 
-export const startFollow: Follow = { stuck: true, top: 0, height: -1 };
+export const startFollow: Follow = { stuck: true, top: 0, height: -1, client: -1 };
 
 /** Why the view stopped following, with the geometry at that moment (for the harness). */
 export interface Unstick {
@@ -49,12 +53,17 @@ export function onScrolled(f: Follow, scrollTop: number, clientHeight: number, s
   return { ...f, top: scrollTop };
 }
 
-/** After a commit: write scrollTop only while following and only when the content height changed. */
-export function needsPin(f: Follow, scrollHeight: number): boolean {
-  return f.stuck && scrollHeight !== f.height;
+/** The reader chose to stop following (a row unfolded, say), so new content leaves the view where it is. */
+export function stopFollow(f: Follow): Follow {
+  return { ...f, stuck: false };
 }
 
-/** Record the scrollTop and height just pinned to. */
-export function pinnedAt(f: Follow, scrollTop: number, scrollHeight: number): Follow {
-  return { ...f, top: scrollTop, height: scrollHeight };
+/** After a commit: write scrollTop only while following, and only when either height changed. */
+export function needsPin(f: Follow, scrollHeight: number, clientHeight: number = f.client): boolean {
+  return f.stuck && (scrollHeight !== f.height || clientHeight !== f.client);
+}
+
+/** Record the scrollTop and heights just pinned to. */
+export function pinnedAt(f: Follow, scrollTop: number, scrollHeight: number, clientHeight: number = f.client): Follow {
+  return { ...f, top: scrollTop, height: scrollHeight, client: clientHeight };
 }

@@ -1,47 +1,4 @@
 // Words and numbers as the chat shows them. Plain English, in the forms the brief fixes.
-import type { CallView } from '../bindings/CallView';
-import type { Facts } from '../bindings/Facts';
-
-/** What a tool with its own verbs says while it runs, and once it has done, or failed to do, its work. */
-interface Verbs {
-  doing: string;
-  did: string;
-  failed: string;
-}
-
-const VERBS: Record<string, Verbs> = {
-  read_file: { doing: 'Reading', did: 'Read', failed: "Couldn't read" },
-  write_file: { doing: 'Writing', did: 'Wrote', failed: "Couldn't write" },
-  edit_file: { doing: 'Editing', did: 'Edited', failed: "Couldn't edit" },
-  list_dir: { doing: 'Listing', did: 'Listed', failed: "Couldn't list" },
-  web_search: { doing: 'Searching the web', did: 'Searched the web', failed: "Couldn't search the web" },
-  web_fetch: { doing: 'Fetching', did: 'Fetched', failed: "Couldn't fetch" },
-};
-
-/** Commands keep the server's own done label (`Ran`, `Ran tests`): they can run and still fail. */
-const RUNNERS: Record<string, { doing: string }> = {
-  shell: { doing: 'Running' },
-  run_tests: { doing: 'Running tests' },
-};
-
-/**
- * The words for a tool row. A row only claims what has happened: while a call runs it says what it
- * is doing, and a failure says what did not happen. A tool with no verbs of its own keeps its label.
- */
-export function toolLabel(call: CallView, state: string, facts: Facts | null | undefined): string {
-  const verbs = VERBS[call.name];
-  const runner = RUNNERS[call.name];
-  if (!verbs && !runner) return call.label;
-  if (state === 'ok') return verbs ? verbs.did : call.label;
-  if (state === 'error') {
-    if (verbs) return verbs.failed;
-    if (facts && facts.tests_total !== null) return call.label;
-    if (facts && facts.exit_code !== null) return `${call.label} · exit ${facts.exit_code}`;
-    return "Didn't run";
-  }
-  return verbs ? verbs.doing : runner.doing;
-}
-
 /** Most of a reasoning excerpt, in characters, before it is cut at a word. */
 const EXCERPT_CHARS = 120;
 
@@ -90,6 +47,8 @@ export function guardRefusalCount(n: number): string {
 
 /** What a guard did, in words. The guard's message is shown under it, not here. */
 export function guardWords(guard: string, action: string): string {
+  // A read-only refusal is about the mode, not about an edit: `permission` denies every non-read.
+  if (guard === 'permission' && action === 'deny') return 'Not allowed in read-only mode';
   switch (action) {
     case 'refuse':
     case 'block':

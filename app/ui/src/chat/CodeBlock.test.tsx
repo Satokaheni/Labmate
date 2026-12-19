@@ -43,3 +43,14 @@ describe('a code block', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy());
   });
 });
+
+describe('a copy that fails', () => {
+  it('does not say Copied', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(() => Promise.reject(new Error('denied'))) } });
+    withApi(<Markdown text={'```python\nx = 1\n```'} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await act(async () => {});
+    expect(screen.queryByText('Copied')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy();
+  });
+});

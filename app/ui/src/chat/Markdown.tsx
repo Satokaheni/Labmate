@@ -7,6 +7,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { CodeBlock } from './CodeBlock';
+import { displayMaths } from './maths';
 import { MarkdownImage, MarkdownLink } from './MarkdownLink';
 import styles from './Markdown.module.css';
 
@@ -34,18 +35,11 @@ const components: Components = {
   pre: Pre,
 };
 
-/** A streaming answer can end inside `$$`; close it so the partial formula shows as KaTeX's error span. */
-function closeOpenMath(text: string): string {
-  if ((text.split('$$').length - 1) % 2 === 0) return text;
-  const after = text.slice(text.lastIndexOf('$$') + 2);
-  return after.startsWith('\n') || after === '' ? `${text}\n$$` : `${text}$$`;
-}
-
 function MarkdownBody({ text }: { text: string }) {
   return (
     <div className={styles.md}>
       <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
-        {closeOpenMath(text)}
+        {displayMaths(text)}
       </ReactMarkdown>
     </div>
   );

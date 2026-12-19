@@ -8,17 +8,20 @@ import { chatOf, envelopes, turnStarted, withApi } from './testing';
 // jsdom does no layout. Give every element a fixed viewport and a content height the test sets,
 // and keep the scroll position the view writes, so following the bottom can be checked.
 let contentHeight = 1000;
-const VIEWPORT = 300;
+let viewport = 300;
+// Every scrollTop the view writes, so a test can tell whether the view pinned.
+let writes: number[] = [];
 
 beforeAll(() => {
   Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => contentHeight });
-  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => VIEWPORT });
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => viewport });
   Object.defineProperty(HTMLElement.prototype, 'scrollTop', {
     configurable: true,
     get(this: HTMLElement & { _top?: number }) {
       return this._top ?? 0;
     },
     set(this: HTMLElement & { _top?: number }, v: number) {
+      writes.push(v);
       this._top = v;
     },
   });
@@ -26,6 +29,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   contentHeight = 1000;
+  viewport = 300;
+  writes = [];
 });
 
 afterEach(cleanup);
@@ -110,16 +115,44 @@ describe('the chat column', () => {
     expect(screen.queryByRole('button', { name: /Think/ })).toBeNull();
   });
 
-  it('a finished turn is marked so the view can skip drawing it off screen', () => {
-    const { container } = withApi(<ChatView chat={chatOf(fixture('clean'))} />);
-    expect(container.querySelector('[data-finished="true"]')).not.toBeNull();
+
+  it('unfolding a row at the bottom keeps the view still, and stops following', () => {
+    withApi(<ChatView chat={chatOf(fixture('stream'))} />);
+    fireEvent.click(screen.getByRole('button', { name: /Think/ }));
+    // The open row makes the column taller: the view must not pin to the new bottom.
+    contentHeight = 1800;
+    act(() => resized.forEach((cb) => cb()));
+    expect(scroller().scrollTop).toBe(1000);
+    // New content later does not pull the reader along either.
+    contentHeight = 2000;
+    act(() => resized.forEach((cb) => cb()));
+    expect(scroller().scrollTop).toBe(1000);
   });
 
-  it('a turn still running is not marked finished', () => {
-    const { container } = withApi(<ChatView chat={chatOf(envelopes([turnStarted(), { type: 'model_call', summary: false }]), { running: true })} />);
-    expect(container.querySelector('[data-finished="true"]')).toBeNull();
+  it('a shorter window re-pins to the bottom while following, so the bottom stays in view', () => {
+    withApi(<ChatView chat={chatOf(fixture('stream'))} />);
+    const before = writes.length;
+    viewport = 200;
+    act(() => resized.forEach((cb) => cb()));
+    expect(writes.length).toBeGreaterThan(before);
+    expect(scroller().scrollTop).toBe(1000);
+  });
+
+  it('a wheel up with nothing above to scroll does not stop following', () => {
+    contentHeight = 200;
+    const { rerender } = withApi(<ChatView chat={chatOf(envelopes([turnStarted()]))} />);
+    // Shorter than the window, so the browser holds it at the top: there is nothing above to scroll to.
+    scroller().scrollTop = 0;
+    fireEvent.wheel(scroller(), { deltaY: -10 });
+    contentHeight = 1400;
+    rerender(<ChatView chat={chatOf(envelopes([turnStarted(), { type: 'answer_delta', text: 'More text.' }]))} />);
+    expect(scroller().scrollTop).toBe(1400);
+  });
+
+  it('a message sent after an interrupted turn does not make that old turn look running', () => {
+    withApi(<ChatView chat={chatOf(envelopes([turnStarted('Old goal')]), { running: true, pending: 'New message' })} />);
+    expect(screen.queryByText(/Working/)).toBeNull();
+    expect(screen.getByText('No end recorded')).toBeTruthy();
+    expect(screen.getByText('New message')).toBeTruthy();
   });
 });
-
-// Silences the unused warning for act, which tests with timers use.
-void act;

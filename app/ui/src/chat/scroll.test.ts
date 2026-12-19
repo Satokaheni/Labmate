@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isUpKey, needsPin, onScrolled, pinnedAt, readerUp, shouldStick, startFollow, type Follow } from './scroll';
+import { isUpKey, needsPin, onScrolled, pinnedAt, readerUp, shouldStick, startFollow, stopFollow, type Follow } from './scroll';
 
 // A 400 px viewport over 1400 px of content: the bottom is scrollTop 1000.
 const CLIENT = 400;
@@ -60,5 +60,17 @@ describe('follow', () => {
     const f = pinned();
     expect(needsPin(f, 1400)).toBe(false); // same height: leave scrollTop alone
     expect(needsPin(f, 1422)).toBe(true);
+  });
+});
+
+describe('pinning on either size', () => {
+  it('a change in the scroller\'s own height pins too', () => {
+    const f = pinnedAt(startFollow, 0, 1000, 800);
+    expect(needsPin(f, 1000, 800)).toBe(false);
+    expect(needsPin(f, 1000, 500)).toBe(true);
+  });
+
+  it('a reader who has stopped following is never pinned', () => {
+    expect(needsPin(stopFollow(startFollow), 1000, 800)).toBe(false);
   });
 });

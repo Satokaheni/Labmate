@@ -1,9 +1,31 @@
 // The answer, or a step's text. Finished blocks are markdown; the block still streaming is plain
 // text, so the view does not re-parse the whole answer on every token.
 import { useMemo } from 'react';
-import { splitBlocks } from './blocks';
+import { openFence, splitBlocks } from './blocks';
+import { CodeBlock } from './CodeBlock';
 import { Markdown } from './Markdown';
 import styles from './Answer.module.css';
+
+/** An unfinished paragraph up to this long is drawn as Markdown on every frame; longer stays plain. */
+const MAX_TAIL_MARKDOWN = 2000;
+
+/**
+ * The block still arriving. A fence it has opened is drawn as a code frame with plain text, and what
+ * comes before it as Markdown when it is short, so the words never show raw fence marks.
+ */
+function Tail({ text }: { text: string }) {
+  const fence = openFence(text);
+  if (fence) {
+    return (
+      <>
+        {fence.before.trim() !== '' && <Tail text={fence.before} />}
+        <CodeBlock lang={fence.lang} code={fence.code} plain />
+      </>
+    );
+  }
+  if (text.length <= MAX_TAIL_MARKDOWN) return <Markdown text={text} />;
+  return <div className={styles.tail}>{text}</div>;
+}
 
 export function Answer({ text, streaming }: { text: string; streaming: boolean }) {
   const split = useMemo(() => (streaming ? splitBlocks(text) : null), [text, streaming]);
@@ -29,7 +51,7 @@ export function Answer({ text, streaming }: { text: string; streaming: boolean }
       {split.done.map((block, i) => (
         <Markdown key={starts[i]} text={block} />
       ))}
-      {split.tail && <div className={styles.tail}>{split.tail}</div>}
+      {split.tail && <Tail text={split.tail} />}
     </div>
   );
 }

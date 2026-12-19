@@ -6,6 +6,36 @@ import { createJavaScriptRegexEngine } from 'shiki/engine/javascript';
 
 /** Longer blocks stay plain: highlighting them costs more than they gain. */
 export const MAX_HIGHLIGHT_LINES = 2000;
+/** Blocks with more characters, or with one longer line, stay plain too: one long line can stall a frame. */
+export const MAX_HIGHLIGHT_CHARS = 100_000;
+export const MAX_HIGHLIGHT_LINE = 5000;
+/** Highlighted blocks kept at once; the oldest goes first. */
+const MAX_CACHED = 200;
+
+/** The short names models write, as the names the highlighter knows. */
+const ALIASES: Record<string, string> = {
+  py: 'python',
+  js: 'javascript',
+  ts: 'typescript',
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  yml: 'yaml',
+  rs: 'rust',
+  cs: 'csharp',
+  tex: 'latex',
+};
+
+function languageOf(lang: string): string {
+  const name = lang.trim().toLowerCase();
+  return ALIASES[name] ?? name;
+}
+
+function tooBig(code: string): boolean {
+  if (code.length > MAX_HIGHLIGHT_CHARS) return true;
+  const lines = code.split('\n');
+  return lines.length > MAX_HIGHLIGHT_LINES || lines.some((line) => line.length > MAX_HIGHLIGHT_LINE);
+}
 
 const THEMES = { light: 'github-light', dark: 'github-dark' } as const;
 
@@ -53,20 +83,22 @@ const key = (lang: string, code: string) => `${lang}\u0000${code}`;
 
 /** HTML with both themes' colours as variables, or null when the block stays plain. */
 export async function highlight(lang: string, code: string): Promise<string | null> {
-  const load = LANGUAGES[lang];
+  const name = languageOf(lang);
+  const load = LANGUAGES[name];
   if (!load) return null;
-  if (code.split('\n').length > MAX_HIGHLIGHT_LINES) return null;
-  const k = key(lang, code);
+  if (tooBig(code)) return null;
+  const k = key(name, code);
   const hit = cache.get(k);
   if (hit !== undefined) return hit;
   const hl = await core();
-  await ensureLanguage(hl, lang, load);
-  const html = hl.codeToHtml(code, { lang, themes: THEMES, defaultColor: false });
+  await ensureLanguage(hl, name, load);
+  const html = hl.codeToHtml(code, { lang: name, themes: THEMES, defaultColor: false });
+  if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value as string);
   cache.set(k, html);
   return html;
 }
 
 /** The highlighted HTML if it is ready already, so a re-render does not flash plain text. */
 export function cachedHighlight(lang: string, code: string): string | undefined {
-  return cache.get(key(lang, code));
+  return cache.get(key(languageOf(lang), code));
 }

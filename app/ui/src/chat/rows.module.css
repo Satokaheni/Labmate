@@ -3,6 +3,7 @@
   align-items: center;
   color: var(--text-3);
   display: flex;
+  position: relative;
   font-size: var(--text-row);
   gap: 8px;
   height: 24px;
@@ -12,6 +13,7 @@
 .button {
   align-items: center;
   appearance: none;
+  position: relative;
   background: none;
   border: 0;
   border-radius: var(--radius-row);
@@ -80,6 +82,7 @@
 .dot {
   background: var(--ok);
   border-radius: 50%;
+  box-sizing: border-box;
   flex: none;
   height: 7px;
   width: 7px;
@@ -102,8 +105,14 @@
   background: transparent;
   border: 1.5px solid var(--border-strong);
   border-top-color: var(--accent);
-  height: 9px;
-  width: 9px;
+  height: 7px;
+  width: 7px;
+}
+
+/* Waiting for the user: a hollow dot like the other states that have not begun, in the accent colour. */
+.dot[data-dot='waiting'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .dot[data-dot='error'] {

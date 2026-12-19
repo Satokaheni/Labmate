@@ -3,12 +3,6 @@
   min-width: 0;
 }
 
-/* A turn that is over is skipped by the browser while it is off screen. */
-.turn[data-finished='true'] {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 600px;
-}
-
 .turn + .turn {
   margin-top: 32px;
 }

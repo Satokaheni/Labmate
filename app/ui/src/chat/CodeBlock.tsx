@@ -7,12 +7,17 @@ import styles from './CodeBlock.module.css';
 /** How long `Copied` stays after a copy. */
 const COPIED_MS = 1500;
 
-export function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const [html, setHtml] = useState<string | undefined>(() => cachedHighlight(lang, code));
+/**
+ * `plain` draws the code without colour: a block still arriving is re-drawn on every frame, and
+ * colouring it each time would cost more than it shows. It is coloured once it is finished.
+ */
+export function CodeBlock({ lang, code, plain = false }: { lang: string; code: string; plain?: boolean }) {
+  const [html, setHtml] = useState<string | undefined>(() => (plain ? undefined : cachedHighlight(lang, code)));
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
+    if (plain) return;
     let live = true;
     setHtml(cachedHighlight(lang, code));
     highlight(lang, code)
@@ -23,15 +28,20 @@ export function CodeBlock({ lang, code }: { lang: string; code: string }) {
     return () => {
       live = false;
     };
-  }, [lang, code]);
+  }, [lang, code, plain]);
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
+  // Says Copied only once the clipboard has taken the code.
   function copy() {
-    void navigator.clipboard.writeText(code);
-    setCopied(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(code))
+      .then(() => {
+        setCopied(true);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+      })
+      .catch(() => {});
   }
 
   return (

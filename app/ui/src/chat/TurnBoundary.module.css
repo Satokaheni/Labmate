@@ -1,0 +1,23 @@
+.unreadable {
+  color: var(--text-2);
+  margin-top: 8px;
+}
+
+.note {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  margin: 0 0 4px;
+}
+
+.raw {
+  background: var(--code);
+  border-radius: 10px;
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+  margin: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+}

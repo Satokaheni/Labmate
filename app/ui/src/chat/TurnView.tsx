@@ -1,6 +1,5 @@
 // One turn: the user's message, the steps in order, the answer, then how the turn ended. A turn
-// that is still running shows its running line; a finished one is marked, so the view can skip
-// drawing it while it is off screen.
+// that is still running shows its running line.
 import { memo } from 'react';
 import type { Approval, Turn } from '../state/types';
 import { Answer } from './Answer';
@@ -45,11 +44,11 @@ function TurnViewImpl({ turn, running, approval }: Props) {
   const end = turn.end ? <EndLine end={turn.end} /> : running ? null : <NoEnd />;
 
   return (
-    <section className={styles.turn} data-finished={running ? undefined : 'true'}>
+    <section className={styles.turn}>
       {turn.goal && <UserBubble text={turn.goal} />}
       <div className={styles.steps}>
         {turn.steps.map((step, i) => (
-          <StepView key={i} step={step} />
+          <StepView key={i} step={step} waiting={step.kind === 'tool' && step.id === approval?.callId} />
         ))}
       </div>
       {running && <RunningLine startedAt={turn.startedAt} answering={turn.answering} paused={approval !== undefined} />}

@@ -27,7 +27,8 @@ function OpenChatView() {
   const open = useOpenChat();
   const chat = useChat(open.kind === 'chat' ? open.id : '');
   if (open.kind !== 'chat' || !chat) return null;
-  return <ChatView chat={chat} />;
+  // A key per chat: another chat starts at its own bottom, not at the old one's scroll position.
+  return <ChatView key={chat.id} chat={chat} />;
 }
 
 export function App({ api }: { api: Api }) {
