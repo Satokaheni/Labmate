@@ -29,6 +29,9 @@ export function parseReplay(spec: string | null): ReplaySpec | null {
   };
 }
 
+/** Whether a replay spec asks for the speed meter: `meter=1` as one of its parts, as the engine reads it. */
+export const meterRequested = (spec: string | null): boolean => spec !== null && spec.split('&').includes('meter=1');
+
 /** The `replay` parameter of a page URL, in the same form as `LABMATE_REPLAY`. */
 export function specFromParams(params: URLSearchParams): string | null {
   const fixture = params.get('replay');

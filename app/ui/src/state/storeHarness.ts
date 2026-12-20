@@ -137,6 +137,7 @@ export function harness(opts: HarnessOptions = {}) {
     openLink: async () => {},
     revealFolder: async () => {},
     chooseFolder: async () => null,
+    recordMeter: async () => {},
   };
   const store: Store = createStore(api, { schedule: frames.schedule });
   return { store, calls, sends, attaches, opens, saves, frames, attachGates, deletes };

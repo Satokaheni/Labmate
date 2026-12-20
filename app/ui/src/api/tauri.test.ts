@@ -63,6 +63,12 @@ describe('the Tauri API', () => {
     ]);
   });
 
+  it('records one speed measurement through the meter command, with its fields as the bindings name them', async () => {
+    const measurement = { run: 'stream&rate=100&history=30', frame_ms: [16, 17], visible: true, focused: true, first_frame_at_ms: 1, answer_complete_at_ms: 2 };
+    await createTauriApi().recordMeter(measurement);
+    expect(calls).toEqual([{ command: 'record_meter', args: { measurement } }]);
+  });
+
   it('a folder picked in the dialog is its path; a cancelled dialog is null', async () => {
     dialog.result = '/picked';
     expect(await createTauriApi().chooseFolder()).toBe('/picked');

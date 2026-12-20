@@ -1,6 +1,7 @@
 // The `Api` from recorded runs, for a plain browser and for `LABMATE_REPLAY`. Nothing here calls
 // a model or the network: a send plays the stream fixture, and an attach plays the replayed run.
 import type { Bootstrap } from '../bindings/Bootstrap';
+import type { Measurement } from '../bindings/Measurement';
 import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { ModelInfo } from '../bindings/ModelInfo';
 import type { Settings } from '../bindings/Settings';
@@ -28,6 +29,8 @@ export interface ReplayOptions {
   /** The clock, in ms. Tests pass a fake one. */
   now?: () => number;
   mac?: boolean;
+  /** Writes a speed measurement through the engine. Absent outside the app. */
+  record?: (measurement: Measurement) => Promise<void>;
 }
 
 interface Conv {
@@ -322,6 +325,10 @@ export function createReplayApi(opts: ReplayOptions): Api {
     async chooseFolder() {
       await ready;
       return null;
+    },
+    recordMeter(measurement) {
+      if (!opts.record) return Promise.reject(new Error('The speed meter runs only in the app.'));
+      return opts.record(measurement);
     },
   };
 }

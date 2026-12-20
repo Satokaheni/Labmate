@@ -199,6 +199,7 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
     openLink: async () => {},
     revealFolder: async () => {},
     chooseFolder: async () => null,
+    recordMeter: async () => {},
   };
 
 
