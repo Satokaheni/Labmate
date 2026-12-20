@@ -197,43 +197,5 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_turn_that_panics_frees_its_slot_and_does_not_save() {
-        let registry = Arc::new(Registry::new());
-        let run = registry
-            .claim("c1", Arc::new(Approvals::new()))
-            .unwrap()
-            .keep();
-        let mut done = run.done.subscribe();
-        drive(registry.clone(), run.clone(), (), async {
-            panic!("the turn panicked (test)")
-        });
-        done.wait_for(|d| *d).await.unwrap();
-        assert!(!run.saved.load(Ordering::SeqCst));
-        assert!(
-            registry.find("c1").is_none(),
-            "the slot is free once done is set"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_claim_that_is_dropped_frees_its_slot_and_marks_it_done() {
-        let registry = Arc::new(Registry::new());
-        let claim = registry.claim("c1", Arc::new(Approvals::new())).unwrap();
-        let run = claim.run.clone().unwrap();
-        drop(claim);
-        assert!(*run.done.subscribe().borrow());
-        assert!(registry.find("c1").is_none());
-    }
-
-    #[tokio::test]
-    async fn no_slot_is_claimed_after_shutdown_begins() {
-        let registry = Arc::new(Registry::new());
-        let _ = registry.close();
-        let err = registry.claim("c1", Arc::new(Approvals::new())).err();
-        assert!(matches!(err, Some(AppError::ShuttingDown)));
-    }
-}
+#[path = "run_tests.rs"]
+mod tests;

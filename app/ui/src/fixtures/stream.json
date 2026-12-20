@@ -121,13 +121,7 @@
       "preview": "     1\tdef mean(values):\n     2\t    return sum(values) / len(values)",
       "chars": 68,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -600,13 +594,7 @@
       "preview": "finished",
       "chars": 8,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {

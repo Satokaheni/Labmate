@@ -14,8 +14,8 @@ use tokio::time::{Instant, timeout_at};
 use ts_rs::TS;
 
 use crate::approvals::Approvals;
-use crate::build::{build_agent, discard};
-use crate::error::AppError;
+use crate::build::{build_agent, refused_new_chat};
+use crate::error::{AppError, from_store};
 use crate::pump::{self, PumpSpec, Sink};
 use crate::run::{self, Live, Registry};
 
@@ -74,10 +74,14 @@ impl Sessions {
 
     pub fn open_with(store: &Path, options: StreamOptions) -> Result<Sessions, AppError> {
         if let Some(parent) = store.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AppError::Store(format!("cannot create {}: {e}", parent.display())))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                eprintln!("store error: cannot create {}: {e}", parent.display());
+                AppError::Store {
+                    path: store.display().to_string(),
+                }
+            })?;
         }
-        let opened = Store::open(store)?;
+        let opened = Store::open(store).map_err(|e| from_store(e, store))?;
         Ok(Sessions {
             shared: Arc::new(Shared {
                 store: Arc::new(opened),
@@ -115,11 +119,7 @@ impl Sessions {
             Some(claim) => claim.keep(),
             None => match self.shared.registry.claim(&built.conversation, approvals) {
                 Ok(claim) => claim.keep(),
-                Err(e) => {
-                    // A new chat's row was made for this start; it goes with the start.
-                    discard(&self.shared, &built.conversation);
-                    return Err(e);
-                }
+                Err(e) => return Err(refused_new_chat(&self.shared, &built.conversation, e)),
             },
         };
 
@@ -167,10 +167,13 @@ impl Sessions {
         }
     }
 
+    /// Answers the question for `call_id`. `command` is the command the card showed: the answer
+    /// is applied only to a question about that same command.
     pub async fn answer(
         &self,
         conversation: &str,
         call_id: &str,
+        command: &str,
         a: ApprovalAnswer,
     ) -> Result<(), AppError> {
         let run = self
@@ -178,7 +181,12 @@ impl Sessions {
             .registry
             .find(conversation)
             .ok_or(AppError::NotRunning)?;
-        run.approvals.answer(call_id, a).await
+        run.approvals.answer(call_id, command, a).await
+    }
+
+    /// True while a start or a run holds the chat's slot.
+    pub fn busy(&self, conversation: &str) -> bool {
+        self.shared.registry.find(conversation).is_some()
     }
 
     /// Sends the running turn to `sink` from its first stored event, then live. Must be called

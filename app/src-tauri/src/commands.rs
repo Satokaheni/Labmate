@@ -77,8 +77,8 @@ async fn config_dir_now(app: &AppHandle) -> Result<PathBuf, String> {
 pub async fn bootstrap(app: AppHandle, engine: State<'_, Engine>) -> Result<Bootstrap, String> {
     let sessions = engine.sessions().await?;
     let path = settings_path(&app)?;
-    let replay = app_state::replay_from_env();
-    blocking(move || app_state::load_bootstrap(&sessions, &path, replay)).await
+    let env = app_state::Env::from_process();
+    blocking(move || app_state::load_bootstrap(&sessions, &path, &env)).await
 }
 
 #[tauri::command]
@@ -89,13 +89,16 @@ pub async fn save_settings(
 ) -> Result<Bootstrap, String> {
     let sessions = engine.sessions().await?;
     let path = settings_path(&app)?;
-    let replay = app_state::replay_from_env();
+    let env = app_state::Env::from_process();
     let saved =
-        blocking(move || app_state::save_settings(&sessions, &path, settings, replay)).await?;
-    if let Some(window) = app.get_webview_window("main") {
-        window
+        blocking(move || app_state::save_settings(&sessions, &path, settings, &env)).await?;
+    // The settings are saved already, so a window that won't take the theme is only logged.
+    if let Some(window) = app.get_webview_window("main")
+        && window
             .set_theme(app_state::window_theme(&saved.settings.theme))
-            .map_err(|_| "Labmate couldn't set the window's theme.".to_string())?;
+            .is_err()
+    {
+        eprintln!("could not set the window's theme");
     }
     Ok(saved)
 }
@@ -150,11 +153,12 @@ pub async fn answer_approval(
     engine: State<'_, Engine>,
     conversation: String,
     call_id: String,
+    command: String,
     answer: AnswerChoice,
 ) -> Result<(), String> {
     let sessions = engine.sessions().await?;
     sessions
-        .answer(&conversation, &call_id, answer.into())
+        .answer(&conversation, &call_id, &command, answer.into())
         .await
         .map_err(|e| e.to_string())
 }

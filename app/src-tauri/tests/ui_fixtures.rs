@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 
 use labmate_app::ui_event::{UiEnvelope, UiEvent};
+use serde_json::Value;
 
 const CLEAN: &str = include_str!("../../ui/src/fixtures/clean.json");
 const GUARD: &str = include_str!("../../ui/src/fixtures/guard.json");
@@ -26,6 +27,29 @@ const ALL: [(&str, &str); 7] = [
 
 fn parse(name: &str, text: &str) -> Vec<UiEnvelope> {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{name} does not parse: {e}"))
+}
+
+/// The typed reader drops fields it does not know, so a fixture could carry a field the app never
+/// sends and still pass. Every field of every fixture event must be one its type has.
+#[test]
+fn every_fixture_event_has_only_the_fields_its_type_has() {
+    for (name, text) in ALL {
+        let raw: Vec<Value> = serde_json::from_str(text).unwrap();
+        let typed = parse(name, text);
+        assert_eq!(raw.len(), typed.len(), "{name}: one envelope per entry");
+        for (r, t) in raw.iter().zip(&typed) {
+            let want = serde_json::to_value(&t.event).unwrap();
+            let want = want.as_object().unwrap();
+            let got = r["event"].as_object().unwrap();
+            for field in got.keys() {
+                assert!(
+                    want.contains_key(field),
+                    "{name}: a {} event has a field {field:?} its type does not have",
+                    r["event"]["type"]
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -244,9 +268,11 @@ fn check_run(name: &str, events: &[UiEnvelope]) {
     let mut waiting: Vec<String> = Vec::new();
     // Whether a model call is open, waiting for its reply.
     let mut in_call = false;
-    // Names drafted since the last model call or restart, in index order.
+    // Names drafted since the last model call or restart, in arrival order.
     let mut drafted: Vec<String> = Vec::new();
     let mut started = 0u32;
+    // The tool of each call that started, by id.
+    let mut tools: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let mut ended: Option<(String, u32)> = None;
     // The deltas since the last model call or restart.
     let (mut text, mut reasoning, mut answer) = (String::new(), String::new(), String::new());
@@ -327,7 +353,8 @@ fn check_run(name: &str, events: &[UiEnvelope]) {
                 drafted.clear();
                 pending = calls.iter().map(|c| c.id.clone()).collect();
             }
-            UiEvent::ToolStarted { id, .. } => {
+            UiEvent::ToolStarted { id, call } => {
+                tools.insert(id.clone(), call.name.clone());
                 assert_eq!(
                     pending.pop_front().as_deref(),
                     Some(id.as_str()),
@@ -350,8 +377,28 @@ fn check_run(name: &str, events: &[UiEnvelope]) {
                 chars,
                 preview,
                 cut,
+                ok,
+                facts,
                 ..
             } => {
+                // A call that ran and succeeded has metadata only for these tools; the others
+                // give the harness nothing, so their facts are missing.
+                if *ok {
+                    let tool = tools.get(id).map_or("", String::as_str);
+                    let reports = [
+                        "write_file",
+                        "edit_file",
+                        "read_symbol",
+                        "web_search",
+                        "shell",
+                        "run_tests",
+                    ];
+                    assert_eq!(
+                        facts.is_some(),
+                        reports.contains(&tool),
+                        "{name}: facts of a successful {tool} call {id}"
+                    );
+                }
                 assert!(
                     !waiting.contains(id),
                     "{name}: a call finishes after its approval"

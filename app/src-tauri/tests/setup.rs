@@ -6,7 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{Collect, Fixture, args, text};
+use common::{Collect, Fixture, args, text, wait_until};
 use labmate_app::error::AppError;
 use labmate_app::ui_event::UiEvent;
 use lm_core::permissions::PermissionMode;
@@ -51,7 +51,7 @@ async fn stop_all_does_not_wait_for_an_existing_chat_whose_start_fails() {
         args(Some(first.conversation.clone()), &fx.ws(), "Two", WW),
     );
     let start = tokio::spawn(async move { s2.start(&cfg, a, Collect::new()).await });
-    tokio::time::sleep(Duration::from_millis(300)).await; // let setup block on the FIFO
+    wait_until(|| sessions.busy(&first.conversation)).await;
     let s3 = sessions.clone();
     let stop = tokio::spawn(async move { s3.stop_all(Duration::from_secs(30)).await });
     release(harness, "max_iterations = \n").await;
@@ -65,30 +65,25 @@ async fn stop_all_does_not_wait_for_an_existing_chat_whose_start_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_chat_whose_setup_finishes_after_shutdown_begins_is_refused_and_left_empty() {
+async fn a_new_chat_started_after_shutdown_is_refused_and_leaves_no_chat() {
+    // A new chat has no id, and no slot, until its setup has run. So the refusal is checked after
+    // shutdown has begun: the start is refused, and its row is not left behind.
     let fx = Fixture::new().await;
     fx.write_harness(&["write_file", "list_dir", "shell"]);
     fx.script(vec![text("Late.")]).await;
     let sessions = fx.sessions();
-    let harness = fx.config().join("harness.toml");
-    let good = std::fs::read_to_string(&harness).unwrap();
-    fifo(&harness);
-
-    let s2 = sessions.clone();
-    let (cfg, a) = (fx.config(), args(None, &fx.ws(), "New", WW));
-    let start = tokio::spawn(async move { s2.start(&cfg, a, Collect::new()).await });
-    tokio::time::sleep(Duration::from_millis(200)).await; // let setup block on the FIFO
-    let s3 = sessions.clone();
-    let stop = tokio::spawn(async move { s3.stop_all(Duration::from_secs(30)).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    release(harness, Box::leak(good.into_boxed_str())).await;
-
-    let refused = start.await.unwrap();
+    assert_eq!(sessions.stop_all(Duration::from_secs(30)).await, 0);
+    let refused = sessions
+        .start(
+            &fx.config(),
+            args(None, &fx.ws(), "New", WW),
+            Collect::new(),
+        )
+        .await;
     assert!(
         matches!(refused, Err(AppError::ShuttingDown)),
         "got {refused:?}"
     );
-    assert_eq!(stop.await.unwrap(), 0);
     assert!(
         sessions.list().unwrap().is_empty(),
         "the chat's row is removed"
@@ -118,7 +113,7 @@ async fn a_stop_during_setup_ends_the_run_with_no_model_call() {
     );
     let k = sink.clone();
     let start = tokio::spawn(async move { s2.start(&cfg, a, k).await });
-    tokio::time::sleep(Duration::from_millis(300)).await; // let setup block on the FIFO
+    wait_until(|| sessions.busy(&first.conversation)).await;
     assert!(sessions.stop(&first.conversation));
     release(harness, Box::leak(good.into_boxed_str())).await;
 

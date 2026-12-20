@@ -87,13 +87,7 @@
       "preview": "ab_buggy.py\nab_factorial.py\nab_multi.py\nab_off.py",
       "chars": 49,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -170,13 +164,7 @@
       "preview": "     1\tdef average(nums):\n     2\t    \"\"\"Return the arithmetic mean of a list of numbers.\"\"\"\n     3\t    total = 0\n     4\t    for x in nums:\n     5\t        total += x\n     6\t    return total / len(nums) + 1    # bug: stray + 1",
       "chars": 224,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -834,13 +822,7 @@
       "preview": "     1\tdef average(nums):\n     2\t    \"\"\"Return the arithmetic mean of a list of numbers.\"\"\"\n     3\t    total = 0\n     4\t    for x in nums:\n     5\t        total += x\n     6\t    return total / len(nums)",
       "chars": 200,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -930,13 +912,7 @@
       "preview": "Not finished: you edited test_ab_buggy.py, ab_buggy.py, but no test run or run of the edited code has passed since the last edit. Run the tests (run_tests) or run the edited code, then finish. A command whose exit code a pipe, ';', '||' or '&' could hide does not count. If it cannot be verified, finish again and say so; it will be refused 1 more time, then the run ends as blocked.",
       "chars": 383,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -1096,13 +1072,7 @@
       "preview": "finished",
       "chars": 8,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {

@@ -122,11 +122,44 @@ fn a_shell_call_shows_its_first_line_and_keeps_the_whole_command() {
     let args = json!({ "command": command }).to_string();
     let c = only_call(stored(EventKind::ToolCall, call("s", "shell", &args)));
     assert_eq!(c.label, "Ran");
-    assert_eq!(c.detail, "cargo test -p calc");
+    assert_eq!(c.detail, "cargo test -p calc …");
     assert!(
         c.arguments.contains("echo echo"),
         "arguments keep the whole command"
     );
+}
+
+fn shell_detail(command: &str) -> String {
+    let args = json!({ "command": command }).to_string();
+    only_call(stored(EventKind::ToolCall, call("s", "shell", &args))).detail
+}
+
+#[test]
+fn a_one_line_shell_command_shows_no_ellipsis() {
+    assert_eq!(shell_detail("cargo test -p calc"), "cargo test -p calc");
+}
+
+#[test]
+fn a_shell_command_with_a_trailing_line_break_shows_no_ellipsis() {
+    assert_eq!(shell_detail("cargo test\n"), "cargo test");
+    assert_eq!(shell_detail("cargo test\n\n  \n"), "cargo test");
+}
+
+#[test]
+fn a_multi_line_shell_command_shows_the_ellipsis_after_its_first_line() {
+    // The screen showed only `python3 -c "` for a script that went on for many lines.
+    assert_eq!(
+        shell_detail("python3 -c \"\nimport sys\nprint(1)\n\""),
+        "python3 -c \" …"
+    );
+}
+
+#[test]
+fn a_long_first_line_with_more_lines_stays_within_200_characters_with_the_ellipsis() {
+    let command = format!("{}\nprint(1)", "x".repeat(500));
+    let detail = shell_detail(&command);
+    assert_eq!(detail.chars().count(), 200);
+    assert!(detail.ends_with(" …"), "{detail}");
 }
 
 #[test]
@@ -196,6 +229,7 @@ fn a_tool_result_maps_facts_from_run_tests() {
             assert_eq!(preview, "FAILED: 4 of 6 tests (pytest)");
             assert_eq!(chars, 29);
             assert!(!cut);
+            let facts = facts.expect("run_tests gave metadata");
             assert_eq!(facts.exit_code, Some(1));
             assert_eq!(facts.tests_total, Some(6));
             assert_eq!(facts.tests_failed, Some(4));
@@ -214,6 +248,7 @@ fn a_shell_result_reports_exit_code_and_timeout() {
     match stored(EventKind::ToolResult, payload) {
         UiEvent::ToolDone { ok, facts, .. } => {
             assert!(!ok);
+            let facts = facts.expect("shell gave metadata");
             assert_eq!(facts.exit_code, Some(2));
             assert!(facts.timed_out);
             assert_eq!(facts.tests_total, None);
@@ -229,7 +264,7 @@ fn a_web_search_result_reports_its_count() {
         "content": "3 results", "meta": {"backend_failure": false, "results": 3, "unresponsive": [], "attempts": 1}
     });
     match stored(EventKind::ToolResult, payload) {
-        UiEvent::ToolDone { facts, .. } => assert_eq!(facts.results, Some(3)),
+        UiEvent::ToolDone { facts, .. } => assert_eq!(facts.unwrap().results, Some(3)),
         other => panic!("expected tool_done, got {other:?}"),
     }
 }
@@ -274,6 +309,7 @@ fn an_unknown_result_meta_gives_empty_facts() {
                          "content": "ok", "meta": {"exit_code": 3, "total": 9}});
     match stored(EventKind::ToolResult, payload) {
         UiEvent::ToolDone { facts, .. } => {
+            let facts = facts.expect("the result had metadata");
             assert_eq!(facts.exit_code, None, "read_file reports no exit code");
             assert_eq!(facts.tests_total, None);
         }
@@ -353,4 +389,63 @@ fn a_reply_takes_the_first_finish_call_whose_arguments_decode() {
         UiEvent::ModelReply { answer, .. } => assert_eq!(answer.as_deref(), Some("second")),
         other => panic!("expected model_reply, got {other:?}"),
     }
+}
+
+#[test]
+fn a_result_with_no_metadata_has_no_facts_except_at_the_deadline() {
+    let none = |name: &str, is_error: bool, content: &str| {
+        let payload = json!({"id": "x", "name": name, "is_error": is_error, "duration_ms": 0,
+                             "content": content, "meta": null});
+        match stored(EventKind::ToolResult, payload) {
+            UiEvent::ToolDone { facts, .. } => facts,
+            other => panic!("expected tool_done, got {other:?}"),
+        }
+    };
+    assert_eq!(
+        none(
+            "shell",
+            true,
+            "Refused: the user rejected this `shell` call."
+        ),
+        None
+    );
+    assert_eq!(none("read_file", false, "text"), None);
+    let cut = none("shell", true, "interrupted: the run deadline passed");
+    assert_eq!(cut, Some(labmate_app::ui_event::Facts::default()));
+    // The same words as a success are not a deadline.
+    assert_eq!(
+        none("shell", false, "interrupted: the run deadline passed"),
+        None
+    );
+}
+
+#[test]
+fn a_shell_command_that_starts_with_blank_lines_shows_its_first_real_line() {
+    let detail = |command: &str| {
+        let args = json!({ "command": command }).to_string();
+        only_call(stored(EventKind::ToolCall, call("s", "shell", &args))).detail
+    };
+    assert_eq!(detail("\n\ncargo test"), "cargo test");
+    assert_eq!(detail("\n  \ncargo test\necho done"), "cargo test …");
+    assert_eq!(detail("   \n"), "");
+}
+
+#[test]
+fn a_command_that_started_but_could_not_be_waited_on_has_facts() {
+    let done = |content: &str, is_error: bool| {
+        let payload = json!({"id": "x", "name": "shell", "is_error": is_error, "duration_ms": 0,
+                             "content": content, "meta": null});
+        match stored(EventKind::ToolResult, payload) {
+            UiEvent::ToolDone { facts, .. } => facts,
+            other => panic!("expected tool_done, got {other:?}"),
+        }
+    };
+    let empty = Some(labmate_app::ui_event::Facts::default());
+    assert_eq!(done("failed waiting for command: Interrupted", true), empty);
+    assert_eq!(
+        done("run_tests: failed waiting for command: x", true),
+        empty
+    );
+    // Only an error counts.
+    assert_eq!(done("failed waiting for command: x", false), None);
 }

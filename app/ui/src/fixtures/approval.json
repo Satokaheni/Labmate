@@ -87,13 +87,7 @@
       "preview": "     1\tpub fn steps(n: u64) -> u64 {\n     2\t    let mut t = 0;\n     3\t    for i in 1..n {\n     4\t        t += i;\n     5\t    }\n     6\t    t\n     7\t}",
       "chars": 147,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {

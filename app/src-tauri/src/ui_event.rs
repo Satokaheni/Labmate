@@ -72,7 +72,10 @@ pub enum UiEvent {
         #[ts(type = "number")]
         chars: u64,
         cut: bool,
-        facts: Facts,
+        /// What the tool reported. Missing when the harness gave no metadata, which for a command
+        /// is a call that never ran (refused, cancelled before it ran, bad arguments, unknown
+        /// tool). A call cut short while it ran has facts, with nothing filled in.
+        facts: Option<Facts>,
     },
     Guard {
         guard: String,

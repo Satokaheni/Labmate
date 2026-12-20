@@ -60,13 +60,7 @@ fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, Stri
         ),
         "find_symbol" => ("Searched", str_of(args, "name")),
         "glob" | "grep" => ("Searched", str_of(args, "pattern")),
-        "shell" => (
-            "Ran",
-            clip(
-                str_of(args, "command").lines().next().unwrap_or(""),
-                DETAIL_CAP,
-            ),
-        ),
+        "shell" => ("Ran", shell_detail(&str_of(args, "command"))),
         "run_tests" => ("Ran tests", path()),
         "web_search" => ("Searched the web", str_of(args, "query")),
         "web_fetch" => ("Fetched", str_of(args, "url")),
@@ -74,6 +68,19 @@ fn label_and_detail(name: &str, args: &Value, workspace: &Path) -> (String, Stri
         other => return (other.to_string(), String::new()),
     };
     (label.to_string(), clip(&detail, DETAIL_CAP))
+}
+
+/// A shell command's first non-blank line. When more non-blank lines follow, ` …` is added, so a
+/// script does not look like a one-line command. The result is at most `DETAIL_CAP` characters.
+fn shell_detail(command: &str) -> String {
+    let mut lines = command.lines().filter(|line| !line.trim().is_empty());
+    let first = lines.next().unwrap_or("");
+    let more = lines.next().is_some();
+    if more {
+        format!("{} …", clip(first, DETAIL_CAP - 2))
+    } else {
+        clip(first, DETAIL_CAP)
+    }
 }
 
 /// A path inside the workspace is shown relative to it, the workspace itself as `.`. Any other
@@ -125,8 +132,24 @@ pub fn covers(tool: &str, command: &str) -> Option<String> {
     Some(distinct.join(", "))
 }
 
+/// What the harness writes as the result of a call it cut off at the run's deadline. That result
+/// has no metadata, but the call did run.
+const DEADLINE_RESULT: &str = "interrupted: the run deadline passed";
+
+/// What the harness's command runner writes when the process started but waiting for it failed.
+/// That error has no metadata either, and the command did run.
+const WAIT_FAILED: &str = "failed waiting for command: ";
+
 /// The numbers a tool reported in its result metadata, read only for the tools that report them.
-pub fn facts(name: &str, meta: &Value) -> Facts {
+/// `None` when the harness gave no metadata: the call was refused, cancelled while its question
+/// was open, had bad arguments or named no tool, so it never ran. The one exception is a call cut
+/// off by the run's deadline, or one whose process started but could not be waited on: neither
+/// has metadata, and both ran.
+pub fn facts(name: &str, meta: &Value, is_error: bool, content: &str) -> Option<Facts> {
+    if meta.is_null() {
+        let ran = content == DEADLINE_RESULT || content.contains(WAIT_FAILED);
+        return (is_error && ran).then(Facts::default);
+    }
     let mut facts = Facts::default();
     match name {
         "shell" => {
@@ -145,5 +168,5 @@ pub fn facts(name: &str, meta: &Value) -> Facts {
         "web_search" => facts.results = opt_u32(meta, "results"),
         _ => {}
     }
-    facts
+    Some(facts)
 }

@@ -21,7 +21,7 @@ export type Step =
       preview?: string;
       chars?: number;
       cut?: boolean;
-      facts?: Facts;
+      facts?: Facts | null;
     }
   | { kind: 'guard'; guard: string; action: string; message: string; draft?: string }
   | { kind: 'note'; text: string };

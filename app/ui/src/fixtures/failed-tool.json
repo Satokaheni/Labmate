@@ -96,13 +96,7 @@
       "preview": "     1\tdef factorial(n):\n     2\t    \"\"\"Return n! (product of 1..n). 0! == 1.\"\"\"\n     3\t    result = 1\n     4\t    for i in range(1, n):          # bug: excludes n\n     5\t        result *= i\n     6\t    return result",
       "chars": 213,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -139,13 +133,7 @@
       "preview": "ab_buggy.py\nab_factorial.py\nab_multi.py\nab_off.py",
       "chars": 49,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -554,13 +542,7 @@
       "preview": "old_string and new_string are identical; nothing to change",
       "chars": 58,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {
@@ -590,7 +572,7 @@
           "id": "yAoHM5OdNPcHaWnblCGSHWAn0iFAL7ex",
           "name": "shell",
           "label": "Ran",
-          "detail": "python3 -c \"",
+          "detail": "python3 -c \" …",
           "added": null,
           "removed": null,
           "arguments": "{\"command\":\"python3 -c \\\"\\nimport sys\\nsys.path.insert(0, '.')\\nfrom ab_factorial import factorial\\nexpected = 3041409320171337804361260816698239952160766024608025342917333759812491353536000000\\ngot = factorial(50)\\nprint('match:', got == expected)\\nprint('expected:', expected)\\nprint('got:     ', got)\\nimport math\\nprint('math:    ', math.factorial(50))\\nprint('len exp:', len(str(expected)), 'len got:', len(str(got)))\\n\\\"\"}"
@@ -616,7 +598,7 @@
         "id": "yAoHM5OdNPcHaWnblCGSHWAn0iFAL7ex",
         "name": "shell",
         "label": "Ran",
-        "detail": "python3 -c \"",
+        "detail": "python3 -c \" …",
         "added": null,
         "removed": null,
         "arguments": "{\"command\":\"python3 -c \\\"\\nimport sys\\nsys.path.insert(0, '.')\\nfrom ab_factorial import factorial\\nexpected = 3041409320171337804361260816698239952160766024608025342917333759812491353536000000\\ngot = factorial(50)\\nprint('match:', got == expected)\\nprint('expected:', expected)\\nprint('got:     ', got)\\nimport math\\nprint('math:    ', math.factorial(50))\\nprint('len exp:', len(str(expected)), 'len got:', len(str(got)))\\n\\\"\"}"
@@ -886,13 +868,7 @@
       "preview": "finished",
       "chars": 8,
       "cut": false,
-      "facts": {
-        "exit_code": null,
-        "timed_out": false,
-        "tests_total": null,
-        "tests_failed": null,
-        "results": null
-      }
+      "facts": null
     }
   },
   {

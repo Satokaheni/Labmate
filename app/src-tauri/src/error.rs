@@ -1,11 +1,19 @@
 //! What the app says when a chat can't be read or run. Each message goes straight to the screen,
-//! so each is a plain sentence that says what to fix. Raw text from the store or from a config
-//! file is never shown: a config line can hold a key.
+//! so each is a plain sentence that says what to fix.
+//!
+//! Nothing from a config file or from the store is shown as it was written. A config line can
+//! hold a key pasted into the wrong setting, and the store's text is SQLite's own. What the app
+//! shows names the file or the setting, or the store's path. The store's raw text goes to the log;
+//! a config file's never does, since it may hold the key.
+
+use std::path::Path;
 
 use lm_core::conversation::ResumeError;
 use lm_core::setup::SetupError;
 use lm_store::StoreError;
 use thiserror::Error;
+
+pub(crate) use crate::config_message::{is_config_text, setup_message};
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -23,107 +31,134 @@ pub enum AppError {
         "This chat was recorded before conversations were saved. You can read it, but not continue it."
     )]
     NoHistory,
-    #[error("This chat's saved history can't be read by this version of Labmate: {0}")]
-    Corrupt(String),
-    #[error("More than one chat starts with {0}. Type more of its id.")]
+    #[error("This chat's saved history can't be read by this version of Labmate.")]
+    Corrupt,
+    #[error("More than one chat matches {0}, so Labmate can't tell which one you mean.")]
     Ambiguous(String),
     /// A setup message, already reduced to a plain sentence by `setup_message`.
     #[error("{0}")]
     Setup(String),
-    #[error("Labmate couldn't write to its store at {0}, so this chat can't be saved.")]
+    #[error(
+        "Labmate couldn't write to its store at {0}, so this chat can't be saved. Check that the folder exists and can be written to, then try again."
+    )]
     CannotSave(String),
-    /// The detail is kept for the log, not shown.
-    #[error("Labmate couldn't use its store.")]
-    Store(String),
+    #[error("This store was written by a newer Labmate. Update the app to open it.")]
+    NewerStore,
+    #[error(
+        "Labmate couldn't use its store at {path}. Check that the folder exists and can be written to, then try again."
+    )]
+    Store { path: String },
     #[error("This chat is running. Stop it before you delete it.")]
     DeleteWhileRunning,
+    #[error("Labmate is closing, so this chat can't be deleted now.")]
+    ClosingDelete,
     #[error("The run stopped before it could start. Send the message again.")]
     EndedBeforeStart,
     #[error(
         "No question is waiting for that call. It may have been answered already, or the run may have ended."
     )]
     NoQuestion,
+    #[error(
+        "The command on the card has changed, so your answer wasn't sent. Look at the card again."
+    )]
+    CardChanged,
     #[error("Labmate is closing, so this message wasn't sent.")]
     ShuttingDown,
 }
 
-impl From<StoreError> for AppError {
-    fn from(e: StoreError) -> AppError {
-        eprintln!("store error: {e}");
-        AppError::Store(e.to_string())
+/// The store failed: the detail is logged, and the screen gets the store's path and what to do.
+pub(crate) fn from_store(e: StoreError, store: &Path) -> AppError {
+    eprintln!("store error: {e}");
+    if matches!(e, StoreError::NewerSchema { .. }) {
+        return AppError::NewerStore;
+    }
+    AppError::Store {
+        path: store.display().to_string(),
     }
 }
 
-impl From<SetupError> for AppError {
-    fn from(e: SetupError) -> AppError {
-        AppError::Setup(setup_message(&e.to_string()))
-    }
-}
-
-impl From<ResumeError> for AppError {
-    fn from(e: ResumeError) -> AppError {
-        match e {
-            ResumeError::NotFound(key) => AppError::NotFound(key),
-            ResumeError::Ambiguous(key) => AppError::Ambiguous(key),
-            ResumeError::NoHistory(_) => AppError::NoHistory,
-            ResumeError::Corrupt { error, .. } => AppError::Corrupt(error),
-            ResumeError::Store(e) => e.into(),
+pub(crate) fn from_resume(e: ResumeError, store: &Path) -> AppError {
+    match e {
+        ResumeError::NotFound(key) => AppError::NotFound(key),
+        ResumeError::Ambiguous(key) => AppError::Ambiguous(key),
+        ResumeError::NoHistory(_) => AppError::NoHistory,
+        ResumeError::Corrupt { error, .. } => {
+            eprintln!("history error: {error}");
+            AppError::Corrupt
         }
+        ResumeError::Store(e) => from_store(e, store),
     }
 }
 
-/// Reduces a setup message to one plain line. A TOML parse error prints the offending line of
-/// the file, which can hold an API key, so it becomes the file name and the position only. Any
-/// other message keeps its first line.
-pub(crate) fn setup_message(message: &str) -> String {
-    const AT: &str = " TOML parse error at line ";
-    if let Some(at) = message.find(AT) {
-        let file = message[..at]
-            .rsplit('\n')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_end_matches(':')
-            .trim();
-        let file = if file.is_empty() {
-            "A config file"
-        } else {
-            file
-        };
-        let rest = &message[at + AT.len()..];
-        let line: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        let column = rest
-            .find("column ")
-            .map(|i| {
-                rest[i + "column ".len()..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect::<String>()
-            })
-            .unwrap_or_default();
-        return if column.is_empty() {
-            format!("{file} has a mistake at line {line}.")
-        } else {
-            format!("{file} has a mistake at line {line}, column {column}.")
+/// A setup failure. A store failure during setup is reported as the store's, not as setup's.
+pub(crate) fn from_setup(e: &SetupError, store: &Path) -> AppError {
+    let text = e.to_string();
+    if !is_config_text(&text) && text.contains("is newer than this labmate understands") {
+        eprintln!("store error during setup: {text}");
+        return AppError::NewerStore;
+    }
+    // Config text is never logged: it may hold a key. Only text from the store is.
+    if !is_config_text(&text) && is_store_text(&text) {
+        eprintln!("store error during setup: {text}");
+        return AppError::Store {
+            path: store.display().to_string(),
         };
     }
-    message.lines().next().unwrap_or("").to_string()
+    AppError::Setup(setup_message(&text))
+}
+
+/// True for text that came from the store (SQLite, JSON, files or the lock).
+pub(crate) fn is_store_text(text: &str) -> bool {
+    [
+        "sqlite error",
+        "json error",
+        "file error",
+        "store lock poisoned",
+        "cannot open store",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::setup_message;
+    use super::{AppError, from_setup, setup_message};
+    use lm_core::setup::SetupError;
 
+    // The loaders' own messages are checked from real files in `tests/config_messages.rs`. This
+    // checks the fallback: a message no rule knows shows no part of its text.
     #[test]
-    fn a_toml_error_shows_the_position_and_no_line() {
-        let raw = "models.toml: TOML parse error at line 4, column 42\n  |\n4 | auth = { api_key = \"sk-SECRET\" \n";
-        let msg = setup_message(raw);
-        assert_eq!(msg, "models.toml has a mistake at line 4, column 42.");
-        assert!(!msg.contains("sk-SECRET"));
+    fn an_unknown_message_shows_no_part_of_its_text() {
+        let shown = setup_message("something new went wrong with sk-FAKE-PROBE-VALUE");
+        assert_eq!(shown, "A config file has a value that isn't valid.");
+        assert!(!shown.contains("sk-FAKE"));
+    }
+
+    // A broken regex in a config file can hold any words, a store error's included. Its text
+    // is about a config value, so it is never taken for the store's, and never logged.
+    #[test]
+    fn a_config_regex_with_a_store_errors_words_is_still_a_config_error() {
+        for words in [
+            "is newer than this labmate understands",
+            "json error",
+            "sqlite error",
+        ] {
+            let text = format!(
+                "harness.toml: guards.failure_markers: invalid regex \"{words} sk-PROBE(\": unclosed group"
+            );
+            let shown = from_setup(&SetupError(text), std::path::Path::new("/s"));
+            let AppError::Setup(message) = shown else {
+                panic!("{words}: taken for a store error: {shown:?}");
+            };
+            assert!(message.contains("guards.failure_markers"), "{message}");
+            assert!(!message.contains("PROBE"), "{message}");
+        }
     }
 
     #[test]
-    fn other_setup_messages_keep_their_first_line() {
-        assert_eq!(setup_message("guards.x: bad\nmore"), "guards.x: bad");
+    fn an_ambiguous_id_is_not_told_to_type_more_of_it() {
+        let msg = AppError::Ambiguous("ab".into()).to_string();
+        assert!(!msg.contains("more of its id"), "{msg}");
+        assert!(msg.contains("ab"));
     }
 }

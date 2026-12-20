@@ -304,3 +304,11 @@ fn token_totals_saturate_instead_of_overflowing() {
         other => panic!("expected ended, got {other:?}"),
     }
 }
+
+#[test]
+fn incomplete_is_a_bare_marker_on_the_wire() {
+    let v = serde_json::to_value(UiEvent::Incomplete).unwrap();
+    assert_eq!(v, json!({ "type": "incomplete" }));
+    let back: UiEvent = serde_json::from_value(v).unwrap();
+    assert_eq!(back, UiEvent::Incomplete);
+}

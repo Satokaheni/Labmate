@@ -2,7 +2,7 @@
 
 export type Settings = {
 /**
- * Where the harness config is. Overridden by `LABMATE_CONFIG` when that is set.
+ * Where the harness config is. `LABMATE_CONFIG` wins over this when it is set.
  */
 config_dir: string | null,
 /**

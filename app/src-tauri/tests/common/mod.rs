@@ -264,8 +264,20 @@ pub fn is_stored(e: &UiEnvelope) -> bool {
             | UiEvent::AnswerDelta { .. }
             | UiEvent::CallDrafted { .. }
             | UiEvent::Restarted
+            | UiEvent::Incomplete
             | UiEvent::RunClosed { .. }
     )
+}
+
+/// Waits until `cond` holds, checking every 5 ms, for up to 30 s. Use this in place of a sleep.
+pub async fn wait_until(cond: impl Fn() -> bool) {
+    let held = tokio::time::timeout(Duration::from_secs(30), async {
+        while !cond() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(held.is_ok(), "the condition held within 30 s");
 }
 
 /// The envelope with its time cleared, so two copies of one event compare equal.
