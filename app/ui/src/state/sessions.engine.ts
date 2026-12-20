@@ -51,8 +51,9 @@ export async function trial(seed: number, kind: Kind, trace = false): Promise<{ 
    */
   const settingsNow = (): Chosen => {
     const saved = s.getState().bootstrap?.settings;
-    const model = MODELS.find((m) => m.name === saved?.model) ? saved!.model! : 'm';
-    const can = MODELS.find((m) => m.name === model)!.can_set_budget;
+    const known = MODELS.find((m) => m.name === saved?.model);
+    const model = known ? known.name : 'm';
+    const can = (known ?? MODELS.find((m) => m.name === 'm'))?.can_set_budget ?? false;
     return { model, turn_budget: can ? (saved?.turn_budget ?? null) : null, mode: saved?.mode ?? 'workspace-write' };
   };
   const pressed_ = (text: string) => chosen.set(text, [...(chosen.get(text) ?? []), settingsNow()]);

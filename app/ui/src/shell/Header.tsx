@@ -2,6 +2,7 @@
 // (which asks first) and Show in Finder. A narrow window also gets the button that opens the drawer.
 import { useState, type RefObject } from 'react';
 import { Menu } from 'lucide-react';
+import { firstLine } from '../shared/text';
 import { folderLabels, normalizeFolder } from '../sidebar/order';
 import { useOpenFolder } from '../sidebar/useOpenFolder';
 import { useChatList, useOpenChat, useSelected } from '../state/hooks';
@@ -33,12 +34,14 @@ function useHeaderFacts() {
   const pending = useSelected((s) => (s.chats[id]?.pending ?? null) !== null);
   const info = open.kind === 'chat' ? list.find((c) => c.id === open.id) : undefined;
   const isChat = open.kind === 'chat';
+  // Until the list has the chat, the first line of what was sent is its title.
+  const sentText = useSelected((s) => (s.open.kind === 'chat' ? s.chats[s.open.id]?.pending : s.open.kind === 'fresh' ? s.fresh[s.open.token]?.pending : null)) ?? '';
   return {
     id: open.kind === 'chat' ? open.id : '',
     isChat,
     folder,
     folderLabel: folder ? labelAmong(list.map((c) => c.workspace), folder) : '',
-    title: isChat ? info?.title ?? '' : 'New chat',
+    title: isChat ? info?.title ?? firstLine(sentText) : firstLine(sentText) || 'New chat',
     canDelete: isChat && !running && !pending,
     // Only a saved chat has a folder to show in Finder; a fresh chat has none to show yet.
     canReveal: isChat && folder !== '' && info?.workspace_exists !== false,

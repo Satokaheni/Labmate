@@ -57,5 +57,6 @@ export function useMention(draft: Draft, api: Api, workspace: string) {
   };
 
   const search = useCallback((query: string) => api.searchFiles(workspace, query), [api, workspace]);
-  return { picker, closePicker: () => setPicker(null), pick, mention, onInput, search };
+  const closePicker = useCallback(() => setPicker(null), []);
+  return { picker, closePicker, pick, mention, onInput, search };
 }

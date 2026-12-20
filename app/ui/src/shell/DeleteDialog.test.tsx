@@ -53,4 +53,16 @@ describe('Cancel during a delete', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('Esc does not close the question while the delete is on its way', () => {
+    const onClose = vi.fn();
+    render(<DeleteDialog title="x" onDelete={() => new Promise(() => {})} onClose={onClose} />);
+    const dialog = document.querySelector('dialog') as HTMLDialogElement;
+    expect(fireEvent(dialog, new Event('cancel', { cancelable: true }))).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onClose.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(fireEvent(dialog, new Event('cancel', { cancelable: true }))).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

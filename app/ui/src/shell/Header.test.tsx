@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../composer/popoverShim';
 import { App } from '../App';
 import { fakeApi, info } from './testing';
@@ -95,5 +95,21 @@ describe('the header folder name', () => {
     const crumb = screen.getByRole('navigation', { name: 'Location' });
     expect(crumb.textContent).toContain('one/api');
     expect(screen.getByText('two/api')).toBeTruthy();
+  });
+});
+
+describe('a message just sent from a new chat', () => {
+  it('shows as a bubble at once, and its first line is the title until the list has the chat', async () => {
+    const api = fakeApi({ list: [info('a', { title: 'Alpha', workspace: '/w' })] }, { sendMessage: vi.fn((): Promise<never> => new Promise(() => {})) });
+    render(<App api={api} />);
+    await screen.findByText('Alpha');
+    storeOf().newChat('/w');
+    void storeOf().send('Fix the parser\nand the tests');
+    await waitFor(() => expect(screen.queryByText('Ask about the code in a folder, or give Labmate a goal.')).toBeNull());
+    expect(document.querySelector('[role="log"]')?.textContent).toContain('and the tests');
+    expect(screen.queryByText('Ask about the code in a folder, or give Labmate a goal.')).toBeNull();
+    const crumb = screen.getByRole('navigation', { name: 'Location' });
+    expect(crumb.textContent).toContain('Fix the parser');
+    expect(crumb.textContent).not.toContain('New chat');
   });
 });

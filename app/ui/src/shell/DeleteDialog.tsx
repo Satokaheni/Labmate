@@ -37,7 +37,11 @@ export function DeleteDialog({ title, onDelete, onClose }: Props) {
   };
 
   return (
-    <dialog ref={ref} className="delete-dialog" aria-labelledby="delete-title" onCancel={onClose}>
+    <dialog ref={ref} className="delete-dialog" aria-labelledby="delete-title" onCancel={(e) => {
+        // Esc while the delete is on its way does not close the question.
+        if (busy) e.preventDefault();
+        else onClose();
+      }}>
       <p id="delete-title" className="dialog-text">
         {deleteQuestion(visibleText(title).text)}
       </p>

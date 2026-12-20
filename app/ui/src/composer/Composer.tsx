@@ -111,7 +111,7 @@ export function Composer() {
     // What was open for the chat that was left (the + menu, the file picker) closes with it.
     setPlusOpen(false);
     closePicker();
-  }, [key]);
+  }, [key, closePicker]);
   const hadCard = useRef(false);
   useEffect(() => {
     if (hadCard.current && approval === undefined) focusBox();
@@ -182,7 +182,7 @@ export function Composer() {
   const banner = choice && {
     message: choice.message,
     retryLabel: choice.retryLabel,
-    onRetry: choice.retry === 'send' ? () => void submit() : choice.retry === 'config' ? () => void retryConfig() : undefined,
+    onRetry: choice.retry === 'send' ? (draft.hasText ? () => void submit() : undefined) : choice.retry === 'config' ? () => void retryConfig() : undefined,
     onClose: choice.close ? closers[choice.close] : undefined,
     action: choice.action ? { label: NEW_CHAT_IN_FOLDER, onClick: () => store.newChat(workspace) } : undefined,
   };

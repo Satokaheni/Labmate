@@ -1,6 +1,7 @@
 // The window once it is set up: the sidebar, and the centre column (header, chat or empty chat, and
 // the input box). The centre has its own error boundary, so a broken chat leaves the sidebar working.
 import { useEffect, useRef, useState } from 'react';
+import { StatusLine } from './StatusLine';
 import { Composer } from '../composer/Composer';
 import { Sidebar } from '../sidebar/Sidebar';
 import { RAIL_WIDTH, readCollapsed, readWidth, writeCollapsed, writeWidth } from '../sidebar/prefs';
@@ -106,6 +107,7 @@ export function Shell() {
         <ErrorBoundary resetKey="box" fallback={() => <p className="boundary-detail" role="alert">The input box couldn't be drawn.</p>}>
           <Composer />
         </ErrorBoundary>
+        <StatusLine />
       </main>
     </Frame>
   );
