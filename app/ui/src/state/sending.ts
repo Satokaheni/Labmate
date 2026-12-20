@@ -20,14 +20,21 @@ function gather(text: string, queue: string[], draft: string) {
 }
 
 /**
- * A draft that holds exactly the text just sent is emptied; anything newer stays. Text gathered above
- * it meanwhile (a queue that came back, a failed send) stays too, in front.
+ * Takes the text just sent out of a draft that moved on while the model was checked: what was typed
+ * after it stays, and so does text gathered in front of it (a queue that came back, a failed send).
+ * The text must stand on its own: at the start or after a blank line, and before a space or the end.
  */
 function withoutText(draft: string, text: string): string {
   const sent = text.trim();
   const held = draft.trim();
   if (held === sent) return '';
-  return held.endsWith(`\n\n${sent}`) ? held.slice(0, -(sent.length + 2)).trimEnd() : draft;
+  for (let at = held.indexOf(sent); sent !== '' && at >= 0; at = held.indexOf(sent, at + 1)) {
+    const before = held.slice(0, at);
+    const after = held.slice(at + sent.length);
+    if (!(before === '' || before.endsWith('\n\n')) || !(after === '' || /^\s/.test(after))) continue;
+    return [before.trimEnd(), after.trimStart()].filter((part) => part !== '').join('\n\n');
+  }
+  return draft;
 }
 
 export function createSending(core: Core, loading: Loading): Sending {

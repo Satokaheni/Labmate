@@ -1,63 +1,200 @@
-import { createStore } from './store';
-import { apply } from './reducer';
-import { emptyChat } from './types';
-import { seeded } from './testing';
 // A seeded engine and a random user for the store, with every move that has stranded or doubled text:
 // runs live at the start, attaches answered late and refused, turns the store can't read (in a view, and
-// at the end of a live run), deletes that fail or are refused, Stop, a reload, and an input box that
-// writes its draft before it sends. The engine keeps the pump's rules: stored events carry a seq, a run's
-// slot is freed before its close is delivered, an attach replays the turn's stored events and then
-// drops deltas until the next model call.
-const started = (goal = 'Hi') => ({ type: 'turn_started', goal, workspace: '/w', model: 'm', permission_mode: 'workspace-write' });
-const ended = (status: string, answer = '') => ({ type: 'ended', status, answer, elapsed_s: 1, tool_calls: 0, guard_refusals: 0, tokens: 0 });
-const reply = (x: any = {}) => ({ type: 'model_reply', summary: false, text: '', reasoning: null, calls: [], answer: null, elapsed_ms: 10, prompt_tokens: 1, completion_tokens: 1, reasoning_tokens: 0, ...x });
-const call = (id: string, name = 'shell') => ({ id, name, label: name, detail: '', added: null, removed: null, arguments: '{}' });
-const micro = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-export async function trial(seed: number, o0: any, trace = false) {
-  let o = { fail: 0, loadFail: 0, incView: 0, incLive: 0, delFail: 0, ...o0 };
-  const rnd = seeded(seed); const pick = (n: number) => Math.floor(rnd() * n); const frames: any[] = []; const ops: Array<() => void> = []; const convs: any = {}; const accepted: string[] = []; const typedAll: string[] = []; const discarded = new Set<string>(); const bad: string[] = []; const log: string[] = []; let ids = 0, texts = 0;
-  const L = (x: string) => { if (trace) log.push(x); };
-  for (const id of ['old1', 'old2']) convs[id] = { id, stored: [], run: null, turns: 0 };
-  const sinkPush = (k: any, e: any) => { if (k.owed) { if (e.seq) k.missed.push(e); return; } if (e.event.type === 'model_call') k.gap = false; if (e.event.type.endsWith('_delta') && k.gap) return; k.q.push(e); };
-  const newSink = (on: any, gap: boolean) => ({ q: [] as any[], on, gap, owed: false, missed: [] as any[] });
-  const begin = (c: any, goal: string, sinks: any[]) => {
-    c.turns++; const S = `${c.id}-s${c.turns}`; const base = { conversation: c.id, session: S, turn: c.turns, at: 1 }; let seq = 1; const st = (event: any) => ({ ...base, seq: ++seq, event }); const lv = (event: any) => ({ ...base, seq: null, event });
-    const status = ['done', 'done', 'cancelled', 'blocked'][pick(4)]; const script: any[] = [st({ type: 'model_call', summary: false }), lv({ type: 'text_delta', text: 'Look' }), lv({ type: 'text_delta', text: 'ing' }), st(reply({ text: 'Looking', calls: [call('a'), call('b')] })), st({ type: 'tool_started', id: 'a', call: call('a') })];
-    if (rnd() < 0.4) script.push(st({ type: 'approval_asked', call_id: 'a', tool: 'shell', command: `cmd ${S}`, folder: '/w', covers: null }), 'gate', st({ type: 'approval_answered', call_id: 'a', answer: 'allow_once', waited_ms: 1 }));
-    script.push(st({ type: 'tool_done', id: 'a', ok: true, duration_ms: 1, preview: '', chars: 0, cut: false, facts: {} })); if (status === 'done') script.push(st({ type: 'model_call', summary: false }), lv({ type: 'answer_delta', text: 'do' }), st(reply({ calls: [call('f', 'finish')], answer: 'done' }))); if (status === 'cancelled') script.push(st({ type: 'cancelled' })); script.push(st(ended(status, status === 'done' ? 'done' : 'x')));
-    c.run = { script, sinks, gate: false, base }; const ts = { ...base, seq: 1, event: started(goal) }; c.stored.push(ts); sinks.forEach((k) => sinkPush(k, ts)); return { conversation: c.id, session: S, turn: c.turns };
+// at the end of a live run), deletes that fail or are refused, Stop, a reload, a folder chosen with text
+// in the box, and an input box that writes its draft on every change and keeps typing while the model is
+// checked. The engine keeps the pump's rules: stored events carry a seq, a run's slot is freed before its
+// close is delivered, an attach replays the turn's stored events and then drops deltas until the next
+// model call.
+import { createWorld } from './sessions.fake';
+import { judge } from './sessions.judge';
+import { micro, type Kind } from './sessions.world';
+import { createStore } from './store';
+import type { Chat } from './types';
+
+export async function trial(seed: number, kind: Kind, trace = false): Promise<{ bad: string[]; log: string[] }> {
+  const world = createWorld(seed, kind, trace);
+  const { o, pick, ops, convs, accepted, bad, log, L, begin, api, running, engine, sinks, deliver, rnd } = world;
+  const frames: Array<() => void> = [];
+  const typedAll: string[] = [];
+  const discarded = new Set<string>();
+  let texts = 0;
+
+  if (o.boot) {
+    begin(convs.old1, 'earlier', []);
+    if (rnd() < 0.5) begin(convs.old2, 'earlier', []);
+  }
+  const s = createStore(api, { schedule: (f) => void frames.push(f) });
+  const starting = s.start();
+  if (!o.boot) await starting;
+  else await micro();
+
+  // What the user does.
+  type Current = { draft: string; pending: string | null; running?: boolean; approval?: Chat['approval'] };
+  const cur = (): Current => {
+    const st = s.getState();
+    if (st.open.kind === 'fresh') return st.fresh[st.open.token];
+    return st.chats[st.open.id] ?? { draft: '', pending: null, running: false };
   };
-  const viewOf = (c: any) => { const ev: any[] = []; for (const S of new Set(c.stored.map((e: any) => e.session))) { const mine = c.stored.filter((e: any) => e.session === S); if (rnd() < o.incView) ev.push({ ...mine[0], seq: null, event: { type: 'incomplete' } }); else ev.push(...mine); } return ev; };
-  const api: any = {
-    bootstrap: async () => ({ settings: { workspace: '/w', model: 'm' }, config: { state: 'missing' }, conversations: [], running: Object.values(convs).filter((c: any) => c.run).map((c: any) => c.id), mac: false, replay: null }), listConversations: async () => [],
-    sendMessage: (a: any, on: any) => new Promise((res, rej) => { let c = a.conversation ? convs[a.conversation] : null; L(`  send ${a.conversation ?? 'new'} ${a.goal}`); if (c?.deleted) { ops.push(() => rej('gone')); return; } if (c?.run) { ops.push(() => rej('busy')); bad.push(`sent while running`); return; } if (rnd() < o.fail) { ops.push(() => rej('setup')); return; } if (!c) { const id = `new${++ids}`; c = convs[id] = { id, stored: [], run: null, turns: 0 }; } accepted.push(a.goal); const r = begin(c, a.goal, [newSink(on, false)]); let told = false; const tell = () => { if (!told) { told = true; res(r); } }; if (!o.lateStart) c.run.tell = tell; ops.push(tell); }),
-    openConversation: (id: string) => new Promise((res, rej) => { const c = convs[id]; L(`  load ${id}`); const fail = rnd() < o.loadFail; ops.push(() => { L(`  load ${id} ${fail ? 'fails' : 'ok'}`); if (fail || c.deleted) rej('store busy'); else res({ info: {}, events: viewOf(c), blocked_reason: null }); }); }),
-    attachRun: (id: string, on: any) => new Promise<void>((res, rej) => { const c = convs[id]; L(`  attach ${id} ${c.run ? 'ok' : 'refused'}`); if (!c.run) { ops.push(() => { L(`  attach ${id} refusal arrives`); rej("This chat isn't running."); }); return; } const k = newSink(on, true); c.stored.filter((e: any) => e.session === c.run.base.session).forEach((e: any) => k.q.push(e)); c.run.sinks.push(k); ops.push(() => res()); }),
-    answerApproval: async (id: string, _c: string, command: string) => { const c = convs[id]; if (!c.run?.gate) throw 'No question'; if (command !== `cmd ${c.run.base.session}`) bad.push('wrong command answered'); c.run.gate = false; },
-    stopRun: async (id: string) => { const c = convs[id]; if (!c?.run) return false; const r = c.run; if (r.stopped) return true; r.stopped = true; r.gate = false; const last = c.stored.at(-1).seq; r.script = [{ ...r.base, seq: last + 1, event: { type: 'cancelled' } }, { ...r.base, seq: last + 2, event: ended('cancelled', 'x') }]; return true; },
-    renameConversation: async () => {}, deleteConversation: (id: string) => new Promise<void>((res, rej) => { const c = convs[id]; const no = !!c.run || rnd() < o.delFail; if (!no) c.deleted = true; ops.push(() => (no ? rej('not deleted') : res())); }),
+  /** Set between pressing Send and the send that follows: the box can't send again. */
+  let pressed = false;
+  const type = () => {
+    const t = `<m${++texts}>`;
+    typedAll.push(t);
+    const c = cur();
+    s.setDraft(c.draft ? `${c.draft} ${t}` : t);
+    L(`  typed ${t} in ${JSON.stringify(s.getState().open)}`);
   };
-  if (o.boot) { begin(convs.old1, 'earlier', []); if (rnd() < 0.5) begin(convs.old2, 'earlier', []); }
-  const s = createStore(api, { schedule: (f) => { frames.push(f); } }); const starting = s.start(); const late: any[] = []; if (!o.boot) await starting; else await micro();
-  const engine = () => { const runs = Object.values(convs).filter((c: any) => c.run && !c.run.gate) as any[]; if (!runs.length) return; const c = runs[pick(runs.length)]; const e = c.run.script.shift(); const r = c.run;
-    if (e === 'gate') { r.gate = true; r.sinks.forEach((k: any) => { if (k.owed) { k.owed = false; k.gap = true; k.q.push(...k.missed.splice(0)); } }); return; }
-    if (e) { if (e.seq) c.stored.push(e); r.sinks.forEach((k: any) => { if (rnd() < o.incLive) k.owed = true; sinkPush(k, e); }); }
-    if (!r.script.length) { c.run = null; r.tell?.(); r.sinks.forEach((k: any) => { if (k.owed && k.missed.length) k.q.push({ ...r.base, seq: null, event: { type: 'incomplete' } }); k.q.push({ ...r.base, seq: null, event: { type: 'run_closed', saved: true } }); late.push(k); }); } };
-  const sinks = () => [...late, ...Object.values(convs).flatMap((c: any) => c.run?.sinks ?? [])].filter((k: any) => k.q.length); const deliver = () => { const k = sinks(); if (!k.length) return; const x = k[pick(k.length)]; const b = x.q.splice(0, 1 + pick(5)); L(`  deliver ${b[0].session}: ${b.map((e: any) => `${e.event.type}${e.seq ?? ''}`).join(',')}`); x.on(b); };
-  const cur = (): any => { const st = s.getState(); return st.open.kind === 'chat' ? st.chats[st.open.id] ?? { draft: '', running: false } : st.fresh[st.open.token]; };
-  let boxTarget = ''; const type = () => { if (boxTarget) return; const t = `<m${++texts}>`; typedAll.push(t); s.setDraft(cur().draft ? `${cur().draft} ${t}` : t); L(`  typed ${t} in ${JSON.stringify(s.getState().open)}`); };
-  const submit = () => { const c = cur(); if (!c.draft) return;
-    // A box that writes every change, sends to the chat that was open when Send was pressed, and is
-    // locked until the send has gone (a model check runs in between).
-    if (o.box) { if (boxTarget) return; const to = s.getState().open; const d = c.draft; boxTarget = JSON.stringify(to); L(`  press send in ${boxTarget}`); ops.push(() => { boxTarget = ''; L(`  box sends to ${JSON.stringify(to)}`); void s.send(d, to); }); return; }
-    if (s.getState().open.kind === 'chat' && c.running) s.queueText(c.draft); else { if (s.getState().open.kind === 'fresh' && c.pending !== null && !o.secondSend) return; const d = c.draft; if (!o.keepDraft) s.setDraft(''); void s.send(d); } };
-  const del = () => { const k = Object.keys(s.getState().chats); if (!k.length) return; const id = k[pick(k.length)]; const c: any = s.getState().chats[id]; const held = JSON.stringify([c.draft]); L(`  delete ${id} ${JSON.stringify({ r: c.running, p: c.pending, q: c.queue, d: c.draft })}`); s.remove(id).then(() => { for (const t of held.match(/<m\d+>/g) ?? []) discarded.add(t); }, () => undefined); };
-  const user: Array<[string, () => void]> = [['type', type], ['type', type], ['submit', submit], ['submit', submit], ['submit', submit], ['open', () => { const id = ['old1', 'old2', ...Object.keys(s.getState().chats)][pick(2 + Object.keys(s.getState().chats).length)]; L(`  open ${id}`); s.openChat(id); }], ['new', () => s.newChat(['/a', '/b'][pick(2)])], ['fresh', () => { const k = Object.keys(s.getState().fresh); if (k.length) s.openFresh(Number(k[pick(k.length)])); }], ['answer', () => { const c = cur(); if (c.approval) void s.answer(c.approval, 'allow_once'); }]];
-  if (o.folder) user.push(['folder', () => { const f = ['/a', '/b', '/c'][pick(3)]; L(`  folder ${f}`); s.setWorkspace(f); }]); if (o.del) user.push(['del', del]); if (o.stop) user.push(['stop', () => void s.stop()]); if (o.incView || o.incLive) user.push(['reopen', () => { const st = s.getState(); const k = Object.values(st.chats).filter((c: any) => c.turns.some((t: any) => t.incomplete)) as any[]; if (k.length) { const c = k[pick(k.length)]; L(`  reopen incomplete ${c.id}`); s.openChat(c.id); } }]);
-  const op = () => { if (ops.length) ops.splice(pick(ops.length), 1)[0](); };
-  const quiet = (when: string) => { if (ops.length || frames.length || sinks().length) return; const st = s.getState(); for (const c of Object.values(convs) as any[]) { const v: any = st.chats[c.id]; if (c.run && v && !c.deleted && !v.running) bad.push(`${when}: live run shown as not running`); } };
-  for (let i = 0; i < (o.steps ?? 160); i++) { const r = rnd(); if (r < 0.3) { const [n, f] = user[pick(user.length)]; L(`user ${n}`); f(); } else if (r < 0.55) { L('engine'); engine(); } else if (r < 0.75) { L('deliver'); deliver(); } else if (r < 0.88) { L('frame'); frames.splice(0).forEach((f) => f()); } else { L('op'); op(); } await micro(); quiet('during'); }
-  for (let i = 0; i < 4000; i++) { const st = s.getState(); for (const c of Object.values(st.chats) as any[]) if (c.approval && convs[c.id]?.run?.gate) { s.openChat(c.id); void s.answer(c.approval, 'allow_once'); } while (ops.length) { op(); await micro(); } engine(); while (sinks().length) deliver(); frames.splice(0).forEach((f) => f()); await micro(); quiet('after'); if (i === 50) o = { ...o, loadFail: 0, incView: 0, incLive: 0 }; if (i === 50 || i === 100 || i === 110) Object.keys(s.getState().chats).forEach((id) => s.openChat(id)); if (i > 120 && !ops.length && !frames.length && !sinks().length && !Object.values(convs).some((c: any) => c.run && !c.run.gate)) break; }
-  const st = s.getState(); for (const c of Object.values(convs) as any[]) { const v: any = st.chats[c.id]; if (c.deleted) { if (v) bad.push(`deleted came back`); continue; } if (c.run) bad.push(`stranded: gate=${c.run.gate} running=${v?.running} card=${!!v?.approval}`); if (!v) { if (c.stored.length && !c.id.startsWith('old')) bad.push(`no chat`); continue; } if (v.running && !c.run) bad.push(`stuck running`); if (v.pending !== null) bad.push(`pending left`); if (v.queue.length) bad.push(`queue left`); const strip = (x: any) => JSON.stringify(x.turns.map(({ saved: _s, ...t }: any) => t)); if (c.stored.length && !c.run && strip(v) !== strip(apply({ ...emptyChat(c.id), running: true }, c.stored))) bad.push(`differs${v.turns.length ? '' : ' (no turns)'}`); }
-  const held = JSON.stringify([Object.values(st.chats).map((c: any) => [c.draft, c.queue, c.pending]), Object.values(st.fresh).map((f: any) => [f.draft, f.pending, f.queue])]); for (const t of typedAll) { const a = accepted.filter((g) => g.includes(t)).length; const h = held.split(t).length - 1; if (a + h === 0 && !discarded.has(t)) bad.push(`LOST ${t}`); if (a > 1) bad.push(`SENT ${a}x ${t}`); if (a + h > 1 && a < 2) bad.push(`TWICE ${t} sent=${a} held=${h}`); } if (trace) L(`END ${JSON.stringify(Object.values(st.chats).map((c: any) => ({ id: c.id, running: c.running, pending: c.pending, queue: c.queue, draft: c.draft, err: c.error, appr: !!c.approval, turns: c.turns.map((t: any) => [t.session, t.incomplete, t.end?.status, t.steps.map((x: any) => x.state ?? x.kind).join('/')]) })))}`); return { bad, log };
+  const submit = () => {
+    const c = cur();
+    if (!c.draft) return;
+    const open = s.getState().open;
+    if (o.box) {
+      // A box that writes every change and sends to the chat that was open when Send was pressed. A model
+      // check runs in between: the draft goes on changing, and the box can't send a second time.
+      if (pressed) return;
+      pressed = true;
+      const text = c.draft;
+      L(`  press send in ${JSON.stringify(open)}`);
+      ops.push(() => {
+        pressed = false;
+        L(`  box sends to ${JSON.stringify(open)}`);
+        void s.send(text, open);
+      });
+      return;
+    }
+    if (open.kind === 'chat' && c.running) {
+      s.queueText(c.draft);
+      return;
+    }
+    if (open.kind === 'fresh' && c.pending !== null && !o.secondSend) return;
+    const text = c.draft;
+    if (!o.keepDraft) s.setDraft('');
+    void s.send(text);
+  };
+  const del = () => {
+    const keys = Object.keys(s.getState().chats);
+    if (!keys.length) return;
+    const id = keys[pick(keys.length)];
+    const c = s.getState().chats[id];
+    const held = c.draft;
+    L(`  delete ${id} ${JSON.stringify({ r: c.running, p: c.pending, q: c.queue, d: c.draft })}`);
+    s.remove(id).then(
+      () => (held.match(/<m\d+>/g) ?? []).forEach((t) => discarded.add(t)),
+      () => undefined,
+    );
+  };
+  const user: Array<[string, () => void]> = [
+    ['type', type],
+    ['type', type],
+    ['submit', submit],
+    ['submit', submit],
+    ['submit', submit],
+    ['open', () => {
+      const chats = Object.keys(s.getState().chats);
+      const id = ['old1', 'old2', ...chats][pick(2 + chats.length)];
+      L(`  open ${id}`);
+      s.openChat(id);
+    }],
+    ['new', () => s.newChat(['/a', '/b'][pick(2)])],
+    ['fresh', () => {
+      const tokens = Object.keys(s.getState().fresh);
+      if (tokens.length) s.openFresh(Number(tokens[pick(tokens.length)]));
+    }],
+    ['answer', () => {
+      const c = cur();
+      if (c.approval) void s.answer(c.approval, 'allow_once');
+    }],
+  ];
+  if (o.folder) {
+    user.push(['folder', () => {
+      const folder = ['/a', '/b', '/c'][pick(3)];
+      L(`  folder ${folder}`);
+      s.setWorkspace(folder);
+    }]);
+  }
+  if (o.del) user.push(['del', del]);
+  if (o.stop) user.push(['stop', () => void s.stop()]);
+  if (o.incView || o.incLive) {
+    user.push(['reopen', () => {
+      const unread = Object.values(s.getState().chats).filter((c) => c.turns.some((t) => t.incomplete));
+      if (!unread.length) return;
+      const c = unread[pick(unread.length)];
+      L(`  reopen incomplete ${c.id}`);
+      s.openChat(c.id);
+    }]);
+  }
+
+  const op = () => {
+    if (ops.length) ops.splice(pick(ops.length), 1)[0]();
+  };
+  const runFrames = () => frames.splice(0).forEach((f) => f());
+  /** When nothing is in flight, no live run may be shown as not running. */
+  const quiet = (when: string) => {
+    if (ops.length || frames.length || sinks().length) return;
+    const st = s.getState();
+    for (const c of Object.values(convs)) {
+      const v = st.chats[c.id];
+      if (c.run && v && !c.deleted && !v.running) bad.push(`${when}: live run shown as not running`);
+    }
+  };
+
+  for (let i = 0; i < (o.steps ?? 160); i++) {
+    const r = rnd();
+    if (r < 0.3) {
+      const [name, move] = user[pick(user.length)];
+      L(`user ${name}`);
+      move();
+    } else if (r < 0.55) {
+      L('engine');
+      engine();
+    } else if (r < 0.75) {
+      L('deliver');
+      deliver();
+    } else if (r < 0.88) {
+      L('frame');
+      runFrames();
+    } else {
+      L('op');
+      op();
+    }
+    await micro();
+    quiet('during');
+  }
+  // Then everything settles: failures stop, every answer is given, every chat is opened again.
+  for (let i = 0; i < 4000; i++) {
+    for (const c of Object.values(s.getState().chats)) {
+      if (c.approval && convs[c.id]?.run?.gate) {
+        s.openChat(c.id);
+        void s.answer(c.approval, 'allow_once');
+      }
+    }
+    while (ops.length) {
+      op();
+      await micro();
+    }
+    engine();
+    while (sinks().length) deliver();
+    runFrames();
+    await micro();
+    quiet('after');
+    if (i === 50) Object.assign(o, { loadFail: 0, incView: 0, incLive: 0 });
+    if (i === 50 || i === 100 || i === 110) Object.keys(s.getState().chats).forEach((id) => s.openChat(id));
+    const idle = !ops.length && !frames.length && !sinks().length && !running().some((c) => !c.run!.gate);
+    if (i > 120 && idle) break;
+  }
+
+  const st = s.getState();
+  judge({ state: st, convs, accepted, typedAll, discarded, bad });
+  if (trace) {
+    const shown = Object.values(st.chats).map((c) => ({
+      id: c.id, running: c.running, pending: c.pending, queue: c.queue, draft: c.draft, err: c.error,
+      appr: !!c.approval,
+      turns: c.turns.map((t) => {
+        const steps = t.steps.map((x) => (x.kind === 'tool' ? x.state : x.kind)).join('/');
+        return [t.session, t.incomplete, t.end?.status, steps];
+      }),
+    }));
+    L(`END ${JSON.stringify(shown)}`);
+  }
+  return { bad, log };
 }

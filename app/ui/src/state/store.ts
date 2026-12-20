@@ -173,9 +173,10 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
 
   /** The chat a send is meant for: a fresh chat that has become a chat is followed to it, and one that is gone keeps the text in a new one. */
   function target(to: OpenChat): OpenChat | null {
-    if (to.kind === 'chat' || state.fresh[to.token]) return to;
-    const id = adopted.get(to.token);
-    return id !== undefined ? { kind: 'chat', id } : null;
+    if (to.kind === 'fresh' && state.fresh[to.token]) return to;
+    const id = to.kind === 'chat' ? to.id : adopted.get(to.token);
+    // A chat deleted meanwhile is treated like a fresh chat that is gone. One whose delete is still in flight is not: a refused delete would leave the text in two places.
+    return id !== undefined && !gone.has(id) ? { kind: 'chat', id } : null;
   }
 
   function saveSettings(patch: Partial<Settings>): Promise<void> {
@@ -222,7 +223,8 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       loading.ensureLive(id).catch((e: unknown) => core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false })));
     },
     newChat(workspace) {
-      const ws = workspace ?? state.bootstrap?.settings.workspace ?? '';
+      // The folder chosen last counts even while its save is still going.
+      const ws = workspace ?? latestSettings?.workspace ?? state.bootstrap?.settings.workspace ?? '';
       // An empty fresh chat for this folder is that chat: a second one is not added.
       const existing = Object.values(state.fresh).find((f) => f.workspace === ws && isEmpty(f));
       if (existing) navigate({ kind: 'fresh', token: existing.token });

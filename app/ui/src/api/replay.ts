@@ -125,7 +125,8 @@ export function createReplayApi(opts: ReplayOptions): Api {
     const turn = c.live;
     if (!turn || c.playing) return;
     c.playing = true;
-    const pieces = splitDeltas(turn);
+    // The recording's own close is left out: the replay closes the run once, when it is over.
+    const pieces = splitDeltas(turn).filter((p) => p.event.type !== 'run_closed');
     const offsets = paceOffsets(pieces, c.rate, GAP_MS);
     const start = now();
     const head = turn[0];
@@ -148,7 +149,7 @@ export function createReplayApi(opts: ReplayOptions): Api {
       await wait(start + shift + offsets[i] - now());
       if (c.stopped) break;
       if (piece.event.type !== 'approval_asked') {
-        emit(piece.event, piece.event.type !== 'run_closed');
+        emit(piece.event);
         continue;
       }
       const callId = piece.event.call_id;
@@ -174,7 +175,7 @@ export function createReplayApi(opts: ReplayOptions): Api {
         emit({ type: 'approval_answered', call_id: callId, answer, waited_ms: 0 });
       }
       // A recording that stops at the question has nothing after it: the turn plays on from the answer.
-      if (pieces.slice(rest).every((p) => p.event.type === 'run_closed')) playOn = { callId, answer };
+      if (pieces.length <= rest) playOn = { callId, answer };
     }
     if (!c.stopped) {
       if (playOn) {

@@ -50,6 +50,42 @@ describe('send names its chat', () => {
     expect(JSON.stringify(h.store.getState().fresh)).toContain('kept');
   });
 
+  it('typed on during the model check: only what was sent leaves the box', async () => {
+    const h = harness();
+    await h.store.start();
+    // Send was pressed with 'go'; the model check takes a while, and the box goes on writing the draft.
+    h.store.setDraft('go');
+    h.store.setDraft('go and more');
+    const sending = h.store.send('go');
+    await settle();
+    expect(Object.values(h.store.getState().fresh)[0].draft).toBe('and more');
+    h.sends[0].resolve({ conversation: 'c7', session: 's7', turn: 1 });
+    await sending;
+  });
+
+  it('text that came back above the draft, and text typed below it, both stay when the middle is sent', async () => {
+    const h = harness({ listed: ['c1'], views: { c1: viewOf('c1') } });
+    await h.store.start();
+    h.store.openChat('c1');
+    await settle();
+    h.store.setDraft('came back\n\nsent text and typed after');
+    void h.store.send('sent text');
+    await settle();
+    expect(h.store.getState().chats.c1.draft).toBe('came back\n\nand typed after');
+  });
+
+  it('a chat deleted during the check keeps the text in a new chat, as a fresh chat that is gone does', async () => {
+    const h = harness({ listed: ['c1'], views: { c1: viewOf('c1') } });
+    await h.store.start();
+    h.store.openChat('c1');
+    await settle();
+    const to = h.store.getState().open;
+    await h.store.remove('c1');
+    await h.store.send('kept', to);
+    expect(h.sends).toHaveLength(0);
+    expect(JSON.stringify(h.store.getState().fresh)).toContain('kept');
+  });
+
   it('text typed after Send was pressed stays in the draft', async () => {
     const h = harness();
     await h.store.start();
@@ -75,6 +111,16 @@ describe('a fresh chat changes its folder', () => {
     expect(s.open).toEqual(before);
     expect(Object.values(s.fresh)).toEqual([expect.objectContaining({ workspace: '/other', draft: 'typed' })]);
     expect(h.calls.saved.at(-1)).toMatchObject({ workspace: '/other' });
+  });
+
+  it('a new chat made while the folder is still being saved gets that folder', async () => {
+    const h = harness({ settings: { workspace: '/home' }, slowSave: true });
+    await h.store.start();
+    h.store.setWorkspace('/other');
+    h.store.setDraft('keep');
+    h.store.newChat();
+    expect(Object.values(h.store.getState().fresh).map((f) => f.workspace)).toContain('/other');
+    expect(h.store.getState().fresh[(h.store.getState().open as { token: number }).token].workspace).toBe('/other');
   });
 
   it('does nothing once a message has been sent', async () => {
