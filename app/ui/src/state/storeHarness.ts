@@ -57,6 +57,17 @@ export interface HarnessOptions {
   failFirstBoot?: boolean;
   /** Chats in the list that are not running. */
   listed?: string[];
+  /** The attach calls (counted from 1) the engine refuses. */
+  refuseAttachCalls?: number[];
+  /** Every attach waits until the test lets it through. */
+  holdAttach?: boolean;
+  /** The first this many deleteConversation calls fail. */
+  failDeletes?: number;
+  /** The engine fails every stop, and every answer. */
+  failStop?: boolean;
+  failAnswer?: boolean;
+  /** Every deleteConversation waits until the test resolves it. */
+  holdDelete?: boolean;
 }
 
 export function harness(opts: HarnessOptions = {}) {
@@ -65,7 +76,10 @@ export function harness(opts: HarnessOptions = {}) {
   const attaches: Array<{ conversation: string; onEvents: OnEvents }> = [];
   const opens: Array<{ id: string; resolve: (v: ConversationView) => void }> = [];
   const saves: Array<{ settings: Settings; resolve: () => void }> = [];
-  const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0 };
+  const attachGates: Array<() => void> = [];
+  const deletes: Array<{ id: string; resolve: () => void; reject: (e: unknown) => void }> = [];
+  const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0, attachCalls: 0 };
+  let deleteFailures = opts.failDeletes ?? 0;
   const views = opts.views ?? {};
   const boot = bootstrapWith(opts.running ?? [], opts.settings);
   for (const id of opts.listed ?? []) boot.conversations.push({ id, title: id, workspace: '/w', workspace_exists: true, model: 'm1', updated_at: 0, turns: 0 });
@@ -88,7 +102,9 @@ export function harness(opts: HarnessOptions = {}) {
     checkModel: async () => ({ answers: true, detail: '' }),
     sendMessage: (args, onEvents) => new Promise<Started>((resolve, reject) => sends.push({ args, onEvents, resolve, reject })),
     attachRun: async (conversation, onEvents) => {
-      if (opts.refuseAttach) throw new Error('NotRunning');
+      const n = ++calls.attachCalls;
+      if (opts.holdAttach) await new Promise<void>((resolve) => attachGates.push(resolve));
+      if (opts.refuseAttach || opts.refuseAttachCalls?.includes(n)) throw new Error('NotRunning');
       attaches.push({ conversation, onEvents });
     },
     openConversation: (id) => {
@@ -99,9 +115,11 @@ export function harness(opts: HarnessOptions = {}) {
     },
     stopRun: async (id) => {
       calls.stops.push(id);
+      if (opts.failStop) throw new Error('The run could not be stopped.');
       return true;
     },
     answerApproval: async (...args) => {
+      if (opts.failAnswer) throw new Error('The question was already over.');
       calls.answers.push(args);
     },
     listConversations: async () => {
@@ -109,8 +127,11 @@ export function harness(opts: HarnessOptions = {}) {
       return boot.conversations;
     },
     renameConversation: async () => {},
-    deleteConversation: async (id) => {
+    deleteConversation: (id) => {
       calls.deleted.push(id);
+      if (opts.holdDelete) return new Promise<void>((resolve, reject) => deletes.push({ id, resolve, reject }));
+      if (deleteFailures-- > 0) return Promise.reject(new Error('The chat could not be deleted.'));
+      return Promise.resolve();
     },
     searchFiles: async () => [],
     openLink: async () => {},
@@ -118,7 +139,7 @@ export function harness(opts: HarnessOptions = {}) {
     chooseFolder: async () => null,
   };
   const store: Store = createStore(api, { schedule: frames.schedule });
-  return { store, calls, sends, attaches, opens, saves, frames };
+  return { store, calls, sends, attaches, opens, saves, frames, attachGates, deletes };
 }
 
 export function ev(conversation: string, event: UiEvent, extra: Partial<UiEnvelope> = {}): UiEnvelope {

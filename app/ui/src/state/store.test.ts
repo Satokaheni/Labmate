@@ -199,17 +199,17 @@ describe('events for a chat', () => {
     ]);
     h.frames.run();
     expect(h.store.getState().chats.c1.approval).toMatchObject({ callId: 'a1', command: 'rm -rf build' });
-    await h.store.answer('a1', 'allow_once');
+    expect(await h.store.answer(h.store.getState().chats.c1.approval!, 'allow_once')).toBe(true);
     expect(h.calls.answers).toEqual([['c1', 'a1', 'rm -rf build', 'allow_once']]);
   });
 
-  it('answering a question that is no longer open sends nothing and says so', async () => {
+  it('answering a question that is no longer open sends nothing and says it was not taken', async () => {
     const h = harness({ running: ['c1'], views: { c1: viewOf('c1') } });
     await h.store.start();
     await settle();
-    await h.store.answer('gone', 'reject');
+    const gone = { callId: 'gone', tool: 'shell', command: 'ls', folder: '/w', covers: null };
+    expect(await h.store.answer(gone, 'reject')).toBe(false);
     expect(h.calls.answers).toEqual([]);
-    expect(h.store.getState().chats.c1.error).toBe('That question is no longer open.');
   });
 
   it('the same events in any batches give the chat they give alone', async () => {

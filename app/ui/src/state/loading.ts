@@ -23,18 +23,27 @@ export interface Loading {
   adopt(token: number, id: string): void;
 }
 
+/** Text still being written: it has no seq, so it cannot be told apart from what a read already holds. */
+const isStreamed = (e: UiEnvelope) => e.event.type.endsWith('_delta') || e.event.type === 'call_drafted';
+
 export function createLoading(core: Core, sendQueued: (id: string, text: string) => void): Loading {
   const { api } = core;
   const wanted = new Set<string>();
   const attachGen = new Map<string, number>();
   let nextGen = 1;
 
-  function applyEvents(id: string, envelopes: UiEnvelope[]) {
+  /** `keepLine`: the line of a message still waiting, which old turns in these events must not clear. */
+  function applyEvents(id: string, envelopes: UiEnvelope[], keepLine: string | null = null) {
     if (core.isGone(id)) return;
-    const events = freshEvents(core.metaOf(id).seen, envelopes);
+    const m = core.metaOf(id);
+    const events = freshEvents(m.seen, envelopes).filter((e) => {
+      if (e.event.type === 'model_call') m.streamHold = false;
+      return !(m.streamHold && isStreamed(e));
+    });
     if (events.length === 0) return;
     const before = core.state();
     let chat = apply(before.chats[id] ?? emptyChat(id), events);
+    if (keepLine !== null) chat = { ...chat, pending: keepLine };
     const close = [...events].reverse().find((e) => e.event.type === 'run_closed');
     let next: string | null = null;
     if (close) {
@@ -46,6 +55,9 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
         const step = afterRunClosed(chat, turn?.end?.status);
         chat = { ...chat, queue: step.queue, draft: step.draft };
         next = step.send;
+        // The run is over: an attach to it is not kept, so a later reload does not attach to the next run by mistake.
+        attachGen.delete(id);
+        wanted.delete(id);
       }
       void core.refreshList();
     }
@@ -56,15 +68,17 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
 
   /** A fresh chat takes the id its send was given. Its chat is kept whether or not it is still open. */
   function adopt(token: number, id: string) {
-    const m = core.metaOf(id);
-    m.loaded = true;
+    // An answer to a start can arrive after its chat was deleted: nothing comes back.
+    if (core.isGone(id)) return;
     const s = core.state();
+    core.adopted.set(token, id);
     const existing = s.chats[id];
     const sent = s.fresh[token]?.pending ?? null;
     const isOpen = s.open.kind === 'fresh' && s.open.token === token;
     // Nothing typed while the chat started is lost: the draft, and the sends queued behind the first, move with it.
     const f = s.fresh[token];
     if (existing && !f) return;
+    core.metaOf(id).loaded = true;
     const chats = existing ? s.chats : { ...s.chats, [id]: { ...emptyChat(id), running: true, pending: sent, draft: f?.draft ?? '', queue: f?.queue ?? [] } };
     // The fresh chat is now a chat: it goes from the fresh list, and open follows only if it was open.
     const fresh = { ...s.fresh };
@@ -80,6 +94,11 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
       const run: Item[] = [];
       while (i < items.length && items[i].envelope.conversation === id) run.push(items[i++]);
       if (core.isGone(id)) continue;
+      // An attach that was dropped meanwhile (a reload, a closed run) is not heard from again, so what it
+      // left in the batch is dropped too: half of a replay would reset a turn and leave it empty.
+      const current = run.filter((it) => it.attach === undefined || attachGen.get(id) === it.attach);
+      if (current.length === 0) continue;
+      run.splice(0, run.length, ...current);
       const token = run.find((it) => it.token !== null)?.token ?? null;
       if (token !== null) adopt(token, id);
       const m = core.metaOf(id);
@@ -103,8 +122,12 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
       try {
         const view = await api.openConversation(id);
         if (core.isGone(id)) return;
-        core.patchChat(id, (c) => ({ ...c, blockedReason: view.blocked_reason, error: null }));
-        applyEvents(id, view.events);
+        core.patchChat(id, (c) => ({ ...c, blockedReason: view.blocked_reason, error: null, retry: false }));
+        // Old turns in the view are not the answer to a message that waits for this read: its line stays.
+        const before = core.state().chats[id];
+        const waitingLine = before && !before.running ? before.pending : null;
+        applyEvents(id, view.events, waitingLine);
+        if (m.ownRun) m.streamHold = true;
         const waiting = m.buffer ?? [];
         m.loaded = true;
         m.buffer = null;
@@ -115,7 +138,7 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
       } catch (e) {
         // The buffer stays, so live events keep waiting for the next try, and the next call tries again.
         m.loading = null;
-        core.patchChat(id, (c) => ({ ...c, error: errorText(e) }));
+        core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false }));
         throw e;
       }
     })();
@@ -130,12 +153,14 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
     wanted.delete(id);
     try {
       await api.attachRun(id, (events) => {
-        if (attachGen.get(id) === gen) events.forEach((envelope) => core.push({ envelope, token: null }));
+        if (attachGen.get(id) === gen) events.forEach((envelope) => core.push({ envelope, token: null, attach: gen }));
       });
     } catch {
       // The engine refused the attach: the run is not live, so the card and the running flag go, and
       // any queued text is gathered into the draft. The chat is read again, so a run that simply
       // finished before the attach shows as finished, with no error.
+      // A refusal that arrives after the run closed, or after a newer attach, is no news about the live run.
+      if (attachGen.get(id) !== gen) return;
       attachGen.delete(id);
       core.patchChat(id, (c) => {
         const step = afterRunClosed({ queue: c.queue, draft: c.draft }, undefined);
@@ -160,7 +185,7 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
     },
     reload(id) {
       const m = core.metaOf(id);
-      Object.assign(m, newMeta());
+      Object.assign(m, newMeta(), { ownRun: !attachGen.has(id) });
       if (attachGen.has(id)) {
         attachGen.delete(id);
         wanted.add(id);
