@@ -17,7 +17,7 @@ export const SHOWN_LINES = 12;
 
 interface ApprovalCardProps {
   approval: Approval;
-  onAnswer: (answer: AnswerChoice) => Promise<void>;
+  onAnswer: (answer: AnswerChoice) => Promise<boolean>;
   onStop: () => void;
 }
 
@@ -33,19 +33,21 @@ export function ApprovalCard({ approval, onAnswer, onStop }: ApprovalCardProps) 
   const answer = async (choice: AnswerChoice) => {
     if (busy || Date.now() - shownAt < GUARD_MS) return;
     setBusy(true);
+    // The buttons stay off while the answer is on its way. They come back only when it was not taken.
+    let taken = false;
     try {
-      await onAnswer(choice);
+      taken = await onAnswer(choice);
     } finally {
-      setBusy(false);
+      if (!taken) setBusy(false);
     }
   };
 
   return (
     <div role="alertdialog" aria-labelledby="approval-title" aria-describedby="approval-command" className={styles.approval}>
-      <p className={styles.kind}>{toolTitle(approval.tool)}</p>
       <p id="approval-title" className={styles.approvalTitle}>
         Waiting for your approval
       </p>
+      <p className={styles.kind}>{toolTitle(approval.tool)}</p>
       <pre id="approval-command" data-testid="command" className={styles.command}>
         {command.text}
       </pre>

@@ -87,12 +87,12 @@
 .kind {
   color: var(--text-3);
   font-size: var(--text-meta);
-  margin: 0;
+  margin: 2px 0 8px;
 }
 
 .approvalTitle {
   font-weight: 600;
-  margin: 0 0 6px;
+  margin: 0;
 }
 
 /* Half a line of the cut-off text shows, so the reader sees there is more. */
@@ -103,7 +103,7 @@
   font-size: var(--text-code);
   line-height: var(--leading-code);
   margin: 0;
-  max-height: min(calc(12.5 * var(--leading-code) + 8px), 24vh);
+  max-height: min(calc(12.5 * var(--leading-code)), calc(round(down, 24vh, var(--leading-code)) + var(--leading-code) / 2));
   overflow: auto;
   overflow-wrap: anywhere;
   padding: 4px 8px;
@@ -149,6 +149,7 @@
   display: flex;
   flex-direction: column;
   font: inherit;
+  justify-content: center;
   padding: 6px 12px;
   text-align: left;
 }

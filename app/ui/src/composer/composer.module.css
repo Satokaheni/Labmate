@@ -29,7 +29,7 @@
   font: inherit;
   line-height: var(--leading-body);
   /* 14 lines, but never so tall that the chat above is squeezed out of a short window. */
-  max-height: min(calc(14 * var(--leading-body)), 35vh);
+  max-height: min(calc(14 * var(--leading-body)), calc(round(down, 35vh, var(--leading-body)) + var(--leading-body) / 2));
   min-height: var(--leading-body);
   outline: none;
   overflow-y: auto;
@@ -201,6 +201,11 @@
 
 .item[aria-checked='true'] {
   color: var(--accent);
+}
+
+/* The row Enter would pick is marked, so the user can see what Enter inserts. */
+.item[aria-selected='true'] {
+  background: var(--hover);
 }
 
 .item:disabled {

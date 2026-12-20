@@ -1,6 +1,6 @@
 // The input box under the chat: the message, the + and permission pill on the left, the model pill
 // and Send (Stop during a run) on the right. The queue, the notice and the approval card sit around
-// it. The text lives in `useDraft`, and sending in `useSend`; this file wires them to the store.
+// it. The text is the store's draft (`useDraft`); sending is in `useSend`; this file wires them.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
@@ -20,7 +20,7 @@ import { useModelChecks } from './modelChecks';
 import { enterKey, escapeKey, recallKey } from './keys';
 import { useDraft } from './useDraft';
 import { useOpenFresh } from './useOpenFresh';
-import { useSend } from './useSend';
+import { keyOf, useSend } from './useSend';
 import styles from './composer.module.css';
 
 /** The file picker, open from an "@" typed in the box, from `start` to the caret. */
@@ -31,6 +31,7 @@ interface Picker {
 
 const WINDOW_CHECK_MS = 10_000;
 const BLOCKED_NOTE = "This chat's folder is gone, so it can be read but not continued.";
+const NO_MODEL_NOTE = 'No model is ready to use, so nothing can be sent. Choose one in the model menu.';
 
 /** Whether a menu or the picker is open: an Esc then closes it, and does not count toward a stop. */
 function menuIsOpen(): boolean {
@@ -59,20 +60,24 @@ export function Composer() {
   const workspace = open.kind === 'chat' ? (listed?.workspace ?? '') : (fresh?.workspace ?? '');
   const blocked = open.kind === 'chat' ? (chat?.blockedReason ?? (listed && !listed.workspace_exists ? BLOCKED_NOTE : null)) : null;
   const folderLocked = open.kind === 'chat' || (fresh?.pending ?? null) !== null;
-  const canSend = (open.kind === 'chat' ? blocked === null : workspace !== '') && defaults.model !== '';
-  const key = open.kind === 'chat' ? `chat:${open.id}` : `fresh:${fresh?.token ?? 0}`;
+  const noModel = defaults.model === '';
+  const canSend = (open.kind === 'chat' ? blocked === null : workspace !== '') && !noModel;
+  const key = keyOf(open);
   const draftText = chat?.draft ?? fresh?.draft ?? '';
   const running = chat?.running ?? false;
   const approval = running ? chat?.approval : undefined;
-  const queue = chat?.queue ?? [];
+  const queue = chat?.queue ?? fresh?.queue ?? [];
   const lastTurn = chat?.turns.slice().reverse().find((t) => t.lastCall);
   const lastCall = lastTurn?.lastCall;
   // The meter reads the window of the model that made the last call, not the selected one.
   const lastWindow = models.find((m) => m.name === lastTurn?.model)?.context_window ?? 0;
+  // The open chat's last message: the one being started, else the last turn's goal (also after a reopen).
+  const lastGoal = chat?.pending ?? chat?.turns.at(-1)?.goal ?? '';
   const storeError = chat?.error ?? fresh?.error ?? null;
+  const storeRetry = chat?.retry ?? fresh?.retry ?? false;
 
   const draft = useDraft(key, draftText, store);
-  const { submit, checking, notice, setNotice, lastSent } = useSend({
+  const { submit, checking, notice, setNotice } = useSend({
     api,
     store,
     draft,
@@ -84,7 +89,6 @@ export function Composer() {
   const cardRef = useRef<HTMLDivElement>(null);
   const escAt = useRef<number | null>(null);
   const lastCheck = useRef(0);
-  const [dismissed, setDismissed] = useState<string | null>(null);
   const [picker, setPicker] = useState<Picker | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const { checks, checkOne, checkAll } = useModelChecks();
@@ -122,14 +126,7 @@ export function Composer() {
     return () => window.removeEventListener('focus', onFocus);
   }, [checkChosen]);
 
-  // An approval card replaces the box: the text is written before the box hides.
-  useEffect(() => {
-    if (approval) draft.flush();
-  });
-
   const focusBox = () => draft.textRef.current?.focus();
-
-  const closePicker = () => setPicker(null);
 
   const pick = (path: string) => {
     const el = draft.textRef.current;
@@ -145,7 +142,7 @@ export function Composer() {
     el.value = el.value.slice(0, picker.start) + insert + el.value.slice(caret);
     const at = picker.start + insert.length;
     el.setSelectionRange(at, at);
-    draft.changed();
+    draft.commit();
     setPicker(null);
     el.focus();
   };
@@ -157,7 +154,7 @@ export function Composer() {
     if (!el) return;
     const at = el.selectionStart;
     el.setRangeText('@', at, at, 'end');
-    draft.changed();
+    draft.commit();
     setPicker({ query: '', start: at });
     el.focus();
   };
@@ -165,9 +162,7 @@ export function Composer() {
   const chooseFolder = async () => {
     setPlusOpen(false);
     const path = await api.chooseFolder();
-    if (!path) return;
-    draft.flush();
-    store.newChat(path);
+    if (path) store.setWorkspace(path);
   };
 
   const search = useCallback((query: string) => api.searchFiles(workspace, query), [api, workspace]);
@@ -175,7 +170,7 @@ export function Composer() {
   const onInput = () => {
     const el = draft.textRef.current;
     if (!el) return;
-    draft.changed();
+    draft.commit();
     const caret = el.selectionStart;
     const m = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, caret));
     if (m) setPicker({ query: m[2], start: caret - m[2].length - 1 });
@@ -187,9 +182,9 @@ export function Composer() {
     if (e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
     const el = e.currentTarget;
     if (picker && pickerRef.current?.key(e)) return;
-    if (recallKey({ key: e.key, isComposing: false }, el.value) && lastSent.current !== null) {
+    if (recallKey({ key: e.key, isComposing: false }, el.value) && lastGoal !== '') {
       e.preventDefault();
-      draft.setText(lastSent.current);
+      draft.setText(lastGoal);
       return;
     }
     if (enterKey({ key: e.key, shiftKey: e.shiftKey, isComposing: false, keyCode: e.keyCode }, el.value) === 'send') {
@@ -198,11 +193,12 @@ export function Composer() {
     }
   };
 
-  const shownError = storeError !== null && storeError !== dismissed ? storeError : null;
-  const banner = notice
-    ? { message: notice.message, onRetry: () => void submit(), onClose: () => setNotice(null) }
-    : shownError
-      ? { message: shownError, onRetry: () => void submit(), onClose: () => setDismissed(shownError) }
+  // A notice belongs to the chat it was made for; a store error shows on its own chat too.
+  const noticeHere = notice !== null && notice.key === key ? notice : null;
+  const banner = noticeHere
+    ? { message: noticeHere.message, onRetry: () => void submit(), onClose: () => setNotice(null) }
+    : storeError !== null
+      ? { message: storeError, onRetry: storeRetry ? () => void submit() : undefined, onClose: () => store.dismissError() }
       : blocked
         ? { message: blocked, onRetry: undefined, onClose: undefined }
         : null;
@@ -215,12 +211,12 @@ export function Composer() {
   return (
     <section className={styles.dock} aria-label="Message">
       {banner && <Banner message={banner.message} onRetry={banner.onRetry} onClose={banner.onClose} />}
-      {queue.length > 0 && <QueueList queue={queue} onRemove={(i) => store.removeQueued(i)} />}
+      {queue.length > 0 && <QueueList queue={queue} onRemove={open.kind === 'chat' ? (i) => store.removeQueued(i) : undefined} />}
       {approval && (
         <ApprovalCard
           key={approvalKey(approval)}
           approval={approval}
-          onAnswer={(answer) => store.answer(approval.callId, answer)}
+          onAnswer={(answer) => store.answer(approval, answer)}
           onStop={() => void store.stop()}
         />
       )}
@@ -230,6 +226,7 @@ export function Composer() {
             Choose a folder to work in
           </button>
         )}
+        {noModel && <p className={styles.note}>{NO_MODEL_NOTE}</p>}
         <textarea
           ref={draft.textRef}
           className={styles.text}
@@ -237,7 +234,6 @@ export function Composer() {
           placeholder="Ask Labmate, or give it a goal…"
           rows={1}
           onInput={onInput}
-          onBlur={draft.flush}
           onKeyDown={onKeyDown}
         />
         <div className={styles.row}>
@@ -288,10 +284,11 @@ export function Composer() {
         ref={pickerRef}
         open={picker !== null}
         anchor={cardRef.current}
+        align="left"
         query={picker?.query ?? ''}
         search={search}
         onPick={pick}
-        onClose={closePicker}
+        onClose={() => setPicker(null)}
       />
     </section>
   );

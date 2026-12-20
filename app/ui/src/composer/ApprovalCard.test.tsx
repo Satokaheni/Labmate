@@ -18,7 +18,7 @@ const shell = (over: Partial<Approval> = {}): Approval => ({
   ...over,
 });
 
-function card(approval: Approval, onAnswer = vi.fn(async () => {}), onStop = vi.fn()) {
+function card(approval: Approval, onAnswer = vi.fn(async () => true), onStop = vi.fn()) {
   render(<ApprovalCard approval={approval} onAnswer={onAnswer} onStop={onStop} />);
   return { onAnswer, onStop };
 }
@@ -67,17 +67,28 @@ describe('ApprovalCard', () => {
     expect(onAnswer).toHaveBeenCalledWith('allow_once');
   });
 
-  it('disables all three answers after a click until the answer is recorded', async () => {
+  it('disables all three answers while the answer is on its way, and keeps them off once it is taken', async () => {
     vi.useFakeTimers();
-    let finish = () => {};
-    const onAnswer = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    let finish = (_taken: boolean) => {};
+    const onAnswer = vi.fn(() => new Promise<boolean>((resolve) => (finish = resolve)));
     card(shell(), onAnswer);
     pastGuard();
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
     for (const name of [/^Reject$/, /^Allow once$/, /^Always allow/]) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true);
     }
-    await act(async () => finish());
+    await act(async () => finish(true));
+    expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('the buttons come back when the answer was not taken', async () => {
+    vi.useFakeTimers();
+    let finish = (_taken: boolean) => {};
+    const onAnswer = vi.fn(() => new Promise<boolean>((resolve) => (finish = resolve)));
+    card(shell(), onAnswer);
+    pastGuard();
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await act(async () => finish(false));
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false);
   });
 

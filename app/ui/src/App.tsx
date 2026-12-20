@@ -1,8 +1,10 @@
+import { memo } from 'react';
 import type { Api } from './api/types';
 import { ApiProvider } from './api/context';
 import { StoreProvider } from './state/context';
 import { useStore } from './state/context';
 import { useChat, useOpenChat, useStartError } from './state/hooks';
+import { sameColumn } from './chat/sameColumn';
 import { ChatView } from './chat/ChatView';
 import { Frame } from './shell/Frame';
 import { Composer } from './composer/Composer';
@@ -24,12 +26,14 @@ export function StartNotice() {
   );
 }
 
+export const ChatColumn = memo(ChatView, (prev, next) => sameColumn(prev.chat, next.chat));
+
 /** The chat on screen. A fresh chat, not yet started, has no column yet. */
 function OpenChatView() {
   const open = useOpenChat();
   const chat = useChat(open.kind === 'chat' ? open.id : '');
   if (open.kind !== 'chat' || !chat) return null;
-  return <ChatView chat={chat} />;
+  return <ChatColumn chat={chat} />;
 }
 
 export function App({ api }: { api: Api }) {

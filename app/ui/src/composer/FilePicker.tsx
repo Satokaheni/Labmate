@@ -14,6 +14,7 @@ export interface PickerHandle {
 interface FilePickerProps {
   open: boolean;
   anchor?: HTMLElement | null;
+  align?: 'left' | 'right';
   query: string;
   search: (query: string) => Promise<string[]>;
   onPick: (path: string) => void;
@@ -21,7 +22,7 @@ interface FilePickerProps {
 }
 
 export const FilePicker = forwardRef<PickerHandle, FilePickerProps>(function FilePicker(
-  { open, anchor, query, search, onPick, onClose },
+  { open, anchor, align = 'right', query, search, onPick, onClose },
   ref,
 ) {
   const [results, setResults] = useState<string[]>([]);
@@ -87,7 +88,7 @@ export const FilePicker = forwardRef<PickerHandle, FilePickerProps>(function Fil
 
   if (!open) return null;
   return (
-    <Menu anchor={anchor ?? null} label="Files" role="listbox" focusFirst={false} onClose={onClose}>
+    <Menu anchor={anchor ?? null} label="Files" role="listbox" focusFirst={false} align={align} onClose={onClose}>
       {failed !== null && <p className={styles.note}>{failed}</p>}
       {failed === null && !loading && results.length === 0 && <p className={styles.note}>No matching files</p>}
       {results.map((path, i) => (

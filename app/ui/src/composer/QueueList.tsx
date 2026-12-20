@@ -5,7 +5,7 @@ import styles from './notices.module.css';
 
 interface QueueListProps {
   queue: string[];
-  onRemove: (index: number) => void;
+  onRemove?: (index: number) => void;
 }
 
 export function QueueList({ queue, onRemove }: QueueListProps) {
@@ -16,9 +16,11 @@ export function QueueList({ queue, onRemove }: QueueListProps) {
         return (
           <li key={`${i}:${text}`} data-row="queued" className={styles.queueRow}>
             <span className={styles.queueText}>{line}</span>
+            {onRemove && (
             <button type="button" className={styles.close} aria-label={`Remove queued message: ${line}`} onClick={() => onRemove(i)}>
               ×
             </button>
+            )}
           </li>
         );
       })}
