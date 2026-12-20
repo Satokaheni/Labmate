@@ -16,6 +16,13 @@ describe('an answer still streaming', () => {
     expect(screen.queryByText(/```/)).toBeNull();
   });
 
+  it('a code block still arriving under a list step is drawn inside the step, with no extra spaces', () => {
+    const { container } = render(<Answer text={'1. Run it:\n\n   ```python\n   x = 1\n   y = 2'} streaming />);
+    const code = container.querySelector('li pre code');
+    expect(code?.textContent).toBe('x = 1\ny = 2');
+    expect(container.textContent).not.toContain('```');
+  });
+
   it('a short unfinished paragraph is drawn as Markdown', () => {
     const { container } = render(<Answer text={'Done **now**'} streaming />);
     expect(container.querySelector('strong')?.textContent).toBe('now');

@@ -271,6 +271,26 @@ describe('the rows of a turn stay in the same place', () => {
 });
 
 describe('the words of rows that are not finished', () => {
+  const editCall = { id: 'e9', name: 'edit_file', label: 'Edited', detail: 'a.py', added: 3, removed: 1, arguments: '{}' };
+
+  it('an edit that waits for approval shows its counts', () => {
+    const chat = chatOf(envelopes([turnStarted(), { type: 'tool_started', id: 'e9', call: editCall }]));
+    const approval: Approval = { callId: 'e9', tool: 'edit_file', command: 'a.py', folder: '.', covers: '' };
+    const { container } = renderTurn(chat, true, approval);
+    const row = container.querySelector('[data-row="tool"]') as HTMLElement;
+    expect(textOf(row)).toContain('Wants to edit');
+    expect(textOf(row)).toContain('+3');
+    expect(textOf(row)).toContain('−1');
+  });
+
+  it('an edit that is running shows its counts', () => {
+    const chat = chatOf(envelopes([turnStarted(), { type: 'tool_started', id: 'e9', call: editCall }]));
+    const { container } = renderTurn(chat, true);
+    const row = container.querySelector('[data-row="tool"]') as HTMLElement;
+    expect(textOf(row)).toContain('Editing');
+    expect(textOf(row)).toContain('+3');
+  });
+
   it('an edit that never ran shows no counts, only not run', () => {
     const chat = chatOf(
       envelopes([turnStarted(), { type: 'model_reply', summary: false, text: '', reasoning: null, calls: [{ id: 'n1', name: 'edit_file', label: 'Edited', detail: 'a.py', added: 3, removed: 1, arguments: '{}' }], answer: null, elapsed_ms: 10, prompt_tokens: 1, completion_tokens: 1, reasoning_tokens: 0 }, { type: 'ended', status: 'blocked', answer: '', elapsed_s: 1, tool_calls: 0, guard_refusals: 0, tokens: 2 }]),

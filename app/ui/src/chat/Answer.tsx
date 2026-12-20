@@ -1,15 +1,14 @@
 // The answer, or a step's text. Finished blocks are Markdown and parse once. The block still arriving
-// is drawn as Markdown too, as its text grows: an open fence shows as a code frame, an open formula as
-// its source, and a bare address stays plain until it is finished. Long text is redrawn at most every
-// 100 ms (over 2,000 characters) or 500 ms (over 8,000), and the last text is drawn at once when the
-// answer ends.
+// is drawn as Markdown too, as its text grows: an open fence is a code frame the parser draws in
+// place, an open formula shows its source, and a bare address stays plain until it is finished. A long
+// block is redrawn at most every 100 ms (over 2,000 characters) or 500 ms (over 8,000), by its own
+// length; the last text is drawn at once when the answer ends.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { holdBack, openFence, openMath, splitBlocks } from './blocks';
-import { CodeBlock } from './CodeBlock';
 import { Markdown } from './Markdown';
 import styles from './Answer.module.css';
 
-/** How long a text is redrawn at most, by its length. Short text is drawn every time it changes. */
+/** How long a block is redrawn at most, by its length. Short text is drawn every time it changes. */
 function intervalFor(length: number): number {
   if (length > 8000) return 500;
   if (length > 2000) return 100;
@@ -17,42 +16,33 @@ function intervalFor(length: number): number {
 }
 
 /**
- * The text as it may be drawn now. While live and long, it is redrawn at most once per interval: a
- * change schedules the redraw for the interval after the last one, and the timer is cleared when the
- * text changes again or the component goes away. Otherwise the text is drawn as it is.
+ * The block still arriving, as it may be drawn now. Short text, and the first text of a new block (the
+ * `key` is where the block starts), is drawn as it is. A long block is redrawn at most once per
+ * interval, and meanwhile the text really drawn last stays: it never goes back to something shorter.
+ * The timer is cleared when the text changes again or the component goes away.
  */
-export function useThrottled(text: string, live: boolean): string {
-  const delay = live ? intervalFor(text.length) : 0;
-  const [shown, setShown] = useState(text);
+export function useTail(tail: string, key: number, live: boolean): string {
+  const delay = live ? intervalFor(tail.length) : 0;
+  const [drawn, setDrawn] = useState({ key, text: tail });
   const lastDrawn = useRef(0);
+  const fresh = delay === 0 || drawn.key !== key;
+  if (fresh && (drawn.key !== key || drawn.text !== tail)) setDrawn({ key, text: tail });
 
   useEffect(() => {
     if (delay === 0) return;
     const wait = Math.max(0, lastDrawn.current + delay - Date.now());
     const id = setTimeout(() => {
       lastDrawn.current = Date.now();
-      setShown(text);
+      setDrawn({ key, text: tail });
     }, wait);
     return () => clearTimeout(id);
-  }, [text, delay]);
+  }, [tail, key, delay]);
 
-  return delay === 0 ? text : shown;
+  return fresh ? tail : drawn.text;
 }
 
-/**
- * The block still arriving. A fence it has opened is a code frame, and an open formula its source;
- * what comes before either is Markdown. Anything else is Markdown.
- */
+/** The block still arriving: before an open formula Markdown, the formula as its source; else Markdown. */
 function Tail({ text }: { text: string }) {
-  const fence = openFence(text);
-  if (fence) {
-    return (
-      <>
-        {fence.before.trim() !== '' && <Markdown text={fence.before} unfinished />}
-        <CodeBlock lang={fence.lang} code={fence.code} plain />
-      </>
-    );
-  }
   const math = openMath(text);
   if (math) {
     return (
@@ -62,12 +52,12 @@ function Tail({ text }: { text: string }) {
       </>
     );
   }
-  return <Markdown text={text} unfinished />;
+  return <Markdown text={text} unfinished openFenceAt={openFence(text)?.start ?? null} />;
 }
 
 export function Answer({ text, streaming }: { text: string; streaming: boolean }) {
-  const shown = useThrottled(text, streaming);
-  const split = useMemo(() => (streaming ? splitBlocks(shown) : null), [shown, streaming]);
+  const split = useMemo(() => (streaming ? splitBlocks(text) : null), [text, streaming]);
+  const tail = useTail(split?.tail ?? '', text.length - (split?.tail.length ?? 0), streaming);
   // A done block starts where the one before it ended, and never moves: that is its key.
   const starts = useMemo(() => {
     let at = 0;
@@ -90,7 +80,7 @@ export function Answer({ text, streaming }: { text: string; streaming: boolean }
       {split.done.map((block, i) => (
         <Markdown key={starts[i]} text={block} />
       ))}
-      {split.tail && <Tail text={holdBack(split.tail)} />}
+      {tail && <Tail text={holdBack(tail)} />}
     </div>
   );
 }

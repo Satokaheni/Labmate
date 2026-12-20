@@ -73,6 +73,40 @@ describe('fences and open formulas while streaming', () => {
     expect(openMath('\\[ a \\]')).toBeNull();
   });
 
+  it('a mark in the middle of a line opens no formula: only a mark that starts the line does', () => {
+    expect(openMath('A long line that cites \\[1 and goes on')).toBeNull();
+    expect(openMath('We get $$a = b')).toBeNull();
+    expect(openMath('The PID is $$ in bash.')).toBeNull();
+  });
+
+  it('an indented block after a blank line stays with the list item it belongs to', () => {
+    const { done, tail } = splitBlocks('1. Run it:\n\n   ```python\n   x = 1\n   ```\n\n2. Next\n\nAfter the list.\n');
+    expect(done).toEqual(['1. Run it:\n\n   ```python\n   x = 1\n   ```\n\n2. Next\n\n']);
+    expect(tail).toBe('After the list.\n');
+  });
+
+  it('an indented line after a paragraph that is not a list item starts a block of its own', () => {
+    expect(splitBlocks('Text\n\n  more\n').done).toEqual(['Text\n\n']);
+  });
+
+  it('a lone $$ in the middle of a line does not hold the answer together', () => {
+    const { done, tail } = splitBlocks('The PID is $$ in bash.\n\nNext paragraph\n\nAnd more');
+    expect(done).toEqual(['The PID is $$ in bash.\n\n', 'Next paragraph\n\n']);
+    expect(tail).toBe('And more');
+  });
+
+  it('a mark after a list marker or a quote marker starts its line', () => {
+    expect(openMath('- \\[ a +')?.source).toBe('- \\[ a +');
+    expect(openMath('1. $$\nx')?.source).toBe('1. $$\nx');
+    expect(openMath('> \\[ a +')?.source).toBe('> \\[ a +');
+    expect(openMath('   $$')?.source).toBe('   $$');
+  });
+
+  it('an open fence says where its line starts', () => {
+    expect(openFence('Here:\n\n```py\nx = 1')?.start).toBe(7);
+    expect(openFence('1. Step\n\n   ```py\n   x')?.start).toBe(9);
+  });
+
   it('dollars in inline code and in a fence open no formula', () => {
     expect(openMath('In bash `$$` is the PID.')).toBeNull();
     expect(openMath('```\n$$\n```\n')).toBeNull();

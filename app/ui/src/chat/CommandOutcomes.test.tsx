@@ -14,8 +14,7 @@ function rowOf(name: string, facts: Facts | null, ok: boolean, detail = 'cargo t
     envelopes([
       turnStarted(),
       { type: 'tool_started', id: 'c1', call: { id: 'c1', name, label: name === 'shell' ? 'Ran' : 'Ran tests', detail, added: null, removed: null, arguments: '{}' } },
-      // The engine sends null when the harness reported nothing; the bindings still say Facts until its change lands.
-      { type: 'tool_done', id: 'c1', ok, duration_ms: 0, preview: '', chars: 0, cut: false, facts: facts as unknown as Facts },
+      { type: 'tool_done', id: 'c1', ok, duration_ms: 0, preview: '', chars: 0, cut: false, facts },
     ]),
   );
   const turn = chat.turns[chat.turns.length - 1];
@@ -40,10 +39,12 @@ describe('a command the harness reported nothing about never ran', () => {
     expect(r.text).toContain("Didn't run");
   });
 
-  it('test figures with no exit code and no count: a run that never ran says Didn\'t run', () => {
+  it('empty facts are a call that ran and was cut off: tests say Ran tests, · stopped', () => {
     const r = rowOf('run_tests', NONE, false);
     expect(r.dot).toBe('error');
-    expect(r.text).toContain("Didn't run");
+    expect(r.text).toContain('Ran tests');
+    expect(r.text).toContain('· stopped');
+    expect(r.text).not.toContain("Didn't run");
   });
 });
 

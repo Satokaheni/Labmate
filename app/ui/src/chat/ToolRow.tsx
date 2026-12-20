@@ -21,8 +21,14 @@ function isEdit(call: CallView): boolean {
   return (call.added !== null || call.removed !== null) && ((call.added ?? 0) !== 0 || (call.removed ?? 0) !== 0);
 }
 
+/** Edit counts say what the call will do or did, so they show unless it never ran or failed. */
+function showsCounts(step: ToolStep, waiting: boolean): boolean {
+  if (!isEdit(step.call)) return false;
+  return waiting || step.state === 'ok' || step.state === 'running';
+}
+
 /** The line itself: the dot, the label, what it touched, and the test or edit figures. */
-function ToolWords({ step, outcome }: { step: ToolStep; outcome: Outcome }) {
+function ToolWords({ step, outcome, counts }: { step: ToolStep; outcome: Outcome; counts: boolean }) {
   const { call } = step;
   // The flex gap separates the items; the accessible name of an expandable row is given whole.
   return (
@@ -30,7 +36,7 @@ function ToolWords({ step, outcome }: { step: ToolStep; outcome: Outcome }) {
       <span data-dot={outcome.dot} className={rows.dot} aria-hidden="true" />
       <span className={rows.label}>{outcome.label}</span>
       {call.detail && <Detail detail={call.detail} />}
-      {isEdit(call) && step.state === 'ok' && (
+      {counts && (
         <span className={styles.edit}>
           <span className={styles.added}>+{call.added ?? 0}</span>{' '}
           <span className={styles.removed}>−{call.removed ?? 0}</span>
@@ -47,11 +53,11 @@ function ToolWords({ step, outcome }: { step: ToolStep; outcome: Outcome }) {
 }
 
 /** The whole row in words, for a screen reader, as a button's accessible name. */
-function accessibleName(step: ToolStep, outcome: Outcome): string {
+function accessibleName(step: ToolStep, outcome: Outcome, counts: boolean): string {
   const { call, facts } = step;
   const tests = facts ? testWords(facts) : null;
   const detail = call.detail.trim() === '.' ? 'the workspace' : call.detail;
-  const edit = isEdit(call) && step.state === 'ok' ? `+${call.added ?? 0} −${call.removed ?? 0}` : '';
+  const edit = counts ? `+${call.added ?? 0} −${call.removed ?? 0}` : '';
   return [outcome.label, detail, edit, outcome.tail ?? (tests?.text ?? ''), outcome.visible ?? outcome.sr]
     .filter((part) => part !== '')
     .join(' ');
@@ -84,6 +90,7 @@ function ToolRowImpl({ step, waiting = false }: { step: ToolStep; waiting?: bool
   const [open, setOpen] = useState(false);
   const expandable = hasArguments(step.call.arguments) || (step.preview ?? '') !== '';
   const outcome = toolOutcome(step.call, step.state, step.facts, waiting);
+  const counts = showsCounts(step, waiting);
   return (
     <div data-row="tool" className={styles.tool}>
       {expandable ? (
@@ -91,14 +98,14 @@ function ToolRowImpl({ step, waiting = false }: { step: ToolStep; waiting?: bool
           type="button"
           className={rows.button}
           aria-expanded={open}
-          aria-label={accessibleName(step, outcome)}
+          aria-label={accessibleName(step, outcome, counts)}
           onClick={() => setOpen((o) => !o)}
         >
-          <ToolWords step={step} outcome={outcome} />
+          <ToolWords step={step} outcome={outcome} counts={counts} />
         </button>
       ) : (
         <div className={rows.line}>
-          <ToolWords step={step} outcome={outcome} />
+          <ToolWords step={step} outcome={outcome} counts={counts} />
         </div>
       )}
       {expandable && open && <ToolDetail step={step} />}
