@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use labmate_app::app_state::Bootstrap;
 use labmate_app::catalog::{ConversationInfo, ConversationView};
 use labmate_app::commands::AnswerChoice;
+use labmate_app::meter::Measurement;
 use labmate_app::model_check::ModelCheck;
 use labmate_app::models::{ConfigState, ModelInfo};
 use labmate_app::sessions::{StartArgs, Started};
@@ -44,6 +45,7 @@ fn bindings_are_written() {
     write_one::<UiEvent>(&cfg, &dir);
     write_one::<CallView>(&cfg, &dir);
     write_one::<Facts>(&cfg, &dir);
+    write_one::<Measurement>(&cfg, &dir);
     write_one::<Started>(&cfg, &dir);
     write_one::<StartArgs>(&cfg, &dir);
     write_one::<ConversationInfo>(&cfg, &dir);

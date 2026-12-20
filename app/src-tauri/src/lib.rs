@@ -9,6 +9,7 @@ pub mod error;
 pub mod files;
 pub mod links;
 pub mod menu;
+pub mod meter;
 pub mod model_check;
 pub mod models;
 pub mod pump;
@@ -22,6 +23,7 @@ pub mod window;
 use tauri::{AppHandle, Manager};
 
 pub fn run() {
+    meter::mark_process_start();
     let store = lm_core::setup::store_path(None);
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -43,6 +45,7 @@ pub fn run() {
             commands::search_files,
             commands::open_link,
             commands::reveal_folder,
+            commands::record_meter,
         ])
         .setup(|app| {
             window::open_main(app.handle())?;

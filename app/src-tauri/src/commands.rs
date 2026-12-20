@@ -13,6 +13,7 @@ use ts_rs::TS;
 
 use crate::app_state::{self, Bootstrap, Engine};
 use crate::catalog::{ConversationInfo, ConversationView};
+use crate::meter::{self, Measurement, MeterEnv};
 use crate::model_check::{self, ModelCheck};
 use crate::pump::Sink;
 use crate::sessions::{StartArgs, Started};
@@ -252,4 +253,16 @@ mod tests {
             ApprovalAnswer::Reject
         );
     }
+}
+
+/// Writes one speed measurement to the file `LABMATE_METER_OUT` names. Only when
+/// `LABMATE_REPLAY` has `meter=1`; otherwise it is an error that says so.
+#[tauri::command]
+pub async fn record_meter(measurement: Measurement) -> Result<(), String> {
+    let env = MeterEnv::from_process();
+    blocking(move || {
+        let started = meter::process_started_ms().unwrap_or_else(meter::mark_process_start);
+        meter::write(&env, &measurement, started)
+    })
+    .await
 }

@@ -15,6 +15,9 @@ step "cargo fmt --check"
 step "cargo clippy -D warnings"
 (cd "$APP/src-tauri" && cargo clippy --locked --all-targets -- -D warnings)
 
+step "build the labmate command line (tests/same_as_cli.rs runs it)"
+(cd "$APP/../harness" && cargo build --locked -p lm-cli)
+
 step "cargo test"
 (cd "$APP/src-tauri" && cargo test --locked)
 
