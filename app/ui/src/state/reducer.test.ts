@@ -451,9 +451,34 @@ describe('round 3 reducer rules', () => {
   it('a budget stop drops a half-streamed finish answer', () => {
     const chat = apply(emptyChat('c1'), [
       env(started()),
-      stored({ type: 'text_delta', text: 'half an ans' }, 2),
+      env({ type: 'call_drafted', index: 0, name: 'finish' }),
+      env({ type: 'answer_delta', text: 'half an ans' }),
       stored({ type: 'budget', reason: 'turns' }, 3),
     ]);
     expect(chat.turns[0].answer).toBe('');
+    expect(chat.turns[0].answering).toBe(false);
+  });
+
+  it('a run that closes settles its open calls: one that started is unfinished, one that never did is skipped', () => {
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('a', 'shell'), call('b', 'shell')] }), 2),
+      stored({ type: 'tool_started', id: 'a', call: call('a', 'shell') }, 3),
+      env({ type: 'run_closed', saved: false }),
+    ]);
+    expect(chat.turns[0].steps.map((s) => (s.kind === 'tool' ? s.state : ''))).toEqual(['unfinished', 'skipped']);
+  });
+
+  it('two calls with one id each keep their own result', () => {
+    const done = (preview: string): UiEvent => ({ type: 'tool_done', id: 'a', ok: true, duration_ms: 1, preview, chars: 0, cut: false, facts: {} as never });
+    const chat = apply(emptyChat('c1'), [
+      env(started()),
+      stored(reply({ calls: [call('a', 'shell'), call('a', 'shell')] }), 2),
+      stored({ type: 'tool_started', id: 'a', call: call('a', 'shell') }, 3),
+      stored({ type: 'tool_started', id: 'a', call: call('a', 'shell') }, 4),
+      stored(done('first'), 5),
+      stored(done('second'), 6),
+    ]);
+    expect(chat.turns[0].steps.map((s) => (s.kind === 'tool' ? [s.state, s.preview] : null))).toEqual([['ok', 'first'], ['ok', 'second']]);
   });
 });

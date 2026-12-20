@@ -329,7 +329,7 @@ describe('round 3 store rules', () => {
   });
 
   it('a failed load keeps the events that came meanwhile, and the next open applies them', async () => {
-    // Reads: 1 starts the chat, 2 and 3 fail (the reload, then its retry), 4 succeeds.
+    // Reads: 1 is unreadable, 2 and 3 fail (the reload, then its retry), 4 succeeds.
     let reads = 0;
     const view = unreadable('c1');
     const views = {
@@ -338,11 +338,14 @@ describe('round 3 store rules', () => {
         return reads === 2 || reads === 3 ? undefined : view;
       },
     } as Record<string, ConversationView>;
-    const h = harness({ running: ['c1'], views });
+    const h = harness({ listed: ['c1'], views });
     await h.store.start();
+    h.store.openChat('c1');
+    await settle();
+    void h.store.send('first');
     await settle();
     // Queued before the reload, so it is delivered while the chat is not loaded.
-    h.attaches[0].onEvents([ev('c1', turnStarted('first'), { session: 's2' })]);
+    h.sends[0].onEvents([ev('c1', turnStarted('first'), { session: 's2' })]);
     h.store.openChat('c1');
     await settle();
     h.frames.run();
@@ -399,7 +402,7 @@ describe('round 3 store rules', () => {
     h.store.openChat('c2');
     await settle();
     await h.store.remove('c2');
-    h.opens[0].resolve(viewOf('c2'));
+    h.opens[0].resolve(viewOf('c2', [ev('c2', turnStarted(), { seq: 1 })]));
     await settle();
     expect(h.store.getState().chats.c2).toBeUndefined();
   });

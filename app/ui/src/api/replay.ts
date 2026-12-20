@@ -102,7 +102,7 @@ export function createReplayApi(opts: ReplayOptions): Api {
         gate: null,
       });
     }
-    })();
+  })();
 
   const conv = (id: string): Conv => {
     const found = convs.get(id);
@@ -160,25 +160,23 @@ export function createReplayApi(opts: ReplayOptions): Api {
       if (c.stopped || answer === null) break;
       const next = pieces[i + 1];
       let rest = i + 1;
+      // The schedule resumes from the answer, however long the user took.
+      shift = now() - start - offsets[i];
       if (next && next.event.type === 'approval_answered') {
         // The recording's own answer carries the user's choice: it is not added a second time.
         pieces[i + 1] = { ...next, event: { ...next.event, answer } };
         rest = i + 2;
+        // A rejected tool did not run, so what the recording shows after the answer did not happen:
+        // the turn ends as the approval recording's does.
+        if (answer === 'reject') pieces.length = rest;
       } else {
-        // The recording has no answer: this one is recorded now, and the schedule resumes from it.
+        // The recording has no answer: this one is recorded now.
         emit({ type: 'approval_answered', call_id: callId, answer, waited_ms: 0 });
-        shift = now() - start - offsets[i];
       }
       // A recording that stops at the question has nothing after it: the turn plays on from the answer.
       if (pieces.slice(rest).every((p) => p.event.type === 'run_closed')) playOn = { callId, answer };
     }
-    if (c.stopped) {
-      if (!ended) {
-        emit({ type: 'cancelled' });
-        emit({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 });
-      }
-      emit({ type: 'run_closed', saved: true }, false);
-    } else {
+    if (!c.stopped) {
       if (playOn) {
         // Allowed: the tool ran and the model says so. Rejected: the tool did not run, and the turn ends.
         const allowed = playOn.answer !== 'reject';
@@ -193,12 +191,18 @@ export function createReplayApi(opts: ReplayOptions): Api {
           emit(event);
         }
       }
-      if (!ended && turn[turn.length - 1].event.type !== 'run_closed') {
-        // A recording cut short has no end. The replay ends it as cancelled, so the calls still open read as skipped.
+    }
+    if (c.stopped) {
+      // A stop at any point, the play-on included, cancels the turn unless it had ended.
+      if (!ended) {
+        emit({ type: 'cancelled' });
         emit({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 });
       }
-      if (!c.stopped) emit({ type: 'run_closed', saved: true }, false);
+    } else if (!ended && turn[turn.length - 1].event.type !== 'run_closed') {
+      // A recording cut short has no end. The replay ends it as cancelled, so the calls still open read as skipped.
+      emit({ type: 'ended', status: 'cancelled', answer: '', elapsed_s: (now() - start) / 1000, tool_calls: tools, guard_refusals: 0, tokens: 0 });
     }
+    emit({ type: 'run_closed', saved: true }, false);
     c.stored.push(...stored);
     c.live = null;
     c.playing = false;

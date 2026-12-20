@@ -1,5 +1,4 @@
-// Small pure helpers the store uses: the run defaults from the settings, the draft a failed send
-// gives back, and the stored-event dedupe.
+// Small pure helpers the store uses: the run defaults from the settings, and the stored-event dedupe.
 import type { Bootstrap } from '../bindings/Bootstrap';
 import type { StartArgs } from '../bindings/StartArgs';
 import type { UiEnvelope } from '../bindings/UiEnvelope';
@@ -16,11 +15,6 @@ export function runDefaults(boot: Bootstrap | null): Pick<StartArgs, 'model' | '
     turn_budget: settings?.turn_budget ?? null,
     mode: (MODES as string[]).includes(mode) ? (mode as StartArgs['mode']) : 'workspace-write',
   };
-}
-
-/** The text a failed send gives back, in front of whatever the user has typed since. */
-export function restoreDraft(text: string, draft: string): string {
-  return draft.trim() === '' ? text : `${text}\n\n${draft}`;
 }
 
 export function findLast<T>(items: T[], pred: (item: T) => boolean): number {
