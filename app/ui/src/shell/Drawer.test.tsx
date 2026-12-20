@@ -57,3 +57,15 @@ describe('the resize handle', () => {
     expect(notCancelled).toBe(false);
   });
 });
+
+describe('a new chat with the drawer open', () => {
+  it('closes the drawer, so the page is usable', async () => {
+    narrowWindow();
+    render(<App api={fakeApi({ list: [info('a', { title: 'One' })] })} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show chats' }));
+    await waitFor(() => expect(sidebarOf().hasAttribute('inert')).toBe(false));
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    await waitFor(() => expect(sidebarOf().hasAttribute('inert')).toBe(true));
+    expect(mainOf().hasAttribute('inert')).toBe(false);
+  });
+});

@@ -11,7 +11,7 @@
   margin: 0 auto;
   min-width: 0;
   overflow-wrap: anywhere;
-  width: min(clamp(680px, 64%, 880px), calc(100% - 48px));
+  width: min(var(--column-width), calc(100% - 48px));
 }
 
 /* A message just sent sits a turn's gap below the last turn, as a turn that has started would. */

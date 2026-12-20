@@ -42,6 +42,8 @@ export function Sidebar({ collapsed, narrow, width, onToggleCollapsed, onWidth, 
 
   const newChat = () => {
     store.newChat(newChatFolder(store.getState()) || undefined);
+    // The drawer, when it is open, closes: the new chat is the page now.
+    onPick();
     focusBoxSoon();
   };
   useNewChatShortcut(newChat);

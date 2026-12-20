@@ -47,7 +47,7 @@ export function DeleteDialog({ title, onDelete, onClose }: Props) {
         </p>
       )}
       <div className="dialog-actions">
-        <button type="button" className="secondary-button" onClick={onClose}>
+        <button type="button" className="secondary-button" disabled={busy} onClick={onClose}>
           Cancel
         </button>
         <button type="button" className="danger-button" disabled={busy} onClick={() => void remove()}>

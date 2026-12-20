@@ -46,3 +46,11 @@ describe('a title with hidden characters', () => {
     expect(screen.getByText(/Delete "a⟨U\+202E⟩b"\?/)).toBeTruthy();
   });
 });
+
+describe('Cancel during a delete', () => {
+  it('is off while the delete is on its way', async () => {
+    render(<DeleteDialog title="x" onDelete={() => new Promise(() => {})} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
