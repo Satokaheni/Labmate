@@ -52,6 +52,8 @@ export interface Turn {
   end?: End;
   /** Whether the turn's history was saved. Only a live run knows this. */
   saved?: boolean;
+  /** Who said so: the live run's close, or the engine's list when the chat was read. */
+  unsavedBy?: 'run' | 'list';
   lastCall?: { tokensPerSecond: number; promptTokens: number };
   /** Part of this turn could not be read from the store. */
   incomplete?: boolean;

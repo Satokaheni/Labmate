@@ -47,7 +47,7 @@ function ConfigWords({ config, chosen }: { config: ConfigState; chosen: string |
       <>
         <h1 className="setup-title">Labmate couldn&apos;t read its config</h1>
         <p className="setup-text">{config.message}</p>
-        <p className="setup-small">The file is in {config.path}. Fix it and press Try again, or choose another folder.</p>
+        <p className="setup-small">{`The file is in ${config.path}. Fix it and press Try again${config.from_env ? '.' : ', or choose another folder.'}`}</p>
       </>
     );
   }
@@ -76,7 +76,8 @@ export function SetupScreen({ config }: { config: ConfigState }) {
       const folder = await api.chooseFolder();
       if (folder !== null) {
         await store.saveSettings({ config_dir: folder });
-        setChosen(folder);
+        // Only a folder that was saved can be said to have no harness.toml.
+        if (store.getState().bootstrap?.settings.config_dir === folder) setChosen(folder);
       }
     } catch (e) {
       setError(errorText(e));

@@ -51,7 +51,7 @@ function TurnViewImpl({ turn, running, approval }: Props) {
     : null;
 
   const end = turn.end ? <EndLine end={turn.end} /> : running ? null : <NoEnd />;
-  const unsaved = !running && turn.saved === false ? <UnsavedTurn cutOff={!turn.end} /> : null;
+  const unsaved = !running && turn.saved === false ? <UnsavedTurn listed={turn.unsavedBy === 'list'} /> : null;
 
   return (
     <section className={styles.turn}>

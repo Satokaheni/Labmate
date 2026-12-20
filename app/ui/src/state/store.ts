@@ -108,6 +108,8 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       // Read the list first: the state may change while it loads, and must not be copied before.
       const list = await api.listConversations();
       setState({ ...state, list });
+      // The list may know turns a chat does not show (continued in the command line).
+      for (const id of Object.keys(state.chats)) void loading.refreshIfStale(id);
     } catch {
       // The list is only a view of the store; the next run closing or action refreshes it.
     }
@@ -206,7 +208,10 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       } else {
         navigate({ kind: 'chat', id }, { chats: unread ? { ...state.chats, [id]: unread } : state.chats });
       }
-      loading.ensureLive(id).catch((e: unknown) => core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false })));
+      loading
+        .ensureLive(id)
+        .then(() => refreshList())
+        .catch((e: unknown) => core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false })));
     },
     newChat(workspace) {
       // The folder chosen last counts even while its save is still going.

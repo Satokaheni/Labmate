@@ -42,7 +42,7 @@ function detailOf(check: Check | undefined): string {
 export function ModelPill({ models, current, budget, canSetBudget, running, checks, onOpen, onChoose, onBudget, onDone }: ModelPillProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
-  const label = modelPillText(current, budget, canSetBudget);
+  const label = current === '' ? 'No model' : modelPillText(current, budget, canSetBudget);
 
   const toggle = () => {
     if (open) {

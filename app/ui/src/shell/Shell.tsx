@@ -5,6 +5,7 @@ import { Composer } from '../composer/Composer';
 import { Sidebar } from '../sidebar/Sidebar';
 import { RAIL_WIDTH, readCollapsed, readWidth, writeCollapsed, writeWidth } from '../sidebar/prefs';
 import { useMediaQuery } from '../sidebar/useMediaQuery';
+import { useStore } from '../state/context';
 import { useOpenChat } from '../state/hooks';
 import { keyOf } from '../shared/chatKey';
 import { ChatColumn } from './ChatColumn';
@@ -17,6 +18,7 @@ import { Header } from './Header';
 const NARROW = '(max-width: 767.98px)';
 
 export function Shell() {
+  const store = useStore();
   const open = useOpenChat();
   const [width, setWidth] = useState(readWidth);
   const [collapsedPref, setCollapsedPref] = useState(readCollapsed);
@@ -25,6 +27,12 @@ export function Shell() {
   const sidebarRef = useRef<HTMLElement>(null);
   const drawerButton = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef(false);
+  // Coming back to the window reads the list again: the command line may have continued a chat.
+  useEffect(() => {
+    const onFocus = () => void store.refreshList();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [store]);
   const collapsed = collapsedPref && !narrow;
   // Each chat (or fresh chat) is its own boundary: a broken one is left by choosing another.
   const openKey = keyOf(open);

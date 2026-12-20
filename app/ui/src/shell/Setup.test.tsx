@@ -126,3 +126,32 @@ describe('a cancelled choice and the start-up failure', () => {
     expect(container.textContent).toBe('');
   });
 });
+
+describe('what the setup screen claims', () => {
+  it('a choice that could not be saved does not say the folder has no harness.toml', async () => {
+    const api = fakeApi({ config: missing }, {
+      chooseFolder: async () => '/picked',
+      saveSettings: vi.fn(async () => Promise.reject(new Error('Settings could not be saved.'))),
+    });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose config folder' }));
+    await screen.findByText('Settings could not be saved.');
+    expect(screen.queryByText(/\/picked has no harness\.toml/)).toBeNull();
+  });
+
+  it('a config from LABMATE_CONFIG that cannot be read does not offer to choose another folder', async () => {
+    render(<App api={fakeApi({ config: { ...invalid, from_env: true } })} />);
+    const small = await screen.findByText(/The file is in/);
+    expect(small.textContent).toBe(`The file is in ${PATH}. Fix it and press Try again.`);
+  });
+
+  it('the small lines are the quiet ones', async () => {
+    render(<App api={fakeApi({ config: missing })} />);
+    const small = await screen.findByText(`It looked in ${PATH}.`);
+    expect(small.className).toBe('setup-small');
+    const css = (await import('node:fs')).readFileSync('src/styles/shell.css', 'utf8');
+    const rule = /\.setup-small\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('font-size: var(--text-meta)');
+    expect(rule).toContain('color: var(--text-3)');
+  });
+});

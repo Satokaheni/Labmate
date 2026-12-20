@@ -87,7 +87,7 @@ function startTurn(chat: Chat, envelope: UiEnvelope, e: Extract<UiEvent, { type:
  */
 function closeRun(chat: Chat, envelope: UiEnvelope, saved: boolean): Chat {
   const i = indexOfTurn(chat.turns, envelope);
-  const turns = i < 0 ? chat.turns : chat.turns.map((t, j) => (j === i ? { ...settleTurn(t), saved } : t));
+  const turns = i < 0 ? chat.turns : chat.turns.map((t, j) => (j === i ? { ...settleTurn(t), saved, unsavedBy: saved ? undefined : ('run' as const) } : t));
   const older = i >= 0 && (i !== chat.turns.length - 1 || chat.pending !== null);
   if (older) return { ...chat, turns };
   return { ...chat, turns, running: false, approval: undefined, pending: null };

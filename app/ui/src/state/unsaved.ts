@@ -13,7 +13,7 @@ export function withUnsaved(chat: Chat, view: Pick<ConversationView, 'events' | 
     const saved = unsaved.has(t.session) ? false : t.saved === false ? undefined : t.saved;
     if (saved === t.saved) return t;
     changed = true;
-    return { ...t, saved };
+    return { ...t, saved, unsavedBy: saved === false ? ('list' as const) : undefined };
   });
   return changed ? { ...chat, turns } : chat;
 }

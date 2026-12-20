@@ -16,31 +16,38 @@ describe('the unsaved-turn line', () => {
     expect(line.className).toMatch(/unsaved/);
   });
 
-  it('a turn with no end says it was cut off', () => {
-    render(<UnsavedTurn cutOff />);
-    expect(screen.getByRole('note').textContent).toBe("This turn was cut off before it was saved, so the model won't remember it.");
+  it('a turn the engine lists as unsaved says only what is sure', () => {
+    render(<UnsavedTurn listed />);
+    expect(screen.getByRole('note').textContent).toBe("This turn isn't saved in the chat, so the model won't remember it.");
   });
 });
 
 describe('under the end line of a turn', () => {
+  it('a turn the live run closed unsaved keeps the sentence that names both causes', () => {
+    const chat = chatOf(envelopes(fixture('clean').map((e) => e.event)));
+    const turn = { ...chat.turns[chat.turns.length - 1], saved: false, unsavedBy: 'run' as const };
+    const { container } = withApi(<TurnView turn={turn} running={false} />);
+    expect(container.querySelector('[role="note"]')?.textContent).toMatch(/wasn't saved to the conversation/);
+  });
+
   const clean = () => chatOf(envelopes(fixture('clean').map((e) => e.event)));
   const turnOf = (saved: boolean | undefined, drop?: (e: { type: string }) => boolean) => {
     const chat = drop ? chatOf(envelopes(fixture('clean').map((e) => e.event).filter((e) => !drop(e)))) : clean();
-    return { ...chat.turns[chat.turns.length - 1], saved };
+    return { ...chat.turns[chat.turns.length - 1], saved, unsavedBy: saved === false ? ('list' as const) : undefined };
   };
 
-  it('an unsaved turn with an end has the line right after it', () => {
+  it('a listed turn with an end has the one sentence right after it', () => {
     const { container } = withApi(<TurnView turn={turnOf(false)} running={false} />);
     const end = container.querySelector('[data-row="end"]') as HTMLElement;
     expect(end.nextElementSibling?.getAttribute('role')).toBe('note');
-    expect(end.nextElementSibling?.textContent).toMatch(/wasn't saved/);
+    expect(end.nextElementSibling?.textContent).toMatch(/isn't saved in the chat/);
   });
 
-  it('an unsaved turn with no end says it was cut off, after "No end recorded"', () => {
+  it('a listed turn with no end has the same sentence, after "No end recorded"', () => {
     const { container } = withApi(<TurnView turn={turnOf(false, (e) => e.type === 'ended')} running={false} />);
     const end = container.querySelector('[data-row="end"]') as HTMLElement;
     expect(end.textContent).toBe('No end recorded');
-    expect(end.nextElementSibling?.textContent).toMatch(/cut off before it was saved/);
+    expect(end.nextElementSibling?.textContent).toMatch(/isn't saved in the chat/);
   });
 
   it('a saved turn, and one with no word on it, have no line', () => {

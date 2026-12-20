@@ -267,6 +267,12 @@
   margin: 8px 0 0;
 }
 
+.setup-small {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  margin: 0;
+}
+
 .setup-text {
   color: var(--text-2);
   margin: 0;

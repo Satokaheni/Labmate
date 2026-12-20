@@ -22,6 +22,8 @@ export interface Loading {
   reload(id: string): void;
   forget(id: string): void;
   adopt(token: number, id: string): void;
+  /** Reads an idle chat again when the list says it has more turns than it shows, or it shows a turn that may have ended since. */
+  refreshIfStale(id: string): Promise<void>;
 }
 
 /** Text still being written: it has no seq, so it cannot be told apart from what a read already holds. */
@@ -175,7 +177,42 @@ export function createLoading(core: Core, sendQueued: (id: string, item: Queued)
     }
   }
 
+  const rereading = new Map<string, Promise<void>>();
+
+  /** The chat is idle and the list knows turns it does not show, or it shows a turn that was cut off. */
+  function isStale(id: string): boolean {
+    const s = core.state();
+    const chat = s.chats[id];
+    const listed = s.list.find((c) => c.id === id);
+    if (!chat || !listed || chat.running || chat.pending !== null || !core.metaOf(id).loaded) return false;
+    const shown = chat.turns.reduce((n, t) => Math.max(n, t.turn), 0);
+    return listed.turns > shown || chat.turns.some((t) => t.saved === false);
+  }
+
+  function refreshIfStale(id: string): Promise<void> {
+    const going = rereading.get(id);
+    if (going) return going;
+    if (core.isGone(id) || !isStale(id)) return Promise.resolve();
+    const read = (async () => {
+      try {
+        const view = await api.openConversation(id);
+        if (core.isGone(id) || core.state().chats[id]?.running) return;
+        // What was seen is dropped, so only new sessions and new events are added; the draft, the queue
+        // and the scroll position are not touched.
+        applyEvents(id, view.events);
+        core.patchChat(id, (c) => withUnsaved({ ...c, blockedReason: view.blocked_reason }, view));
+      } catch {
+        // The chat shows what it had; the next open or list read tries again.
+      } finally {
+        rereading.delete(id);
+      }
+    })();
+    rereading.set(id, read);
+    return read;
+  }
+
   return {
+    refreshIfStale,
     applyEvents,
     deliver,
     ensureLoaded,

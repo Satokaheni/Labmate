@@ -83,7 +83,7 @@ export function harness(opts: HarnessOptions = {}) {
   const saves: Array<{ settings: Settings; resolve: () => void }> = [];
   const attachGates: Array<() => void> = [];
   const deletes: Array<{ id: string; resolve: () => void; reject: (e: unknown) => void }> = [];
-  const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0, attachCalls: 0 };
+  const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0, attachCalls: 0, opened: 0 };
   let deleteFailures = opts.failDeletes ?? 0;
   const views = opts.views ?? {};
   const boot = bootstrapWith(opts.running ?? [], opts.settings, opts.models);
@@ -113,6 +113,7 @@ export function harness(opts: HarnessOptions = {}) {
       attaches.push({ conversation, onEvents });
     },
     openConversation: (id) => {
+      calls.opened++;
       if (openFailures-- > 0) return Promise.reject(new Error('The chat could not be read.'));
       if (opts.manualOpen) return new Promise<ConversationView>((resolve) => opens.push({ id, resolve }));
       const view = views[id];
@@ -145,7 +146,7 @@ export function harness(opts: HarnessOptions = {}) {
     recordMeter: async () => {},
   };
   const store: Store = createStore(api, { schedule: frames.schedule });
-  return { store, calls, sends, attaches, opens, saves, frames, attachGates, deletes };
+  return { store, calls, sends, attaches, opens, saves, frames, attachGates, deletes, boot, opensCount: () => calls.opened };
 }
 
 export function ev(conversation: string, event: UiEvent, extra: Partial<UiEnvelope> = {}): UiEnvelope {

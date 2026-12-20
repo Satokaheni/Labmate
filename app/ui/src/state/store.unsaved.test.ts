@@ -6,6 +6,20 @@ const turn = (id: string, session: string, n: number, status: string | null) => 
   ...(status ? [ev(id, ended(status), { session, turn: n, seq: 2 })] : []),
 ];
 
+describe('a close that says saved', () => {
+  it('clears the mark when the chat was read in the instant its turn ended', async () => {
+    const view = { ...viewOf('c1', turn('c1', 's1', 1, null)), unsaved: ['s1'] };
+    const h = harness({ views: { c1: view }, running: ['c1'] });
+    await h.store.start();
+    await settle();
+    expect(h.store.getState().chats.c1.turns[0].saved).toBe(false);
+    h.attaches[0].onEvents([ev('c1', ended('done'), { session: 's1', turn: 1 }), ev('c1', { type: 'run_closed', saved: true }, { session: 's1', turn: 1 })]);
+    h.frames.run();
+    await settle();
+    expect(h.store.getState().chats.c1.turns[0]).toMatchObject({ saved: true, unsavedBy: undefined });
+  });
+});
+
 describe('turns whose history the model does not have', () => {
   it('a reopened chat marks the sessions the engine lists as unsaved, and only those', async () => {
     const view = { ...viewOf('c1', [...turn('c1', 's1', 1, 'done'), ...turn('c1', 's2', 2, null)]), unsaved: ['s2'] };

@@ -1,11 +1,11 @@
-// The line under a turn's end when the model has no memory of that turn: the store could not keep
-// it, or it was cut off before it was written. Both the live chat and a reopened one show it.
-import { CUT_OFF_TURN, UNSAVED_TURN } from '../shell/notices';
+// The line under a turn's end when the model has no memory of that turn. A run that closed unsaved
+// names both causes; a turn the engine lists as unsaved when the chat is read says only what is sure.
+import { NOT_IN_CHAT, UNSAVED_TURN } from '../shell/notices';
 
-export function UnsavedTurn({ cutOff = false }: { cutOff?: boolean }) {
+export function UnsavedTurn({ listed = false }: { listed?: boolean }) {
   return (
     <p role="note" className="unsaved-turn">
-      {cutOff ? CUT_OFF_TURN : UNSAVED_TURN}
+      {listed ? NOT_IN_CHAT : UNSAVED_TURN}
     </p>
   );
 }

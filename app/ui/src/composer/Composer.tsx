@@ -2,7 +2,7 @@
 // and Send (Stop during a run) on the right. The queue, the notice and the approval card sit around
 // it. The text is the store's draft (`useDraft`); sending is in `useSend`; this file wires them.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { missingFolder, NEW_CHAT_IN_FOLDER } from '../shell/notices';
+import { configSentence, missingFolder, NEW_CHAT_IN_FOLDER } from '../shell/notices';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { runDefaults } from '../state/helpers';
@@ -143,11 +143,14 @@ export function Composer() {
   };
 
   const settingsMessage = settingsError !== null && settingsError !== settingsShut ? settingsError : null;
-  const setupMessage = setup?.state === 'invalid' ? setup.message : setup?.state === 'missing' ? 'Labmate has no harness config.' : null;
+  const setupMessage = setup?.state === 'invalid' || setup?.state === 'missing' ? configSentence(setup) : null;
   const retryConfig = async () => {
     try {
       setConfigError(null);
       await store.reloadConfig();
+      // Never silent: when the file is still the way it was, the banner says so.
+      const next = store.getState().bootstrap?.config;
+      if (next && setup && next.state === setup.state && (next.state === 'ready' || next.path === (setup as { path: string }).path)) setConfigError('Still the same.');
     } catch (e) {
       setConfigError(errorText(e));
     }
@@ -230,7 +233,7 @@ export function Composer() {
           <span className={styles.spacer} />
           <ModelPill
             models={models}
-            current={defaults.model}
+            current={ready ? defaults.model : ''}
             budget={defaults.turn_budget}
             canSetBudget={selected?.can_set_budget ?? false}
             running={running}
