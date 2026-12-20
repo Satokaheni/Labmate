@@ -96,4 +96,23 @@ describe('a fresh chat that failed', () => {
     storeOf().openChat('a');
     expect(await screen.findByRole('heading', { name: "Couldn't be sent" })).toBeTruthy();
   });
+
+  it('a draft that was never sent and a failed one are two groups, each shown only when it has something', async () => {
+    render(<App api={fakeApi({ list: [info('a', { title: 'Alpha' })] }, { sendMessage: vi.fn(async () => Promise.reject(new Error('The engine refused it.'))) })} />);
+    await screen.findByRole('complementary', { name: 'Sidebar' });
+    storeOf().newChat('/w');
+    await storeOf().send('failed one');
+    storeOf().newChat('/w');
+    storeOf().setDraft?.('just typed');
+    storeOf().openChat('a');
+    expect(await screen.findByRole('heading', { name: "Couldn't be sent" })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Not sent' })).toBeTruthy();
+    const failedGroup = screen.getByRole('heading', { name: "Couldn't be sent" }).closest('section')!;
+    expect(failedGroup.textContent).toContain('failed one');
+    expect(failedGroup.textContent).not.toContain('just typed');
+    // The mark is on the row that failed, not on the other one.
+    expect(failedGroup.querySelector('[aria-label="Has an error you have not seen"], .error-dot')).not.toBeNull();
+    const draftGroup = screen.getByRole('heading', { name: 'Not sent' }).closest('section')!;
+    expect(draftGroup.querySelector('.error-dot')).toBeNull();
+  });
 });

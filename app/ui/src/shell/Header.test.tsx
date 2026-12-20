@@ -86,3 +86,14 @@ describe('the header', () => {
     expect(item.textContent).toContain('Stop it first');
   });
 });
+
+describe('the header folder name', () => {
+  it('is the list\'s label for the folder, not a shorter one', async () => {
+    await openChat(
+      [info('a', { title: 'Fix average()', workspace: '/one/api' }), info('b', { title: 'Other', workspace: '/two/api' })],
+    );
+    const crumb = screen.getByRole('navigation', { name: 'Location' });
+    expect(crumb.textContent).toContain('one/api');
+    expect(screen.getByText('two/api')).toBeTruthy();
+  });
+});

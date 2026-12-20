@@ -77,3 +77,12 @@ describe('a folder label that is the root', () => {
     expect(folderLabels(['/']).get('/')).toBe('/');
   });
 });
+
+describe('a folder written with and without a trailing slash', () => {
+  it('is one group, with one label', () => {
+    const groups = groupChats([chat('a', '/work/api', 5), chat('b', '/work/api/', 9), chat('c', '/work/api//', 7)]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].label).toBe('api');
+    expect(groups[0].chats).toHaveLength(3);
+  });
+});

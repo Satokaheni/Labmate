@@ -14,6 +14,12 @@ export interface FolderGroup {
 
 const NO_FOLDER = 'No folder';
 
+/** A folder without its trailing separators, so `/w/api` and `/w/api/` are one folder; the root stays `/`. */
+export function normalizeFolder(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  return trimmed === '' && path !== '' ? path[0] : trimmed;
+}
+
 function parts(path: string): string[] {
   return path.split(/[\\/]+/).filter((p) => p !== '');
 }
@@ -54,9 +60,10 @@ function newestFirst(a: ConversationInfo, b: ConversationInfo): number {
 export function groupChats(list: ConversationInfo[]): FolderGroup[] {
   const byFolder = new Map<string, ConversationInfo[]>();
   for (const c of list) {
-    const bucket = byFolder.get(c.workspace);
+    const key = normalizeFolder(c.workspace);
+    const bucket = byFolder.get(key);
     if (bucket) bucket.push(c);
-    else byFolder.set(c.workspace, [c]);
+    else byFolder.set(key, [c]);
   }
   const folders = [...byFolder.keys()].filter((f) => f !== '');
   const labels = folderLabels(folders);

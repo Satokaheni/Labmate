@@ -2,7 +2,7 @@
 // (which asks first) and Show in Finder. A narrow window also gets the button that opens the drawer.
 import { useState, type RefObject } from 'react';
 import { Menu } from 'lucide-react';
-import { folderLabels } from '../sidebar/order';
+import { folderLabels, normalizeFolder } from '../sidebar/order';
 import { useOpenFolder } from '../sidebar/useOpenFolder';
 import { useChatList, useOpenChat, useSelected } from '../state/hooks';
 import { Crumb } from './Crumb';
@@ -13,6 +13,13 @@ interface Props {
   narrow: boolean;
   onOpenDrawer: () => void;
   drawerButton?: RefObject<HTMLButtonElement | null>;
+}
+
+/** The folder's name as the sidebar shows it: the same disambiguation against the other folders in the list. */
+function labelAmong(others: string[], folder: string): string {
+  const key = normalizeFolder(folder);
+  const all = [...new Set([...others.filter((f) => f !== '').map(normalizeFolder), key])];
+  return folderLabels(all).get(key) ?? folder;
 }
 
 /** What the header shows for the open chat (or the fresh chat), and what its menu may do. */
@@ -30,7 +37,7 @@ function useHeaderFacts() {
     id: open.kind === 'chat' ? open.id : '',
     isChat,
     folder,
-    folderLabel: folder ? folderLabels([folder]).get(folder) ?? folder : '',
+    folderLabel: folder ? labelAmong(list.map((c) => c.workspace), folder) : '',
     title: isChat ? info?.title ?? '' : 'New chat',
     canDelete: isChat && !running && !pending,
     // Only a saved chat has a folder to show in Finder; a fresh chat has none to show yet.

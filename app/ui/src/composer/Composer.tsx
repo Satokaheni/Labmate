@@ -6,9 +6,8 @@ import { configSentence, missingFolder, NEW_CHAT_IN_FOLDER } from '../shell/noti
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { errorText, runDefaults } from '../state/helpers';
-import { useBootstrap, useChat, useChatList, useFolderError, useOpenChat, useSettingsError } from '../state/hooks';
+import { useBootstrap, useChatList, useFolderError, useOpenChat, useSettingsError } from '../state/hooks';
 import menu from '../shared/menu.module.css';
-import type { Chat } from '../state/types';
 import { ApprovalCard } from './ApprovalCard';
 import { approvalKey } from './approvalKey';
 import { Banner } from './Banner';
@@ -27,6 +26,7 @@ import { useMention } from './useMention';
 import { useOpenFresh } from './useOpenFresh';
 import { keyOf } from '../shared/chatKey';
 import { focusBox } from '../shared/focusBox';
+import { useChatFacts } from './useChatFacts';
 import { useSend } from './useSend';
 import styles from './composer.module.css';
 
@@ -40,7 +40,9 @@ export function Composer() {
   const list = useChatList();
   const open = useOpenChat();
   const fresh = useOpenFresh();
-  const chat: Chat | undefined = useChat(open.kind === 'chat' ? open.id : '');
+  // Only the fields the box draws are read, so a streaming answer does not draw the box again.
+  const id = open.kind === 'chat' ? open.id : '';
+  const chat = useChatFacts(id);
   const listed = open.kind === 'chat' ? list.find((c) => c.id === open.id) : undefined;
 
   const defaults = runDefaults(boot);
@@ -60,12 +62,11 @@ export function Composer() {
   const running = chat?.running ?? false;
   const approval = running ? chat?.approval : undefined;
   const queue = chat?.queue ?? fresh?.queue ?? [];
-  const lastTurn = chat?.turns.slice().reverse().find((t) => t.lastCall);
-  const lastCall = lastTurn?.lastCall;
+  const lastCall = chat?.lastCall;
   // The meter reads the window of the model that made the last call, not the selected one.
-  const lastWindow = models.find((m) => m.name === lastTurn?.model)?.context_window ?? 0;
+  const lastWindow = models.find((m) => m.name === chat?.lastModel)?.context_window ?? 0;
   // The open chat's last message: the one being started, else the last turn's goal (also after a reopen).
-  const lastGoal = chat?.pending ?? chat?.turns.at(-1)?.goal ?? '';
+  const lastGoal = chat?.pending ?? chat?.lastGoal ?? '';
   const storeError = chat?.error ?? fresh?.error ?? null;
   const storeRetry = chat?.retry ?? fresh?.retry ?? false;
 
