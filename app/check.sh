@@ -15,8 +15,17 @@ step "cargo fmt --check"
 step "cargo clippy -D warnings"
 (cd "$APP/src-tauri" && cargo clippy --locked --all-targets -- -D warnings)
 
+step "build the labmate command line (the comparison below runs it)"
+(cd "$APP/../harness" && cargo build --locked -p lm-cli)
+LABMATE_CLI="${CARGO_TARGET_DIR:-$APP/../harness/target}/debug/labmate"
+
 step "cargo test"
 (cd "$APP/src-tauri" && cargo test --locked)
+
+step "the app and the labmate command line send the same requests"
+# These tests are #[ignore]d so a missing binary can't pass them by skipping; with LABMATE_CLI
+# set, a missing binary fails them.
+(cd "$APP/src-tauri" && LABMATE_CLI="$LABMATE_CLI" cargo test --locked --test same_as_cli -- --ignored)
 
 step "bindings are unchanged (no tracked change or untracked file under ui/src/bindings)"
 changed="$(git -C "$APP" status --porcelain --untracked-files=all -- ui/src/bindings)"
