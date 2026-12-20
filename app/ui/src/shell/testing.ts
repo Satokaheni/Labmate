@@ -47,6 +47,7 @@ export function fakeApi(f: FakeEngine = {}, over: Partial<Api> = {}): Api {
       info: boot.conversations.find((c) => c.id === id) ?? info(id),
       events: [],
       blocked_reason: null,
+      unsaved: [],
     })),
     stopRun: vi.fn(async () => true),
     answerApproval: vi.fn(async () => {}),

@@ -160,6 +160,7 @@ export function viewOf(id: string, events: UiEnvelope[] = []): ConversationView 
     info: { id, title: id, workspace: '/w', workspace_exists: true, model: 'm1', updated_at: 0, turns: 0 },
     events,
     blocked_reason: null,
+    unsaved: [],
   };
 }
 
