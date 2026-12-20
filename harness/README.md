@@ -4,6 +4,8 @@ A new agent harness for Labmate, written in Rust. It runs one goal against a mod
 
 The old Python/TypeScript harness is untouched and is not part of this benchmark.
 
+There is also a desktop app that runs this harness in a window: see [app/README.md](../app/README.md).
+
 ## Build and run
 
 ```bash
