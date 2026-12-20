@@ -11,7 +11,7 @@ use ts_rs::TS;
 
 use crate::catalog::ConversationInfo;
 use crate::error::AppError;
-use crate::models::{ConfigState, config_state};
+use crate::models::{ConfigState, config_state_with};
 use crate::pump::Sink;
 use crate::sessions::{Sessions, StartArgs, Started};
 use crate::settings::{self, Settings, THEMES};
@@ -95,8 +95,7 @@ pub fn load_bootstrap(
 }
 
 fn bootstrap_from(sessions: &Sessions, settings: Settings, env: &Env) -> Result<Bootstrap, String> {
-    let dir = settings::config_folder_with(env.config.clone(), &settings);
-    let config = config_state(&dir, &settings);
+    let config = config_state_with(env.config.clone(), &settings);
     let conversations = sessions.list().map_err(|e| e.to_string())?;
     Ok(Bootstrap {
         settings,

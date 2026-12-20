@@ -236,7 +236,10 @@ fn the_environment_config_wins_over_the_setting() {
     };
     let b = load_bootstrap(&sessions, &settings_path, &env).unwrap();
     match b.config {
-        ConfigState::Missing { path } => assert!(path.ends_with("from-env"), "{path}"),
+        ConfigState::Missing { path, from_env } => {
+            assert!(path.ends_with("from-env"), "{path}");
+            assert!(from_env);
+        }
         other => panic!("expected missing, got {other:?}"),
     }
 }
