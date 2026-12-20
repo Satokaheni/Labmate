@@ -24,6 +24,8 @@ export function fenceCloses(line: string, open: Fence): boolean {
 const LINE_LEAD = /^(?:\s*>)*\s*(?:(?:[-+*]|\d+[.)])\s+)*/;
 
 const LIST_ITEM = /^\s{0,3}(?:[-+*]|\d+[.)])\s/;
+/** A line that is only the start of an item so far: a bullet, or a number with or without its dot. */
+const LIST_STUB = /^\s{0,3}(?:[-+*]|\d{1,9}[.)]?)\s*$/;
 
 /** Split markdown at blank lines that sit outside fenced code and `$$` blocks.
  *  Invariant: done.join('') + tail === md. A block is only closed once the next
@@ -35,6 +37,8 @@ export function splitBlocks(md: string): { done: string[]; tail: string } {
   let fence: Fence | null = null;
   let inMath = false;
   let pendingBlank = false;
+  // The block has a list item outside fences, wherever in the block it starts.
+  let hasList = false;
   for (const line of lines) {
     const blank = line.trim() === '';
     if (blank && !fence && !inMath) {
@@ -42,13 +46,14 @@ export function splitBlocks(md: string): { done: string[]; tail: string } {
       pendingBlank = true;
       continue;
     }
-    // A list is one block, as it is when the whole text is parsed: after a blank line, an indented line
-    // or the next item still belongs to it.
-    if (pendingBlank && LIST_ITEM.test(cur) && (/^[ \t]{2,}\S/.test(line) || LIST_ITEM.test(line))) pendingBlank = false;
+    // A list is one block, as it is when the whole text is parsed: after a blank line, an indented line,
+    // the next item, or the first characters of one still belong to it.
+    if (pendingBlank && hasList && (/^[ \t]{2,}\S/.test(line) || LIST_ITEM.test(line) || LIST_STUB.test(line))) pendingBlank = false;
     if (pendingBlank) {
       done.push(cur);
       cur = '';
       pendingBlank = false;
+      hasList = false;
     }
     if (fence) {
       if (fenceCloses(line, fence)) fence = null;
@@ -56,6 +61,7 @@ export function splitBlocks(md: string): { done: string[]; tail: string } {
       const open = fenceOpen(line);
       if (open) fence = open;
       else {
+        if (LIST_ITEM.test(line) && !inMath) hasList = true;
         // Dollars in inline code are code, not the start of a formula; and a block only starts at the
         // start of a line.
         const t = line.replace(/`[^`]*`/g, '');
@@ -114,11 +120,13 @@ export function openFence(text: string): { start: number; before: string; lang: 
 
 /**
  * A display formula still open at the end of the text (`$$` or `\[` with no closing mark yet), as the
- * text before it and its source so far. Fenced code and inline code are not maths.
+ * text before it, its source so far, and what follows an open `\[` once a blank line or a list item
+ * ends it. Fenced code and inline code are not maths.
  */
-export function openMath(text: string): { before: string; source: string } | null {
+export function openMath(text: string): { before: string; source: string; after: string } | null {
   let fence: Fence | null = null;
   let start = -1;
+  let cut = -1;
   let kind = '';
   for (const { line, offset } of linesOf(text)) {
     const bare = line.replace(/\r?\n$/, '');
@@ -133,6 +141,7 @@ export function openMath(text: string): { before: string; source: string } | nul
     }
     const t = bare.replace(/`[^`]*`/g, '');
     if (start < 0) {
+      cut = -1;
       // Only a mark that starts the line opens a formula (after a list or quote marker at most).
       const rest = t.slice(LINE_LEAD.exec(t)?.[0].length ?? 0);
       if (rest.startsWith('\\[') && !rest.includes('\\]', 2)) {
@@ -144,10 +153,16 @@ export function openMath(text: string): { before: string; source: string } | nul
       }
     } else if ((kind === '\\[' && t.includes('\\]')) || (kind === '$$' && (t.split('$$').length - 1) % 2 === 1)) {
       start = -1;
+      cut = -1;
+    } else if (cut < 0 && kind === '\\[' && (bare.trim() === '' || LIST_ITEM.test(bare))) {
+      // A `\[` holds no blank line, and a list item is more likely a list than part of a formula: if
+      // no closing mark follows, the source ends here, and what follows is drawn as it is.
+      cut = offset;
     }
   }
   if (start < 0) return null;
-  return { before: text.slice(0, start), source: text.slice(start) };
+  if (cut >= 0) return { before: text.slice(0, start), source: text.slice(start, cut), after: text.slice(cut) };
+  return { before: text.slice(0, start), source: text.slice(start), after: '' };
 }
 
 /**

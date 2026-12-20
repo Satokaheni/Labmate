@@ -64,8 +64,24 @@ describe('fences and open formulas while streaming', () => {
   });
 
   it('an open display formula starts at its line, with the text before it kept apart', () => {
-    expect(openMath('Here:\n\n$$\nx^2')).toEqual({ before: 'Here:\n\n', source: '$$\nx^2' });
-    expect(openMath('Here:\n\n\\[ a = b +')).toEqual({ before: 'Here:\n\n', source: '\\[ a = b +' });
+    expect(openMath('Here:\n\n$$\nx^2')).toEqual({ before: 'Here:\n\n', source: '$$\nx^2', after: '' });
+    expect(openMath('Here:\n\n\\[ a = b +')).toEqual({ before: 'Here:\n\n', source: '\\[ a = b +', after: '' });
+  });
+
+  it('an open \\[ is source only up to the next blank line', () => {
+    expect(openMath('\\[ x\n\nA paragraph.')).toEqual({ before: '', source: '\\[ x\n', after: '\nA paragraph.' });
+  });
+
+  it('an open \\[ is source only up to the next list item', () => {
+    expect(openMath('\\[ x\n- y\n- z')).toEqual({ before: '', source: '\\[ x\n', after: '- y\n- z' });
+  });
+
+  it('the blank line or the item that comes first ends it, in a list item too', () => {
+    expect(openMath('- \\[ a = b\n\n- **second**\n\n- third')).toEqual({
+      before: '',
+      source: '- \\[ a = b\n',
+      after: '\n- **second**\n\n- third',
+    });
   });
 
   it('a formula that has closed is not open', () => {
@@ -87,6 +103,24 @@ describe('fences and open formulas while streaming', () => {
 
   it('an indented line after a paragraph that is not a list item starts a block of its own', () => {
     expect(splitBlocks('Text\n\n  more\n').done).toEqual(['Text\n\n']);
+  });
+
+  it('a list that follows its intro line stays one block, wherever in the block it starts', () => {
+    const md = 'Here are the steps:\n1. First:\n\n    ```bash\n    ls\n    ```\n\n2. Second\n\nDone.\n';
+    const { done, tail } = splitBlocks(md);
+    expect(done).toEqual(['Here are the steps:\n1. First:\n\n    ```bash\n    ls\n    ```\n\n2. Second\n\n']);
+    expect(tail).toBe('Done.\n');
+  });
+
+  it('a list item inside a fence does not make the block a list', () => {
+    expect(splitBlocks('```\n- a\n```\n\n  more\n').done).toEqual(['```\n- a\n```\n\n']);
+  });
+
+  it('a line that is only a number or a bullet so far is part of the list', () => {
+    expect(splitBlocks('1. one\n\n2').done).toEqual([]);
+    expect(splitBlocks('1. one\n\n2.').done).toEqual([]);
+    expect(splitBlocks('- one\n\n-').done).toEqual([]);
+    expect(splitBlocks('1. one\n\n2020 was good.').done).toEqual(['1. one\n\n']);
   });
 
   it('a lone $$ in the middle of a line does not hold the answer together', () => {

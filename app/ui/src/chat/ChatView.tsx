@@ -1,17 +1,11 @@
 // The chat column: every turn of a chat in order. The view follows new content while the reader is at
 // the bottom, and stops when they scroll up or unfold a row. A turn that cannot be drawn shows its raw text.
 import { memo, useLayoutEffect, useRef, type MouseEvent } from 'react';
-import type { Chat, Turn } from '../state/types';
-import { TurnBoundary } from './TurnBoundary';
+import type { Chat } from '../state/types';
 import { UserBubble } from './UserBubble';
 import { TurnView } from './TurnView';
 import { isUpKey, needsPin, onScrolled, pinnedAt, readerUp, shouldStick, startFollow, stopFollow, type Follow } from './scroll';
 import styles from './ChatView.module.css';
-
-/** The turn as plain text, for a turn that cannot be drawn. */
-function rawOf(turn: Turn): string {
-  return turn.goal ? `${turn.goal}\n\n${turn.answer}` : turn.answer;
-}
 
 /** Whether something inside the chat scrolls up on its own, so a wheel over it is not the chat's. */
 function innerScrollerTakes(target: EventTarget | null, root: HTMLElement): boolean {
@@ -99,9 +93,7 @@ function ChatViewImpl({ chat }: { chat: Chat }) {
           // A send sets `running` before its turn exists: the old turn with no end is not running.
           const running = chat.running && chat.pending === null && i === last && turn.end === undefined;
           return (
-            <TurnBoundary key={`${turn.session}:${turn.turn}`} raw={rawOf(turn)}>
-              <TurnView turn={turn} running={running} approval={running ? chat.approval : undefined} />
-            </TurnBoundary>
+            <TurnView key={`${turn.session}:${turn.turn}`} turn={turn} running={running} approval={running ? chat.approval : undefined} />
           );
         })}
         {chat.pending !== null && (
