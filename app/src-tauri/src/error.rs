@@ -155,6 +155,23 @@ mod tests {
         }
     }
 
+    // The model's name comes from the request: it is shown only when models.toml defines it.
+    #[test]
+    fn a_thinking_budget_refusal_names_only_a_defined_model() {
+        let text = "the thinking budget can't be set for claude_cli model \"haiku\"";
+        let defined = vec!["haiku".to_string()];
+        assert_eq!(
+            crate::config_message::budget_refusal(text, &defined).unwrap(),
+            "haiku can't take a thinking budget. Choose Default under Thinking."
+        );
+        let shown = crate::config_message::budget_refusal(text, &[]).unwrap();
+        assert_eq!(
+            shown,
+            "This model can't take a thinking budget. Choose Default under Thinking."
+        );
+        assert!(crate::config_message::budget_refusal("another message", &defined).is_none());
+    }
+
     #[test]
     fn an_ambiguous_id_is_not_told_to_type_more_of_it() {
         let msg = AppError::Ambiguous("ab".into()).to_string();

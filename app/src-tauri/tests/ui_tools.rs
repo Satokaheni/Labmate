@@ -412,6 +412,13 @@ fn a_result_with_no_metadata_has_no_facts_except_at_the_deadline() {
     assert_eq!(none("read_file", false, "text"), None);
     let cut = none("shell", true, "interrupted: the run deadline passed");
     assert_eq!(cut, Some(labmate_app::ui_event::Facts::default()));
+    // A stop that cut off a tool which wouldn't end ran too.
+    let stopped = none("grep", true, "interrupted: the run was cancelled");
+    assert_eq!(stopped, Some(labmate_app::ui_event::Facts::default()));
+    assert_eq!(
+        none("grep", false, "interrupted: the run was cancelled"),
+        None
+    );
     // The same words as a success are not a deadline.
     assert_eq!(
         none("shell", false, "interrupted: the run deadline passed"),

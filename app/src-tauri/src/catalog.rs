@@ -35,6 +35,10 @@ pub struct ConversationView {
     pub events: Vec<UiEnvelope>,
     /// Why the chat can't be continued, when it can't.
     pub blocked_reason: Option<String>,
+    /// The sessions of turns whose history was not saved, so the model won't remember them: cut
+    /// off by a kill or a crash, or the later one of two turns that raced for the same number.
+    /// The turn that is running now is never in it. The view draws these as cut off.
+    pub unsaved: Vec<String>,
 }
 
 fn info(row: &ConversationRow) -> ConversationInfo {
@@ -71,7 +75,10 @@ impl Sessions {
             .ok_or_else(|| AppError::NotFound(conversation.to_string()))?;
         let mut events = Vec::new();
         let path = self.shared().store_path.clone();
-        for turn in store.turns(&id).map_err(|e| from_store(e, &path))? {
+        let turns = store.turns(&id).map_err(|e| from_store(e, &path))?;
+        let live = self.shared().registry.find(conversation);
+        let unsaved = crate::unsaved::unsaved(&turns, live.as_deref());
+        for turn in turns {
             match store
                 .timeline(&turn.session)
                 .map_err(|e| from_store(e, &path))
@@ -112,6 +119,7 @@ impl Sessions {
             info: info(&row),
             events,
             blocked_reason,
+            unsaved,
         })
     }
 

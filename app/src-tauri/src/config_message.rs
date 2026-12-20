@@ -21,6 +21,23 @@ const FALLBACK: &str = "A config file has a value that isn't valid.";
 const API_KEY_ENV: &str =
     "models.toml: api_key_env must be the name of an environment variable, not the key itself.";
 
+const BUDGET_REFUSED: &str =
+    "This model can't take a thinking budget. Choose Default under Thinking.";
+
+/// The refusal of a thinking budget on a `claude_cli` model, with the model's name when it is one
+/// of `defined` (the names `models.toml` defines): a name that came from the request is never
+/// shown unless the file has it. `None` for any other message.
+pub(crate) fn budget_refusal(message: &str, defined: &[String]) -> Option<String> {
+    let body = body_of(message);
+    let rest = body.strip_prefix("the thinking budget can't be set for claude_cli model \"")?;
+    let (name, _) = rest.split_once('"')?;
+    Some(if defined.iter().any(|d| d == name) && is_name(name) {
+        format!("{name} can't take a thinking budget. Choose Default under Thinking.")
+    } else {
+        BUDGET_REFUSED.to_string()
+    })
+}
+
 /// Reduces a setup message to plain sentences that never quote a value from a config file.
 pub(crate) fn setup_message(message: &str) -> String {
     if !is_config_text(message) && is_store_text(message) {
@@ -226,7 +243,8 @@ fn app_setup(body: &str) -> Option<String> {
         return Some("harness.toml names a tool that Labmate doesn't have.".into());
     }
     if body.contains("thinking budget can't be set for claude_cli") {
-        return Some("models.toml: a thinking budget can't be set for a claude_cli model.".into());
+        // No key named, and no model name unless the caller checked it (`budget_refusal`).
+        return Some(BUDGET_REFUSED.into());
     }
     if body.starts_with("cannot read ") {
         return Some("A prompt file named in harness.toml can't be read.".into());

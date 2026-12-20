@@ -17,7 +17,9 @@ pub mod quit;
 pub mod run;
 pub mod sessions;
 pub mod settings;
+pub mod signals;
 pub mod ui_event;
+mod unsaved;
 pub mod window;
 
 use tauri::{AppHandle, Manager};
@@ -51,6 +53,7 @@ pub fn run() {
             window::open_main(app.handle())?;
             menu::install(app.handle())?;
             apply_saved_theme(app.handle().clone());
+            quit::stop_on_signals(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

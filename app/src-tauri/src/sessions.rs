@@ -125,6 +125,7 @@ impl Sessions {
 
         let agent = Arc::new(built.agent);
         let rx = agent.subscribe();
+        crate::run::watch_writes(run.clone(), agent.subscribe());
         run.set_live(Live {
             turn: built.turn,
             skip: built.skip.clone(),

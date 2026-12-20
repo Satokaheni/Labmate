@@ -23,8 +23,8 @@ const ANSWER_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct State {
-    /// The open questions: the command each one asks about, and where its answer goes.
-    waiting: HashMap<String, (String, oneshot::Sender<ApprovalAnswer>)>,
+    /// The open questions, and where each one's answer goes.
+    waiting: HashMap<String, (ApprovalRequest, oneshot::Sender<ApprovalAnswer>)>,
     /// Call ids answered since they were last asked about.
     answered: HashSet<String>,
 }
@@ -41,6 +41,15 @@ impl Approvals {
             state: Mutex::new(State::default()),
             opened: Notify::new(),
         }
+    }
+
+    /// The questions open now, by call id. An attached view that was never told about one (its
+    /// event was not stored) is sent it from here.
+    pub(crate) fn open_questions(&self) -> Vec<ApprovalRequest> {
+        let state = lock(&self.state);
+        let mut open: Vec<_> = state.waiting.values().map(|(req, _)| req.clone()).collect();
+        open.sort_by(|a, b| a.call_id.cmp(&b.call_id));
+        open
     }
 
     /// Gives the user's answer to the question for `call_id`, which the card showed as `command`.
@@ -66,7 +75,7 @@ impl Approvals {
                     return Err(AppError::NoQuestion);
                 }
                 if let Some((asked, _)) = state.waiting.get(call_id) {
-                    if asked != command {
+                    if asked.command != command {
                         return Err(AppError::CardChanged);
                     }
                     let (_, tx) = state.waiting.remove(call_id).expect("checked above");
@@ -89,9 +98,7 @@ impl Approver for Approvals {
             let mut state = lock(&self.state);
             // Asked again: the id is a new question, so it can be answered again.
             state.answered.remove(&req.call_id);
-            state
-                .waiting
-                .insert(req.call_id.clone(), (req.command.clone(), tx));
+            state.waiting.insert(req.call_id.clone(), (req.clone(), tx));
         }
         self.opened.notify_waiters();
         // Dropped when the wait ends by any route, including the run being stopped, so a

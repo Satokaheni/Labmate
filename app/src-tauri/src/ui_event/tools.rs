@@ -136,6 +136,10 @@ pub fn covers(tool: &str, command: &str) -> Option<String> {
 /// has no metadata, but the call did run.
 const DEADLINE_RESULT: &str = "interrupted: the run deadline passed";
 
+/// What the loop writes when a stop cuts off a tool that didn't end within the grace time (a
+/// search that never looks at its cancel). It has no metadata, and the tool did run.
+const CANCEL_RESULT: &str = "interrupted: the run was cancelled";
+
 /// What the harness's command runner writes when the process started but waiting for it failed.
 /// That error has no metadata either, and the command did run.
 const WAIT_FAILED: &str = "failed waiting for command: ";
@@ -143,11 +147,12 @@ const WAIT_FAILED: &str = "failed waiting for command: ";
 /// The numbers a tool reported in its result metadata, read only for the tools that report them.
 /// `None` when the harness gave no metadata: the call was refused, cancelled while its question
 /// was open, had bad arguments or named no tool, so it never ran. The one exception is a call cut
-/// off by the run's deadline, or one whose process started but could not be waited on: neither
+/// off by the run's deadline or by a stop, or one whose process started but could not be waited on: neither
 /// has metadata, and both ran.
 pub fn facts(name: &str, meta: &Value, is_error: bool, content: &str) -> Option<Facts> {
     if meta.is_null() {
-        let ran = content == DEADLINE_RESULT || content.contains(WAIT_FAILED);
+        let ran =
+            content == DEADLINE_RESULT || content == CANCEL_RESULT || content.contains(WAIT_FAILED);
         return (is_error && ran).then(Facts::default);
     }
     let mut facts = Facts::default();
