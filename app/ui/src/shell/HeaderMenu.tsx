@@ -1,7 +1,10 @@
-// The chat's menu. Rename and Delete belong to a saved chat; Show in Finder to any chat with a folder.
-// Delete is off while the chat runs, and says why.
-import { useEffect, useRef, useState } from 'react';
+// The chat's menu. Rename and Delete belong to a saved chat; Show in Finder to a saved chat with a folder.
+// Delete is off while the chat runs, and says why. It is the composer's menu, so Esc, the arrow keys and
+// focus behave the same here.
+import { useRef, useState } from 'react';
 import { Ellipsis } from 'lucide-react';
+import { Menu } from '../composer/Menu';
+import styles from '../composer/composer.module.css';
 import { STOP_FIRST } from './notices';
 
 interface Props {
@@ -15,23 +18,7 @@ interface Props {
 
 export function HeaderMenu({ chat, canDelete, canReveal, onRename, onDelete, onReveal }: Props) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
+  const trigger = useRef<HTMLButtonElement>(null);
 
   const pick = (fn: () => void) => () => {
     setOpen(false);
@@ -39,8 +26,9 @@ export function HeaderMenu({ chat, canDelete, canReveal, onRename, onDelete, onR
   };
 
   return (
-    <div className="menu" ref={ref}>
+    <div className="menu">
       <button
+        ref={trigger}
         type="button"
         className="icon-button"
         aria-label="Chat menu"
@@ -51,24 +39,26 @@ export function HeaderMenu({ chat, canDelete, canReveal, onRename, onDelete, onR
         <Ellipsis size={16} aria-hidden="true" />
       </button>
       {open && (
-        <div role="menu" className="menu-list">
+        <Menu anchor={trigger.current} label="Chat menu" align="right" placement="below" onClose={() => setOpen(false)} returnFocus={() => trigger.current?.focus()}>
           {chat && (
-            <button type="button" role="menuitem" onClick={pick(onRename)}>
+            <button type="button" role="menuitem" className={styles.item} onClick={pick(onRename)}>
               Rename
             </button>
           )}
           {chat && (
-            <button type="button" role="menuitem" disabled={!canDelete} onClick={pick(onDelete)}>
-              <span>Delete</span>
-              {!canDelete && <small>{STOP_FIRST}</small>}
+            <button type="button" role="menuitem" className={styles.item} disabled={!canDelete} onClick={pick(onDelete)}>
+              <span className={styles.itemText}>
+                <span>Delete</span>
+                {!canDelete && <span className={styles.detail}>{STOP_FIRST}</span>}
+              </span>
             </button>
           )}
           {canReveal && (
-            <button type="button" role="menuitem" onClick={pick(onReveal)}>
+            <button type="button" role="menuitem" className={styles.item} onClick={pick(onReveal)}>
               Show in Finder
             </button>
           )}
-        </div>
+        </Menu>
       )}
     </div>
   );

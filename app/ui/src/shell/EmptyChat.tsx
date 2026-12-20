@@ -24,14 +24,17 @@ export function EmptyChat() {
     }
   };
 
-  const label = folder ? folderLabels([folder]).get(folder) ?? folder : 'Choose a folder';
+  const label = folder ? folderLabels([folder]).get(folder) ?? folder : '';
   return (
     <div className="empty-chat">
       <Mark size={40} />
       <p className="empty-line">Ask about the code in a folder, or give Labmate a goal.</p>
-      <button type="button" className="folder-chip" title={folder || undefined} onClick={() => void pick()}>
-        {label}
-      </button>
+      {/* With no folder, the box says what to do: it has its own button. */}
+      {folder !== '' && (
+        <button type="button" className="folder-chip" title={folder} onClick={() => void pick()}>
+          {label}
+        </button>
+      )}
       {error && <p role="alert" className="header-error">{error}</p>}
     </div>
   );

@@ -21,9 +21,10 @@ export function HeaderActions({ chat, folder, canReveal, onRename, onError }: Pr
   const store = useStore();
   const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null);
 
-  if (!chat && !canReveal) return null;
+  // The dialog is rendered whatever the menu shows: a delete that is asked for stays asked.
   return (
     <>
+      {(chat !== null || canReveal) && (
       <HeaderMenu
         chat={chat !== null}
         canDelete={chat?.canDelete ?? false}
@@ -37,6 +38,7 @@ export function HeaderActions({ chat, folder, canReveal, onRename, onError }: Pr
           api.revealFolder(folder).catch((e: unknown) => onError(errorText(e)));
         }}
       />
+      )}
       {deleting && (
         <DeleteDialog title={deleting.title} onDelete={() => store.remove(deleting.id)} onClose={() => setDeleting(null)} />
       )}

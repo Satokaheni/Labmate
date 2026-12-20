@@ -1,6 +1,6 @@
 // The window once it is set up: the sidebar, and the centre column (header, chat or empty chat, and
 // the input box). The centre has its own error boundary, so a broken chat leaves the sidebar working.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Composer } from '../composer/Composer';
 import { Sidebar } from '../sidebar/Sidebar';
 import { RAIL_WIDTH, readCollapsed, readWidth, writeCollapsed, writeWidth } from '../sidebar/prefs';
@@ -21,6 +21,9 @@ export function Shell() {
   const [collapsedPref, setCollapsedPref] = useState(readCollapsed);
   const [drawer, setDrawer] = useState(false);
   const narrow = useMediaQuery(NARROW);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const drawerButton = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
   const collapsed = collapsedPref && !narrow;
   // Each chat (or fresh chat) is its own boundary: a broken one is left by choosing another.
   const openKey = open.kind === 'chat' ? `chat:${open.id}` : `fresh:${open.token}`;
@@ -28,6 +31,13 @@ export function Shell() {
   useEffect(() => {
     if (!narrow) setDrawer(false);
   }, [narrow]);
+
+  // Focus goes into the drawer when it opens, and back to its button when it closes.
+  useEffect(() => {
+    if (drawer) sidebarRef.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
+    else if (wasOpen.current) drawerButton.current?.focus();
+    wasOpen.current = drawer;
+  }, [drawer]);
 
   useEffect(() => {
     if (!drawer) return;
@@ -51,6 +61,7 @@ export function Shell() {
       narrow={narrow}
       drawerOpen={drawer}
       onCloseDrawer={() => setDrawer(false)}
+      sidebarRef={sidebarRef}
       sidebar={
         <Sidebar
           collapsed={collapsed}
@@ -68,7 +79,7 @@ export function Shell() {
       }
     >
       <ErrorBoundary resetKey={openKey}>
-        <Header narrow={narrow} onOpenDrawer={() => setDrawer(true)} />
+        <Header narrow={narrow} onOpenDrawer={() => setDrawer(true)} drawerButton={drawerButton} />
       </ErrorBoundary>
       {/* One input box for every chat: it stays mounted when a new chat becomes a real one, so the
           focus and the caret stay where they are. The layout alone moves it to the middle or the foot. */}

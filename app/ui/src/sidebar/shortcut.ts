@@ -12,6 +12,8 @@ export function useNewChatShortcut(onNew: () => void): void {
     const onKey = (e: KeyboardEvent) => {
       const mod = isMacPlatform() ? e.metaKey : e.ctrlKey;
       if (!mod || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'n') return;
+      // A dialog is asking something: a new chat waits until it is answered.
+      if (document.querySelector('dialog[open]')) return;
       e.preventDefault();
       ref.current();
     };

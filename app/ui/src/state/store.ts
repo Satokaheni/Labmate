@@ -318,5 +318,10 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     },
     refreshList,
     saveSettings,
+    async reloadConfig() {
+      const boot = await api.bootstrap();
+      // Once the config is usable, the window needs the chats the engine lists with it, as start() sets them.
+      setState({ ...state, bootstrap: boot, list: boot.config.state === 'ready' ? boot.conversations : state.list });
+    },
   };
 }

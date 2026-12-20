@@ -297,3 +297,21 @@ describe('stop', () => {
     expect(h.store.getState().chats.c1).toMatchObject({ error: 'The run could not be stopped.', retry: false });
   });
 });
+
+describe('reloading the config', () => {
+  it('reads the bootstrap again and changes nothing else', async () => {
+    const h = harness({ running: [], listed: ['c1'], views: { c1: viewOf('c1') } });
+    await h.store.start();
+    h.store.openChat('c1');
+    await settle();
+    const before = h.store.getState();
+    const boots = h.calls.boots;
+    await h.store.reloadConfig();
+    const after = h.store.getState();
+    expect(h.calls.boots).toBe(boots + 1);
+    expect(after.open).toEqual(before.open);
+    expect(after.list).toBe(before.list);
+    expect(after.chats).toBe(before.chats);
+    expect(after.fresh).toBe(before.fresh);
+  });
+});

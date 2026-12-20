@@ -71,3 +71,9 @@ describe('filterChats', () => {
     expect(filterChats(list, '   ').map((c) => c.id)).toEqual(['1', '2', '3']);
   });
 });
+
+describe('a folder label that is the root', () => {
+  it('a chat in / is labelled /, not an empty name', () => {
+    expect(folderLabels(['/']).get('/')).toBe('/');
+  });
+});

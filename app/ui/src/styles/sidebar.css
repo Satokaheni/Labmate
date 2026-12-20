@@ -5,7 +5,6 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  position: relative;
   gap: 4px;
   font-size: var(--text-row);
 }
@@ -301,4 +300,17 @@
   background: var(--accent);
   opacity: 0.5;
   outline: none;
+}
+
+/* Fix round 1: the toggle lines up with the name beside it; a long folder name ends in an ellipsis. */
+.sidebar-head .icon-button {
+  position: relative;
+  top: 3px;
+}
+
+.group-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

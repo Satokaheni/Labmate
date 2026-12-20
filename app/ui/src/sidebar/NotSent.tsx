@@ -12,7 +12,7 @@ export function NotSent() {
   if (kept.length === 0) return null;
   return (
     <section className="not-sent">
-      <h2 className="not-sent-label">Not sent</h2>
+      <h2 className="not-sent-label">{kept.some((f) => f.error !== null) ? "Couldn't be sent" : 'Not sent'}</h2>
       {kept.map((f) => {
         const label = firstLine(f.draft) || 'New chat';
         return (

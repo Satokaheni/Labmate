@@ -19,10 +19,22 @@ if (typeof document !== 'undefined') {
 const EDGE = 8;
 
 interface Place {
-  bottom: number;
+  /** Above the anchor: its distance from the window's bottom. Below it: its distance from the top. */
+  bottom?: number;
+  top?: number;
   maxHeight: number;
   left?: number;
   right?: number;
+}
+
+/** Below the anchor, inside the window: for an anchor at the top, where a menu above it would be off the window. */
+function placeBelow(anchor: HTMLElement | null, align: 'left' | 'right'): Place {
+  if (!anchor) return { top: EDGE, maxHeight: 240, right: EDGE };
+  const r = anchor.getBoundingClientRect();
+  const top = r.bottom + 6;
+  const maxHeight = Math.max(96, window.innerHeight - top - EDGE);
+  if (align === 'left') return { top, maxHeight, left: Math.max(EDGE, r.left) };
+  return { top, maxHeight, right: Math.max(EDGE, window.innerWidth - r.right) };
 }
 
 /**
@@ -46,6 +58,8 @@ interface MenuProps {
   /** Puts focus on the first item when the menu opens. */
   focusFirst?: boolean;
   align?: 'left' | 'right';
+  /** Above the anchor (the box's menus) or below it (the header's, which sits at the top of the window). */
+  placement?: 'above' | 'below';
   /** Called when the menu closes, by Esc or by the browser. */
   onClose: () => void;
   /** Where focus goes after a close that was not an outside click. */
@@ -55,9 +69,9 @@ interface MenuProps {
   children: ReactNode;
 }
 
-export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 'right', onClose, returnFocus, cap, children }: MenuProps) {
+export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 'right', placement = 'above', onClose, returnFocus, cap, children }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
-  const [placed] = useState(() => placeAbove(anchor, align));
+  const [placed] = useState(() => (placement === 'below' ? placeBelow(anchor, align) : placeAbove(anchor, align)));
   const callbacks = useRef({ onClose, returnFocus });
   useEffect(() => {
     callbacks.current = { onClose, returnFocus };
@@ -108,7 +122,7 @@ export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 
       role={role}
       aria-label={label}
       className={styles.menu}
-      style={{ bottom: placed.bottom, left: placed.left, right: placed.right, maxHeight: cap ? Math.min(cap, placed.maxHeight) : placed.maxHeight }}
+      style={{ bottom: placed.bottom, top: placed.top, left: placed.left, right: placed.right, maxHeight: cap ? Math.min(cap, placed.maxHeight) : placed.maxHeight }}
       onKeyDown={onKeyDown}
     >
       {children}

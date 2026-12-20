@@ -5,16 +5,24 @@ import styles from './notices.module.css';
 interface BannerProps {
   message: string;
   onRetry?: () => void;
+  /** The retry's words, when "Retry" is not the right ones. */
+  retryLabel?: string;
+  action?: { label: string; onClick: () => void };
   onClose?: () => void;
 }
 
-export function Banner({ message, onRetry, onClose }: BannerProps) {
+export function Banner({ message, onRetry, retryLabel = 'Retry', action, onClose }: BannerProps) {
   return (
     <div role="alert" className={styles.banner}>
       <span className={styles.bannerText}>{message}</span>
       {onRetry && (
         <button type="button" className={styles.bannerButton} onClick={onRetry}>
-          Retry
+          {retryLabel}
+        </button>
+      )}
+      {action && (
+        <button type="button" className={styles.bannerButton} onClick={action.onClick}>
+          {action.label}
         </button>
       )}
       {onClose && (

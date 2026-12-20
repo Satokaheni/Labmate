@@ -2,6 +2,7 @@
 // and Send (Stop during a run) on the right. The queue, the notice and the approval card sit around
 // it. The text is the store's draft (`useDraft`); sending is in `useSend`; this file wires them.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { NEW_CHAT_IN_FOLDER } from '../shell/notices';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { runDefaults } from '../state/helpers';
@@ -98,6 +99,7 @@ export function Composer() {
   const [plusOpen, setPlusOpen] = useState(false);
   const [folderError, setFolderError] = useState<string | null>(null);
   const [settingsShut, setSettingsShut] = useState<string | null>(null);
+  const [configError, setConfigError] = useState<string | null>(null);
   const { checks, checkOne, checkAll } = useModelChecks();
   const live = useRef({ running, store });
   useEffect(() => {
@@ -216,7 +218,17 @@ export function Composer() {
   // A notice belongs to the chat it was made for; a store error shows on its own chat too.
   const noticeHere = notice !== null && notice.key === key ? notice : null;
   const settingsMessage = settingsError !== null && settingsError !== settingsShut ? settingsError : null;
-  const setupMessage = setup?.state === 'invalid' ? setup.message : null;
+  const setupMessage = setup?.state === 'invalid' ? setup.message : setup?.state === 'missing' ? 'Labmate has no harness config.' : null;
+  const retryConfig = async () => {
+    try {
+      setConfigError(null);
+      await store.reloadConfig();
+    } catch (e) {
+      setConfigError(errorText(e));
+    }
+  };
+  // A chat the engine blocked, in a folder that is still there, can start again in that folder.
+  const folderHere = listed?.workspace_exists !== false;
   const banner = noticeHere
     ? { message: noticeHere.message, onRetry: () => void submit(), onClose: () => setNotice(null) }
     : storeError !== null
@@ -225,11 +237,18 @@ export function Composer() {
         ? { message: settingsMessage, onRetry: undefined, onClose: () => setSettingsShut(settingsMessage) }
         : folderError !== null
           ? { message: folderError, onRetry: undefined, onClose: () => setFolderError(null) }
-          : blocked
-            ? { message: blocked, onRetry: undefined, onClose: undefined }
-            : setupMessage !== null
-              ? { message: setupMessage, onRetry: undefined, onClose: undefined }
-              : null;
+          : configError !== null
+            ? { message: configError, onRetry: undefined, onClose: () => setConfigError(null) }
+            : blocked
+              ? {
+                  message: blocked,
+                  onRetry: undefined,
+                  onClose: undefined,
+                  action: chat?.blockedReason && folderHere ? { label: NEW_CHAT_IN_FOLDER, onClick: () => store.newChat(workspace) } : undefined,
+                }
+              : setupMessage !== null
+                ? { message: setupMessage, retryLabel: 'Try again', onRetry: () => void retryConfig(), onClose: undefined }
+                : null;
 
   const openModels = () => {
     lastCheck.current = Date.now();
@@ -238,7 +257,9 @@ export function Composer() {
 
   return (
     <section className={styles.dock} aria-label="Message">
-      {banner && <Banner message={banner.message} onRetry={banner.onRetry} onClose={banner.onClose} />}
+      {banner && (
+        <Banner message={banner.message} onRetry={banner.onRetry} retryLabel={banner.retryLabel} action={banner.action} onClose={banner.onClose} />
+      )}
       {queue.length > 0 && <QueueList queue={queue} onRemove={open.kind === 'chat' ? (i) => store.removeQueued(i) : undefined} />}
       {approval && (
         <ApprovalCard

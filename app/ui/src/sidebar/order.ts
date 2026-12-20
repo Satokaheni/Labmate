@@ -42,7 +42,8 @@ export function folderLabels(folders: string[]): Map<string, string> {
     });
     if (!changed) break;
   }
-  return new Map(folders.map((f) => [f, tail(f, depth.get(f) ?? 1)]));
+  // The root has no part to show: it is labelled with its own path.
+  return new Map(folders.map((f) => [f, tail(f, depth.get(f) ?? 1) || f]));
 }
 
 /** Newest first; a tie keeps the ids in order, so the list does not shuffle. */

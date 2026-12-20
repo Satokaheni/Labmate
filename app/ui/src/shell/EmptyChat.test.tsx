@@ -36,3 +36,16 @@ describe('a first launch with a config', () => {
     await waitFor(() => expect(screen.queryByText(/Ask about the code in a folder/)).toBeNull());
   });
 });
+
+describe('a new chat with no folder', () => {
+  it('has no folder chip: the box says Choose a folder to work in, once', async () => {
+    const { render, screen, cleanup } = await import('@testing-library/react');
+    const { App } = await import('../App');
+    const { fakeApi } = await import('./testing');
+    render(<App api={fakeApi({ list: [], workspace: null })} />);
+    await screen.findByText('Ask about the code in a folder, or give Labmate a goal.');
+    expect(screen.queryByRole('button', { name: 'Choose a folder' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Choose a folder to work in' })).toHaveLength(1);
+    cleanup();
+  });
+});

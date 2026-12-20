@@ -1,6 +1,6 @@
 // The window. Before the store has started, or while the harness config is missing, the window is the
 // start-up or setup screen; once set up it is the sidebar and the centre column.
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { Api } from './api/types';
 import { ApiProvider } from './api/context';
 import { StoreProvider, useStore } from './state/context';
@@ -10,6 +10,7 @@ import { SetupLayout, SetupScreen } from './shell/SetupScreen';
 import { applyTheme, type Theme } from './shell/theme';
 import './styles/sidebar.css';
 import './styles/shell.css';
+import './styles/header.css';
 
 const THEMES: Theme[] = ['system', 'light', 'dark'];
 
@@ -36,13 +37,19 @@ function Window() {
   const error = useStartError();
   const boot = useBootstrap();
   const saved = boot?.settings.theme;
+  // Once the window has been set up, a config that later goes wrong keeps the window: the box says so.
+  const [setUp, setSetUp] = useState(false);
+  const ready = boot?.config.state === 'ready';
+  if (ready && !setUp) setSetUp(true);
 
   useEffect(() => {
     if (saved !== undefined) applyTheme(THEMES.find((t) => t === saved) ?? 'system');
   }, [saved]);
 
   if (error !== null) return <StartNotice />;
-  if (boot && boot.config.state !== 'ready') return <SetupScreen config={boot.config} />;
+  // Until the engine answers, the window is blank: nothing is claimed about chats or folders yet.
+  if (boot === null) return <div className="setup" aria-busy="true"><div className="setup-titlebar" data-tauri-drag-region /></div>;
+  if (!ready && !setUp) return <SetupScreen config={boot.config} />;
   return <Shell />;
 }
 

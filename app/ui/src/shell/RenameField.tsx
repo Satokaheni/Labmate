@@ -1,6 +1,6 @@
 // The title, edited in place. Enter saves, Esc cancels, leaving the field saves; an empty name keeps the
-// old one, and a name the engine refuses is reported and not kept.
-import { useEffect, useRef, useState } from 'react';
+// old one, and a name the engine refuses is reported and stays in the field to fix.
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from '../state/context';
 import { errorText } from '../state/helpers';
 
@@ -23,21 +23,36 @@ export function RenameField({ id, title, onDone, onError }: Props) {
     field.current?.select();
   }, []);
 
-  const save = async () => {
+  // The name the engine last refused: leaving the field does not send it again.
+  const refused = useRef<string | null>(null);
+
+  const save = async (leaving = false) => {
     if (finished.current) return;
-    finished.current = true;
     const name = value.trim();
+    if (leaving && name === refused.current) return;
     if (name === '' || name === title) {
+      finished.current = true;
       onDone();
       return;
     }
+    finished.current = true;
     try {
       await store.rename(id, name);
+      onDone();
     } catch (e) {
+      // Refused: the typed name stays in the field, and the reason shows with the header.
+      finished.current = false;
+      refused.current = name;
       onError(errorText(e));
     }
-    onDone();
   };
+
+  // Leaving the chat (another chat, or a new one) ends the rename the same way leaving the field does.
+  const saveLater = useRef(save);
+  useLayoutEffect(() => {
+    saveLater.current = save;
+  });
+  useEffect(() => () => void saveLater.current(true), []);
 
   return (
     <input
@@ -47,13 +62,15 @@ export function RenameField({ id, title, onDone, onError }: Props) {
       value={value}
       onChange={(e) => setValue(e.target.value)}
       onKeyDown={(e) => {
+        // While an input method is composing, Enter ends the composition and does not save.
+        if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') void save();
         if (e.key === 'Escape') {
           finished.current = true;
           onDone();
         }
       }}
-      onBlur={() => void save()}
+      onBlur={() => void save(true)}
     />
   );
 }

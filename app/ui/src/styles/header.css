@@ -1,0 +1,32 @@
+/* Fix round 1. The header wraps, so its error bar can take the whole width under the title. */
+.frame-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.header-error-bar {
+  align-items: center;
+  color: var(--err);
+  display: flex;
+  flex-basis: 100%;
+  font-size: var(--text-meta);
+  gap: 8px;
+  order: 1;
+  padding: 4px 0;
+}
+
+.header-error-bar span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A narrow window on macOS: the drawer button sits after the traffic lights, not under them. */
+[data-platform="macos"] .frame[data-narrow="true"] .frame-header {
+  padding-left: 80px;
+}
+
+.dialog-text {
+  overflow-wrap: anywhere;
+}

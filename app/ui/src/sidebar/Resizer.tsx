@@ -32,7 +32,9 @@ export function Resizer({ width, onChange, onCommit }: Props) {
       tabIndex={0}
       className="resizer"
       onPointerDown={(e) => {
-        e.currentTarget.setPointerCapture(e.pointerId);
+        // A press on the handle is a drag, not a text selection.
+        e.preventDefault();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
         drag.current = { x: e.clientX, start: width, last: width };
       }}
       onPointerMove={(e) => {

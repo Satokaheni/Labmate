@@ -4,6 +4,10 @@ import type { StoreState } from '../state/model';
 
 export function openFolder(s: StoreState): string | undefined {
   const open = s.open;
-  if (open.kind === 'chat') return s.list.find((c) => c.id === open.id)?.workspace;
+  if (open.kind === 'chat') {
+    const chat = s.list.find((c) => c.id === open.id);
+    // A folder that is gone is not offered: a new chat then starts in the default folder.
+    return chat?.workspace_exists === false ? undefined : chat?.workspace;
+  }
   return s.fresh[open.token]?.workspace;
 }

@@ -66,6 +66,8 @@ export interface Store {
   remove(id: string): Promise<void>;
   refreshList(): Promise<void>;
   saveSettings(patch: Partial<Settings>): Promise<void>;
+  /** Reads the config again (the engine's bootstrap), and changes nothing else. Rejects when the read fails. */
+  reloadConfig(): Promise<void>;
 }
 
 export interface StoreOptions {
