@@ -3,8 +3,8 @@
 // focus behave the same here.
 import { useRef, useState } from 'react';
 import { Ellipsis } from 'lucide-react';
-import { Menu } from '../composer/Menu';
-import styles from '../composer/composer.module.css';
+import { Menu } from '../shared/Menu';
+import styles from '../shared/menu.module.css';
 import { STOP_FIRST } from './notices';
 
 interface Props {

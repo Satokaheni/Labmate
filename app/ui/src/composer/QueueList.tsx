@@ -1,6 +1,6 @@
 // Messages sent during a run, waiting their turn. Each row is the message's first line and a
 // button to take it out of the queue.
-import { firstLine } from './labels';
+import { firstLine } from '../shared/text';
 import styles from './notices.module.css';
 
 interface QueueListProps {

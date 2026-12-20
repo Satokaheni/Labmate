@@ -7,6 +7,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { CodeBlock } from './CodeBlock';
+import { textOf } from '../shared/text';
 import { mathRules } from './remarkMaths';
 import { unfinishedLinks } from './unfinishedLinks';
 import { MarkdownImage, MarkdownLink } from './MarkdownLink';
@@ -21,12 +22,6 @@ const unfinishedPlugins: Plugins = [...remarkPlugins, unfinishedLinks];
 const rehypePlugins: [typeof rehypeKatex, Record<string, unknown>][] = [
   [rehypeKatex, { trust: false, throwOnError: false, errorColor: 'var(--err)', maxSize: 10, maxExpand: 1000 }],
 ];
-
-function textOf(n: ReactNode): string {
-  if (typeof n === 'string') return n;
-  if (Array.isArray(n)) return n.map(textOf).join('');
-  return '';
-}
 
 /** Where the fence still open at the end of the streamed text starts, or null: that block stays uncoloured. */
 const OpenFenceAt = createContext<number | null>(null);

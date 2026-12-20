@@ -42,7 +42,7 @@ const ask = (id: string, command: string, covers: string | null = 'cargo') => ({
 const answered = (id: string) => ({ type: 'approval_answered', call_id: id, answer: 'once', waited_ms: 5 });
 const ask2 = ask;
 
-describe('fix round 1: one answer, one question', () => {
+describe('one answer, one question', () => {
   it('a second question with the same id and command gets a fresh card, and one click answers it', async () => {
     const { api, send } = await live();
     await send(ask2('k1', 'cargo test'));
@@ -66,7 +66,7 @@ describe('fix round 1: one answer, one question', () => {
   });
 });
 
-describe('fix round 1: the card shows what it is', () => {
+describe('the card shows what it is', () => {
   it('names the kind above the command and puts Allow once in the accent colour', async () => {
     const { send } = await live();
     await send(ask2('k1', 'cargo test', 'cargo'));
@@ -104,7 +104,7 @@ describe('fix round 1: the card shows what it is', () => {
   });
 });
 
-describe('fix round 1: keys and the picker', () => {
+describe('keys and the picker', () => {
   it('Esc twice stops a run even when focus is on the page, not the box', async () => {
     const { api } = await live();
     (document.activeElement as HTMLElement | null)?.blur?.();

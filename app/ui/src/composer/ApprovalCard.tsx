@@ -7,13 +7,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AnswerChoice } from '../bindings/AnswerChoice';
 import type { Approval } from '../state/types';
 import { coversText, toolTitle } from './labels';
-import { visibleText } from './visibleText';
+import { visibleText } from '../shared/visibleText';
 import styles from './notices.module.css';
 
 /** Clicks in this window after the card appears are ignored. */
 export const GUARD_MS = 300;
 /** More lines than this are cut, with half a line showing, and the box says how many there are. */
-export const SHOWN_LINES = 12;
 
 interface ApprovalCardProps {
   approval: Approval;

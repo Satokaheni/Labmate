@@ -1,11 +1,10 @@
 // The header over the chat: the folder and the title as a breadcrumb, and a menu with Rename, Delete
 // (which asks first) and Show in Finder. A narrow window also gets the button that opens the drawer.
-import { useState, useSyncExternalStore, type RefObject } from 'react';
+import { useState, type RefObject } from 'react';
 import { Menu } from 'lucide-react';
 import { folderLabels } from '../sidebar/order';
 import { useOpenFolder } from '../sidebar/useOpenFolder';
-import { useStore } from '../state/context';
-import { useChatList, useOpenChat } from '../state/hooks';
+import { useChatList, useOpenChat, useSelected } from '../state/hooks';
 import { Crumb } from './Crumb';
 import { HeaderActions } from './HeaderActions';
 import { RenameField } from './RenameField';
@@ -21,11 +20,10 @@ function useHeaderFacts() {
   const open = useOpenChat();
   const list = useChatList();
   const folder = useOpenFolder() ?? '';
-  const store = useStore();
   const id = open.kind === 'chat' ? open.id : '';
   // Only the two facts the menu needs are read, so the header does not render for every piece of a reply.
-  const running = useSyncExternalStore(store.subscribe, () => store.getState().chats[id]?.running === true);
-  const pending = useSyncExternalStore(store.subscribe, () => (store.getState().chats[id]?.pending ?? null) !== null);
+  const running = useSelected((s) => s.chats[id]?.running === true);
+  const pending = useSelected((s) => (s.chats[id]?.pending ?? null) !== null);
   const info = open.kind === 'chat' ? list.find((c) => c.id === open.id) : undefined;
   const isChat = open.kind === 'chat';
   return {

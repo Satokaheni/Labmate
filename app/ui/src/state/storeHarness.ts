@@ -68,6 +68,8 @@ export interface HarnessOptions {
   failAnswer?: boolean;
   /** Every deleteConversation waits until the test resolves it. */
   holdDelete?: boolean;
+  /** What the folder dialog answers. */
+  chooseFolder?: () => Promise<string | null>;
 }
 
 export function harness(opts: HarnessOptions = {}) {
@@ -136,7 +138,7 @@ export function harness(opts: HarnessOptions = {}) {
     searchFiles: async () => [],
     openLink: async () => {},
     revealFolder: async () => {},
-    chooseFolder: async () => null,
+    chooseFolder: opts.chooseFolder ?? (async () => null),
   };
   const store: Store = createStore(api, { schedule: frames.schedule });
   return { store, calls, sends, attaches, opens, saves, frames, attachGates, deletes };

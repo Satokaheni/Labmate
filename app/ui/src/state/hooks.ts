@@ -8,7 +8,7 @@ import type { FreshChat } from './model';
 import { useStore } from './context';
 import type { OpenChat } from './store';
 
-function useSelected<T>(select: (state: ReturnType<ReturnType<typeof useStore>['getState']>) => T): T {
+export function useSelected<T>(select: (state: ReturnType<ReturnType<typeof useStore>['getState']>) => T): T {
   const store = useStore();
   return useSyncExternalStore(store.subscribe, () => select(store.getState()));
 }
@@ -30,5 +30,6 @@ export function useFreshChats(): FreshChat[] {
   );
 }
 export const useStartError = (): string | null => useSelected((s) => s.startError);
+export const useFolderError = (): string | null => useSelected((s) => s.folderError);
 export const useSettingsError = (): string | null => useSelected((s) => s.settingsError);
 export const useChat = (id: string): Chat | undefined => useSelected((s) => s.chats[id]);

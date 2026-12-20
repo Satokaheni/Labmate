@@ -26,6 +26,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     fresh: { 0: freshChat(0, '') },
     startError: null,
     settingsError: null,
+    folderError: null,
   };
   const listeners = new Set<() => void>();
   const metas = new Map<string, Meta>();
@@ -188,6 +189,15 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     return savingSettings;
   }
 
+  function setWorkspace(folder: string) {
+    const open = state.open;
+    const f = open.kind === 'fresh' ? state.fresh[open.token] : undefined;
+    // A chat that has sent its first message keeps its folder.
+    if (!f || f.pending !== null) return;
+    core.patchFresh(f.token, (c) => ({ ...c, workspace: folder }));
+    void saveSettings({ workspace: folder });
+  }
+
   async function sendText(text: string, to: OpenChat = state.open): Promise<void> {
     if (text.trim() === '') return;
     const at = target(to);
@@ -252,13 +262,19 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       }
     },
     answer: (question, choice) => sending.answer(question, choice),
-    setWorkspace(folder) {
-      const open = state.open;
-      const f = open.kind === 'fresh' ? state.fresh[open.token] : undefined;
-      // A chat that has sent its first message keeps its folder.
-      if (!f || f.pending !== null) return;
-      core.patchFresh(f.token, (c) => ({ ...c, workspace: folder }));
-      void saveSettings({ workspace: folder });
+    setWorkspace,
+    async chooseFolder() {
+      // An old failure goes as soon as a folder is asked for again.
+      setState({ ...state, folderError: null });
+      try {
+        const path = await api.chooseFolder();
+        if (path) setWorkspace(path);
+      } catch (e) {
+        setState({ ...state, folderError: errorText(e) });
+      }
+    },
+    dismissFolderError() {
+      setState({ ...state, folderError: null });
     },
     dismissError() {
       if (state.open.kind === 'fresh') core.patchFresh(state.open.token, (f) => ({ ...f, error: null, retry: false }));

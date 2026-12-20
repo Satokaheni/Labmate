@@ -46,8 +46,3 @@ export function contextMeter(promptTokens: number, window: number): { text: stri
   const percent = Math.round((promptTokens / window) * 100);
   return { text: `context ${percent}% of ${Math.floor(window / 1000)}k`, percent };
 }
-
-/** The first line of a message, trimmed, for the queue's rows. */
-export function firstLine(text: string): string {
-  return text.split('\n')[0].trim();
-}

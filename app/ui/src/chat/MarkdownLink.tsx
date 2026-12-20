@@ -3,14 +3,8 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { useApi } from '../api/context';
 import { safeHref } from './links';
+import { textOf } from '../shared/text';
 import styles from './Markdown.module.css';
-
-/** The text of a link's children, when they are only text. */
-function textOf(n: ReactNode): string {
-  if (typeof n === 'string' || typeof n === 'number') return String(n);
-  if (Array.isArray(n)) return n.map(textOf).join('');
-  return '';
-}
 
 /** Set inside a link: an image there is its alt text, so one click opens one address. */
 const InLink = createContext(false);

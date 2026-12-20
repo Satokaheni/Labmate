@@ -4,7 +4,8 @@ import { useRef, useState } from 'react';
 import type { ModelInfo } from '../bindings/ModelInfo';
 import { modelPillText } from './labels';
 import type { Check } from './modelChecks';
-import { Menu } from './Menu';
+import { Menu } from '../shared/Menu';
+import menu from '../shared/menu.module.css';
 import styles from './composer.module.css';
 
 interface ModelPillProps {
@@ -67,7 +68,7 @@ export function ModelPill({ models, current, budget, canSetBudget, running, chec
                 type="button"
                 role="menuitemradio"
                 aria-checked={m.name === current}
-                className={styles.item}
+                className={menu.item}
                 onClick={() => {
                   setOpen(false);
                   onChoose(m.name);
@@ -75,24 +76,24 @@ export function ModelPill({ models, current, budget, canSetBudget, running, chec
                 }}
               >
                 <span className={styles.dot} data-dot={dotState(check)} aria-hidden="true" />
-                <span className={styles.itemText}>
+                <span className={menu.itemText}>
                   <span>{m.name}</span>
-                  <span className={styles.detail}>{detailOf(check)}</span>
+                  <span className={menu.detail}>{detailOf(check)}</span>
                 </span>
               </button>
             );
           })}
-          {running && <p className={styles.note}>Applies to your next message</p>}
+          {running && <p className={menu.note}>Applies to your next message</p>}
           {canSetBudget && (
-            <div role="group" aria-label="Thinking" className={styles.group}>
-              <span className={styles.groupLabel}>Thinking</span>
+            <div role="group" aria-label="Thinking" className={menu.group}>
+              <span className={menu.groupLabel}>Thinking</span>
               {BUDGETS.map((b) => (
                 <button
                   key={b.label}
                   type="button"
                   role="menuitemradio"
                   aria-checked={budget === b.value}
-                  className={styles.item}
+                  className={menu.item}
                   onClick={() => {
                     setOpen(false);
                     onBudget(b.value);

@@ -43,7 +43,7 @@ async function live(over = {}) {
 }
 const ask = (id: string, command: string, covers: string | null = 'cargo') => ({ type: 'approval_asked', call_id: id, tool: 'shell', command, folder: '/work', covers });
 
-describe('judge round 2: text and approval', () => {
+describe('text and approval', () => {
   it('J3 text typed while a fresh chat starts survives the chat getting its id', async () => {
     const start = deferred<{ conversation: string; session: string; turn: number }>();
     const api = fakeApi({ sendMessage: vi.fn(() => start.promise) });
@@ -81,7 +81,7 @@ describe('judge round 2: text and approval', () => {
     expect((screen.getByRole('button', { name: 'Allow once' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
-describe('judge round 2: banner', () => {
+describe('banner', () => {
   it('J20 the same failure shown a second time after Close', async () => {
     const api = fakeApi({ sendMessage: vi.fn(async () => { throw 'The folder could not be read.'; }) });
     const el = await mount(api);

@@ -1,18 +1,16 @@
 // A folder's chats: its name to fold them, then up to five chats, with Show more beyond that.
-import { useState, useSyncExternalStore } from 'react';
+import { useState } from 'react';
 import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { FolderGroup } from './order';
 import { ChevronDown } from 'lucide-react';
 import { ChatRow } from './ChatItem';
-import { useStore } from '../state/context';
+import { useSelected } from '../state/hooks';
 
 const SHOWN = 5;
 
 /** The most telling state among these chats: running beats unread, and neither is null. */
 function useLiveState(ids: string[]): 'running' | 'unread' | null {
-  const store = useStore();
-  return useSyncExternalStore(store.subscribe, () => {
-    const s = store.getState();
+  return useSelected((s) => {
     let unread = false;
     for (const id of ids) {
       const c = s.chats[id];

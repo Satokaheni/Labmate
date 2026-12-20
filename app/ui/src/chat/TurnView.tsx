@@ -1,6 +1,7 @@
 // One turn: the user's message, the steps in order, the answer, then how the turn ended. A turn
 // that is still running shows its running line.
 import { memo } from 'react';
+import { isStopped } from '../shared/statuses';
 import type { Approval, Turn } from '../state/types';
 import { Answer } from './Answer';
 import { EndLine, NoEnd } from './EndLine';
@@ -21,7 +22,6 @@ interface Props {
 
 /** Statuses whose end line comes before the text under it: the harness's words, or a server's. */
 const END_FIRST = new Set(['blocked', 'model_error', 'cancelled', 'stopped']);
-const STOPPED = new Set(['cancelled', 'stopped']);
 
 /** A call that has a result, of any kind, is no longer waiting for an answer. */
 function hasResult(state: string): boolean {
@@ -31,7 +31,7 @@ function hasResult(state: string): boolean {
 function TurnViewImpl({ turn, running, approval }: Props) {
   const status = turn.end?.status ?? '';
   const endFirst = END_FIRST.has(status);
-  const showAnswer = turn.answer !== '' && !STOPPED.has(status);
+  const showAnswer = turn.answer !== '' && !isStopped(status);
 
   const answer = showAnswer
     ? status === 'model_error'

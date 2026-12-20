@@ -90,51 +90,6 @@
   position: relative;
 }
 
-.menu-list {
-  background: var(--surface);
-  border: 0.5px solid var(--border-strong);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-soft);
-  display: flex;
-  flex-direction: column;
-  min-width: 190px;
-  padding: 4px;
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 10;
-}
-
-.menu-list button {
-  align-items: center;
-  background: none;
-  border: 0;
-  border-radius: 8px;
-  color: var(--text);
-  cursor: pointer;
-  display: flex;
-  font: inherit;
-  font-size: var(--text-row);
-  gap: 12px;
-  justify-content: space-between;
-  padding: 7px 10px;
-  text-align: left;
-}
-
-.menu-list button:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.menu-list button:disabled {
-  color: var(--text-3);
-  cursor: default;
-}
-
-.menu-list small {
-  color: var(--text-3);
-  font-size: var(--text-meta);
-}
-
 .rename-field {
   background: var(--surface);
   border: 0.5px solid var(--border-strong);

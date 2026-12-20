@@ -3,8 +3,7 @@
 import { X } from 'lucide-react';
 import { useFreshChats } from '../state/hooks';
 import { useStore } from '../state/context';
-
-const firstLine = (text: string): string => text.split('\n')[0].trim();
+import { firstLine } from '../shared/text';
 
 export function NotSent() {
   const store = useStore();

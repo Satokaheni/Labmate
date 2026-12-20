@@ -3,16 +3,11 @@
 // keeps the text in the box, with the reason, on that chat only.
 import { useState } from 'react';
 import type { Api } from '../api/types';
-import type { OpenChat } from '../state/model';
 import type { Store } from '../state/store';
+import { keyOf } from '../shared/chatKey';
 import { checkNow } from './modelChecks';
 import { sendable } from './keys';
 import type { Draft } from './useDraft';
-
-/** The chat a notice belongs to. */
-export function keyOf(open: OpenChat): string {
-  return open.kind === 'chat' ? `chat:${open.id}` : `fresh:${open.token}`;
-}
 
 export interface Notice {
   key: string;

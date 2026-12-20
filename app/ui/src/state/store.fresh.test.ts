@@ -276,7 +276,7 @@ describe('a queued message going out', () => {
 const unreadable = (id: string) =>
   viewOf(id, [ev(id, turnStarted(), { session: 's1' }), ev(id, { type: 'incomplete' }, { session: 's1' })]);
 
-describe('round 3 store rules', () => {
+describe('store rules for fresh chats', () => {
   it('starting a fresh chat refreshes the chat list', async () => {
     const h = harness();
     await h.store.start();

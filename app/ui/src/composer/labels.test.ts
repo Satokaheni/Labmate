@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contextMeter, coversText, firstLine, modeLabel, modelPillText, tokensPerSecond, toolTitle } from './labels';
+import { contextMeter, coversText, modeLabel, modelPillText, tokensPerSecond, toolTitle } from './labels';
 
 describe('modeLabel', () => {
   it('says each permission mode in plain words', () => {
@@ -64,13 +64,6 @@ describe('meters', () => {
 
   it('gives nothing when the window is unknown', () => {
     expect(contextMeter(100, 0)).toBeNull();
-  });
-});
-
-describe('firstLine', () => {
-  it('keeps the first line of a queued message', () => {
-    expect(firstLine('fix it\nthen test')).toBe('fix it');
-    expect(firstLine('  spaced  ')).toBe('spaced');
   });
 });
 

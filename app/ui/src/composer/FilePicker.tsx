@@ -3,8 +3,8 @@
 // emptied when the query changes, and Enter does nothing until the new results are in.
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { errorText } from '../state/helpers';
-import { Menu } from './Menu';
-import styles from './composer.module.css';
+import { Menu } from '../shared/Menu';
+import styles from '../shared/menu.module.css';
 
 /** The keys the box hands over while the picker is open. Returns true when the picker used the key. */
 export interface PickerHandle {

@@ -6,6 +6,7 @@ import { Sidebar } from '../sidebar/Sidebar';
 import { RAIL_WIDTH, readCollapsed, readWidth, writeCollapsed, writeWidth } from '../sidebar/prefs';
 import { useMediaQuery } from '../sidebar/useMediaQuery';
 import { useOpenChat } from '../state/hooks';
+import { keyOf } from '../shared/chatKey';
 import { ChatColumn } from './ChatColumn';
 import { EmptyChat } from './EmptyChat';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -26,7 +27,7 @@ export function Shell() {
   const wasOpen = useRef(false);
   const collapsed = collapsedPref && !narrow;
   // Each chat (or fresh chat) is its own boundary: a broken one is left by choosing another.
-  const openKey = open.kind === 'chat' ? `chat:${open.id}` : `fresh:${open.token}`;
+  const openKey = keyOf(open);
 
   useEffect(() => {
     if (!narrow) setDrawer(false);

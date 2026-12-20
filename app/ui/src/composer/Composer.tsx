@@ -6,12 +6,14 @@ import { missingFolder, NEW_CHAT_IN_FOLDER } from '../shell/notices';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { runDefaults } from '../state/helpers';
-import { useBootstrap, useChat, useChatList, useOpenChat, useSettingsError } from '../state/hooks';
+import { useBootstrap, useChat, useChatList, useFolderError, useOpenChat, useSettingsError } from '../state/hooks';
 import { errorText } from '../state/helpers';
+import menu from '../shared/menu.module.css';
 import type { Chat } from '../state/types';
 import { ApprovalCard } from './ApprovalCard';
 import { approvalKey } from './approvalKey';
 import { Banner } from './Banner';
+import { chooseBanner } from './chooseBanner';
 import { FilePicker, type PickerHandle } from './FilePicker';
 import { Meters } from './Meters';
 import { ModePill } from './ModePill';
@@ -19,32 +21,17 @@ import { ModelPill } from './ModelPill';
 import { PlusMenu } from './PlusMenu';
 import { QueueList } from './QueueList';
 import { useModelChecks } from './modelChecks';
-import { enterKey, escapeKey, recallKey } from './keys';
+import { enterKey, recallKey } from './keys';
 import { useDraft } from './useDraft';
+import { useEscapeStop } from './useEscapeStop';
+import { useMention } from './useMention';
 import { useOpenFresh } from './useOpenFresh';
-import { keyOf, useSend } from './useSend';
+import { keyOf } from '../shared/chatKey';
+import { useSend } from './useSend';
 import styles from './composer.module.css';
-
-/** The file picker, open from an "@" typed in the box, from `start` to the caret. */
-interface Picker {
-  query: string;
-  start: number;
-}
 
 const WINDOW_CHECK_MS = 10_000;
 const NO_MODEL_NOTE = 'No model is ready to use, so nothing can be sent. Choose one in the model menu.';
-
-/** Whether a menu or the picker is open: an Esc then closes it, and does not count toward a stop. */
-function menuIsOpen(): boolean {
-  if (document.querySelector('dialog[open], .frame[data-drawer="open"]')) return true;
-  return Array.from(document.querySelectorAll('[popover]')).some((el) => {
-    try {
-      return el.matches(':popover-open');
-    } catch {
-      return false;
-    }
-  });
-}
 
 export function Composer() {
   const store = useStore();
@@ -91,35 +78,15 @@ export function Composer() {
     canSend,
     running,
   });
+  const { picker, closePicker, pick, mention: openMention, onInput, search } = useMention(draft, api, workspace);
   const pickerRef = useRef<PickerHandle>(null);
   const cardRef = useRef<HTMLDivElement>(null);
-  const escAt = useRef<number | null>(null);
   const lastCheck = useRef(0);
-  const [picker, setPicker] = useState<Picker | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
-  const [folderError, setFolderError] = useState<string | null>(null);
+  const folderError = useFolderError();
   const [settingsShut, setSettingsShut] = useState<string | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const { checks, checkOne, checkAll } = useModelChecks();
-  const live = useRef({ running, store });
-  useEffect(() => {
-    live.current = { running, store };
-  });
-
-  // Esc twice stops a live run wherever focus is in the window. A key held down is one press; Esc
-  // that closes a menu or the picker is not counted.
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.repeat || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (!live.current.running || menuIsOpen()) return;
-      const step = escapeKey(escAt.current, Date.now());
-      escAt.current = step.at;
-      if (step.stop) void live.current.store.stop();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
   const checkChosen = useCallback(() => {
     if (!defaults.model) return;
     lastCheck.current = Date.now();
@@ -135,63 +102,13 @@ export function Composer() {
     return () => window.removeEventListener('focus', onFocus);
   }, [checkChosen]);
 
+  useEscapeStop(running, store);
   const focusBox = () => draft.textRef.current?.focus();
-
-  const pick = (path: string) => {
-    const el = draft.textRef.current;
-    if (!el || !picker) return;
-    const caret = el.selectionStart;
-    // The caret moved before the "@": the word is no longer the one the picker was opened for.
-    if (caret <= picker.start || el.value[picker.start] !== '@') {
-      setPicker(null);
-      return;
-    }
-    const token = /\s/.test(path) ? `"${path}"` : path;
-    const insert = `@${token} `;
-    el.value = el.value.slice(0, picker.start) + insert + el.value.slice(caret);
-    const at = picker.start + insert.length;
-    el.setSelectionRange(at, at);
-    draft.commit();
-    setPicker(null);
-    el.focus();
-  };
-
-  // "Mention a file" puts an "@" at the caret and opens the same picker as typing one.
-  const mention = () => {
-    setPlusOpen(false);
-    const el = draft.textRef.current;
-    if (!el) return;
-    const at = el.selectionStart;
-    // A space comes first, unless the caret is at the start or after a space: "in@file" is not a mention.
-    const before = el.value.slice(0, at);
-    const lead = before === '' || /\s$/.test(before) ? '' : ' ';
-    el.setRangeText(`${lead}@`, at, at, 'end');
-    draft.commit();
-    setPicker({ query: '', start: at + lead.length });
-    el.focus();
-  };
 
   const chooseFolder = async () => {
     setPlusOpen(false);
-    try {
-      const path = await api.chooseFolder();
-      if (path) store.setWorkspace(path);
-    } catch (e) {
-      setFolderError(errorText(e));
-    }
+    await store.chooseFolder();
     focusBox();
-  };
-
-  const search = useCallback((query: string) => api.searchFiles(workspace, query), [api, workspace]);
-
-  const onInput = () => {
-    const el = draft.textRef.current;
-    if (!el) return;
-    draft.commit();
-    const caret = el.selectionStart;
-    const m = /(^|\s)@([^\s@]*)$/.exec(el.value.slice(0, caret));
-    if (m) setPicker({ query: m[2], start: caret - m[2].length - 1 });
-    else if (picker) setPicker(null);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -228,27 +145,31 @@ export function Composer() {
     }
   };
   // A chat the engine blocked, in a folder that is still there, can start again in that folder.
-  const folderHere = listed?.workspace_exists !== false;
-  const banner = noticeHere
-    ? { message: noticeHere.message, onRetry: () => void submit(), onClose: () => setNotice(null) }
-    : storeError !== null
-      ? { message: storeError, onRetry: storeRetry ? () => void submit() : undefined, onClose: () => store.dismissError() }
-      : settingsMessage !== null
-        ? { message: settingsMessage, onRetry: undefined, onClose: () => setSettingsShut(settingsMessage) }
-        : folderError !== null
-          ? { message: folderError, onRetry: undefined, onClose: () => setFolderError(null) }
-          : configError !== null
-            ? { message: configError, onRetry: undefined, onClose: () => setConfigError(null) }
-            : blocked
-              ? {
-                  message: blocked,
-                  onRetry: undefined,
-                  onClose: undefined,
-                  action: chat?.blockedReason && folderHere ? { label: NEW_CHAT_IN_FOLDER, onClick: () => store.newChat(workspace) } : undefined,
-                }
-              : setupMessage !== null
-                ? { message: setupMessage, retryLabel: 'Try again', onRetry: () => void retryConfig(), onClose: undefined }
-                : null;
+  const choice = chooseBanner({
+    notice: noticeHere?.message ?? null,
+    storeError,
+    storeRetry,
+    settingsError: settingsMessage,
+    folderError,
+    configError,
+    blocked,
+    canStartInFolder: Boolean(chat?.blockedReason) && listed?.workspace_exists !== false,
+    setupMessage,
+  });
+  const closers = {
+    notice: () => setNotice(null),
+    store: () => store.dismissError(),
+    settings: () => setSettingsShut(settingsMessage),
+    folder: () => store.dismissFolderError(),
+    config: () => setConfigError(null),
+  };
+  const banner = choice && {
+    message: choice.message,
+    retryLabel: choice.retryLabel,
+    onRetry: choice.retry === 'send' ? () => void submit() : choice.retry === 'config' ? () => void retryConfig() : undefined,
+    onClose: choice.close ? closers[choice.close] : undefined,
+    action: choice.action ? { label: NEW_CHAT_IN_FOLDER, onClick: () => store.newChat(workspace) } : undefined,
+  };
 
   const openModels = () => {
     lastCheck.current = Date.now();
@@ -275,7 +196,7 @@ export function Composer() {
             Choose a folder to work in
           </button>
         )}
-        {noModel && <p className={styles.note}>{NO_MODEL_NOTE}</p>}
+        {noModel && <p className={menu.note}>{NO_MODEL_NOTE}</p>}
         <textarea
           ref={draft.textRef}
           className={styles.text}
@@ -291,7 +212,10 @@ export function Composer() {
             onOpen={setPlusOpen}
             canMention={workspace !== ''}
             folderLocked={folderLocked}
-            onMention={mention}
+            onMention={() => {
+              setPlusOpen(false);
+              openMention();
+            }}
             onChooseFolder={() => void chooseFolder()}
             onClose={() => setPlusOpen(false)}
             returnFocus={focusBox}
@@ -336,7 +260,7 @@ export function Composer() {
         query={picker?.query ?? ''}
         search={search}
         onPick={pick}
-        onClose={() => setPicker(null)}
+        onClose={closePicker}
       />
     </section>
   );

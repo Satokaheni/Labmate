@@ -33,6 +33,8 @@ export interface StoreState {
   startError: string | null;
   /** The last settings save that failed. */
   settingsError: string | null;
+  /** The last folder dialog that failed. One place for it, whichever screen asked. */
+  folderError: string | null;
 }
 
 export interface Store {
@@ -57,6 +59,9 @@ export interface Store {
   answer(question: Approval, choice: AnswerChoice): Promise<boolean>;
   /** The open fresh chat changes its folder in place; nothing once a message was sent. The folder becomes the default. */
   setWorkspace(folder: string): void;
+  /** Opens the folder dialog; the folder goes to the open fresh chat. A failure is in `folderError`. Never rejects. */
+  chooseFolder(): Promise<void>;
+  dismissFolderError(): void;
   /** Clears the open chat's error. */
   dismissError(): void;
   setDraft(text: string): void;

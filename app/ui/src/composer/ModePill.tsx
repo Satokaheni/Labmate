@@ -3,7 +3,8 @@
 import { useRef, useState } from 'react';
 import type { StartArgs } from '../bindings/StartArgs';
 import { modeLabel } from './labels';
-import { Menu } from './Menu';
+import { Menu } from '../shared/Menu';
+import menu from '../shared/menu.module.css';
 import styles from './composer.module.css';
 
 type Mode = StartArgs['mode'];
@@ -48,20 +49,20 @@ export function ModePill({ mode, running, onChoose, onDone }: ModePillProps) {
               type="button"
               role="menuitemradio"
               aria-checked={m.mode === mode}
-              className={styles.item}
+              className={menu.item}
               onClick={() => {
                 setOpen(false);
                 onChoose(m.mode);
                 onDone?.();
               }}
             >
-              <span className={styles.itemText}>
+              <span className={menu.itemText}>
                 <span>{modeLabel(m.mode)}</span>
-                <span className={styles.detail}>{m.line}</span>
+                <span className={menu.detail}>{m.line}</span>
               </span>
             </button>
           ))}
-          {running && <p className={styles.note}>Applies to your next message</p>}
+          {running && <p className={menu.note}>Applies to your next message</p>}
         </Menu>
       )}
     </>

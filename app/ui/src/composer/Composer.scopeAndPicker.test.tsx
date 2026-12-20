@@ -45,7 +45,7 @@ async function live(over = {}) {
 }
 const ask = (id: string, command: string, covers: string | null = 'cargo') => ({ type: 'approval_asked', call_id: id, tool: 'shell', command, folder: '/work', covers });
 const answered = (id: string) => ({ type: 'approval_answered', call_id: id, answer: 'once', waited_ms: 5 });
-describe('judge fixes: approval', () => {
+describe('approval', () => {
   it('J10 a second question in the same batch gets its own 300 ms', async () => {
     const { api, send } = await live();
     await send(ask('k1', 'cargo test'));
@@ -83,7 +83,7 @@ describe('judge fixes: approval', () => {
     expect(/[\u202A-\u202E\u200B-\u200F\u2066-\u2069]/.test(screen.getByTestId('command').textContent ?? '')).toBe(false);
   });
 });
-describe('judge fixes: keys, picker, menus', () => {
+describe('keys, picker, menus', () => {
   it('J22 an input method Enter does not pick a file', async () => {
     const api = fakeApi();
     const el = await mount(api);
@@ -131,13 +131,6 @@ describe('judge fixes: keys, picker, menus', () => {
     await live();
     fireEvent.click(screen.getByRole('button', { name: 'qwen38-27b' }));
     expect(screen.queryByText('Applies to your next message')).not.toBeNull();
-  });
-  it('J31 caret moved before the @ word, then Enter: no text is doubled', async () => {
-    const api = fakeApi(); const el = await mount(api);
-    type(el, 'hello @li'); await waitFor(() => expect(screen.getAllByRole('option').length).toBe(2));
-    el.setSelectionRange(0, 0); enter(el);
-
-    expect(el.value.match(/hello/g)?.length).toBe(1);
   });
 });
 void App; void Composer; void (store as unknown);

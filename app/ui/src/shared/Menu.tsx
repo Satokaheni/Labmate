@@ -3,7 +3,7 @@
 // the box after every close except an outside click, which the user made on the page itself.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { moveFocus } from './menuFocus';
-import styles from './composer.module.css';
+import styles from './menu.module.css';
 
 /**
  * Whether the last thing the user did on the page was a press outside every menu. A key press after
