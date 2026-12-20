@@ -20,6 +20,11 @@ export function fenceCloses(line: string, open: Fence): boolean {
   return m !== null && m[1][0] === open.char && m[1].length >= open.len;
 }
 
+/** What may come before a mark and still leave it at the start of its line: quote and list markers. */
+const LINE_LEAD = /^(?:\s*>)*\s*(?:(?:[-+*]|\d+[.)])\s+)*/;
+
+const LIST_ITEM = /^\s{0,3}(?:[-+*]|\d+[.)])\s/;
+
 /** Split markdown at blank lines that sit outside fenced code and `$$` blocks.
  *  Invariant: done.join('') + tail === md. A block is only closed once the next
  *  non-blank line arrives, so a done block never changes afterwards. */
@@ -37,6 +42,9 @@ export function splitBlocks(md: string): { done: string[]; tail: string } {
       pendingBlank = true;
       continue;
     }
+    // A list is one block, as it is when the whole text is parsed: after a blank line, an indented line
+    // or the next item still belongs to it.
+    if (pendingBlank && LIST_ITEM.test(cur) && (/^[ \t]{2,}\S/.test(line) || LIST_ITEM.test(line))) pendingBlank = false;
     if (pendingBlank) {
       done.push(cur);
       cur = '';
@@ -48,9 +56,12 @@ export function splitBlocks(md: string): { done: string[]; tail: string } {
       const open = fenceOpen(line);
       if (open) fence = open;
       else {
-        // Dollars in inline code are code, not the start of a formula.
-        const n = line.replace(/`[^`]*`/g, '').split('$$').length - 1;
-        if (n % 2 === 1) inMath = !inMath;
+        // Dollars in inline code are code, not the start of a formula; and a block only starts at the
+        // start of a line.
+        const t = line.replace(/`[^`]*`/g, '');
+        const n = t.split('$$').length - 1;
+        const starts = t.slice(LINE_LEAD.exec(t)?.[0].length ?? 0).startsWith('$$');
+        if (n % 2 === 1 && (inMath || starts)) inMath = !inMath;
       }
     }
     cur += line;
@@ -70,10 +81,10 @@ function linesOf(text: string): { line: string; offset: number }[] {
 }
 
 /**
- * A fence still open at the end of the text, as the text before it, its language and the code so
- * far. Null when every fence in the text is closed.
+ * A fence still open at the end of the text: where its line starts, the text before it, its language
+ * and the code so far. Null when every fence in the text is closed.
  */
-export function openFence(text: string): { before: string; lang: string; code: string } | null {
+export function openFence(text: string): { start: number; before: string; lang: string; code: string } | null {
   let open: Fence | null = null;
   let start = -1;
   let codeStart = 0;
@@ -94,6 +105,7 @@ export function openFence(text: string): { before: string; lang: string; code: s
   }
   if (!open || start < 0) return null;
   return {
+    start,
     before: text.slice(0, start),
     lang: open.info.split(/\s+/)[0] ?? '',
     code: text.slice(codeStart).replace(/\n$/, ''),
@@ -121,11 +133,12 @@ export function openMath(text: string): { before: string; source: string } | nul
     }
     const t = bare.replace(/`[^`]*`/g, '');
     if (start < 0) {
-      const bracket = t.indexOf('\\[');
-      if (bracket >= 0 && !t.includes('\\]', bracket)) {
+      // Only a mark that starts the line opens a formula (after a list or quote marker at most).
+      const rest = t.slice(LINE_LEAD.exec(t)?.[0].length ?? 0);
+      if (rest.startsWith('\\[') && !rest.includes('\\]', 2)) {
         start = offset;
         kind = '\\[';
-      } else if ((t.split('$$').length - 1) % 2 === 1) {
+      } else if (rest.startsWith('$$') && (rest.split('$$').length - 1) % 2 === 1) {
         start = offset;
         kind = '$$';
       }

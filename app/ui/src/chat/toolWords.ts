@@ -42,13 +42,11 @@ const WORDS: Record<string, Words> = {
 const COMMANDS = new Set(['shell', 'run_tests']);
 
 /**
- * A command the harness reported nothing about never ran: its facts are null. A test run is the same
- * when it gives no exit code and no figures, and was not stopped by the clock.
+ * A command the harness reported nothing about never ran: its facts are null. Empty facts are a call
+ * that ran and was cut off (the deadline), so they are not this.
  */
 export function neverRan(call: CallView, facts: Facts | null | undefined): boolean {
-  if (!COMMANDS.has(call.name)) return false;
-  if (!facts) return true;
-  return call.name === 'run_tests' && facts.exit_code === null && facts.tests_total === null && !facts.timed_out;
+  return COMMANDS.has(call.name) && !facts;
 }
 
 /** Null facts on a call the engine calls ok are not taken as never ran: only an error with no facts is. */

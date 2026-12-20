@@ -30,3 +30,30 @@ export function withApi(ui: ReactElement) {
   const result = render(wrap(ui));
   return { openLink, ...result, rerender: (node: ReactElement) => result.rerender(wrap(node)) };
 }
+
+/** The HTML a reader gets, short: every formula as ⟦tex⟧ (⟦D:tex⟧ for display maths), links as <a>, no classes. */
+export function flat(container: HTMLElement): string {
+  const root = container.cloneNode(true) as HTMLElement;
+  root.querySelectorAll('.katex-error').forEach((e) => e.replaceWith(`⟦ERR:${e.textContent}⟧`));
+  root.querySelectorAll('.katex').forEach((e) => {
+    if (e.parentElement?.closest('.katex')) return;
+    const display = e.closest('.katex-display');
+    (display ?? e).replaceWith(`⟦${display ? 'D:' : ''}${e.querySelector('annotation')?.textContent ?? ''}⟧`);
+  });
+  // Line breaks between blocks are not words.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const blank: Node[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (/^\s*$/.test(n.textContent ?? '') && /^(DIV|UL|OL|TABLE|THEAD|TBODY|TR|BLOCKQUOTE)$/.test(n.parentElement?.tagName ?? '')) blank.push(n);
+  }
+  blank.forEach((n) => n.parentNode?.removeChild(n));
+  return root.innerHTML
+    .replace(/<button[^>]*>/g, '<a>')
+    .replace(/<\/button>/g, '</a>')
+    .replace(/ (class|data-\w+|type|title|aria-\w+)="[^"]*"/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .replace(/^<div>(.*)<\/div>$/, '$1');
+}
