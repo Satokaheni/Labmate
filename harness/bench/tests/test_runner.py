@@ -835,3 +835,100 @@ def test_labmate_open_run_takes_searxng_url_from_its_config_and_sets(tmp_path, m
     )
     assert run.searxng_url == "http://127.0.0.1:7777"
     assert canaried == ["http://127.0.0.1:8899", "http://127.0.0.1:7777"]
+
+
+def _cargo_build(folder: Path) -> None:
+    """A Cargo build folder: a `target` that directly holds CACHEDIR.TAG, and some build output."""
+    folder.mkdir(parents=True)
+    (folder / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    (folder / "debug.bin").write_text("x")
+
+
+def test_drop_builds_deletes_marked_targets_and_keeps_source(tmp_path):
+    ws = tmp_path / "ws"
+    _cargo_build(ws / "engine" / "target")
+    _cargo_build(ws / "target")
+    (ws / "engine" / "src.rs").write_text("fn main() {}")
+    (ws / "README.md").write_text("hi")
+    runner.drop_builds(ws)
+    assert not (ws / "engine" / "target").exists()
+    assert not (ws / "target").exists()
+    assert (ws / "engine" / "src.rs").read_text() == "fn main() {}"
+    assert (ws / "README.md").exists()
+
+
+def test_drop_builds_keeps_a_target_without_cachedir_tag(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "engine" / "target").mkdir(parents=True)
+    (ws / "engine" / "target" / "notes.txt").write_text("the agent's work")
+    runner.drop_builds(ws)
+    assert (ws / "engine" / "target" / "notes.txt").read_text() == "the agent's work"
+
+
+def test_drop_builds_never_follows_or_deletes_a_symlink(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    _cargo_build(outside)
+    (ws / "target").symlink_to(outside, target_is_directory=True)
+    runner.drop_builds(ws)
+    assert (ws / "target").is_symlink()
+    assert (outside / "CACHEDIR.TAG").exists()
+    assert (outside / "debug.bin").exists()
+
+
+def test_drop_builds_reports_a_folder_it_cannot_delete_and_does_not_raise(
+    tmp_path, monkeypatch, capsys
+):
+    ws = tmp_path / "ws"
+    stuck = ws / "engine" / "target"
+    _cargo_build(stuck)
+
+    def refuse(path, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(runner.shutil, "rmtree", refuse)
+    runner.drop_builds(ws)
+    err = capsys.readouterr().err
+    assert str(stuck) in err
+    assert "Permission denied" in err
+    assert err.count("\n") == 1
+
+
+def test_drop_builds_on_a_missing_ws_is_silent(tmp_path, capsys):
+    runner.drop_builds(tmp_path / "nowhere")
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+
+
+def test_build_is_present_while_graded_and_gone_after_run_one(tmp_path, monkeypatch):
+    out = tmp_path / "r"
+    real_check = runner.check
+    seen = {}
+
+    def graded(goal, ws, answer):
+        _cargo_build(ws / "engine" / "target")
+        result = real_check(goal, ws, answer)
+        seen["during"] = (ws / "engine" / "target" / "CACHEDIR.TAG").exists()
+        return result
+
+    monkeypatch.setattr(runner, "check", graded)
+    run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
+    ws = trial_dir(out, "g1", 1) / "ws"
+    assert seen["during"] is True
+    assert not (ws / "engine" / "target").exists()
+    assert len(load_results(out)) == 1
+
+
+def test_build_is_deleted_when_the_trial_is_interrupted(tmp_path, monkeypatch):
+    out = tmp_path / "r"
+
+    def interrupted(*args, **kwargs):
+        ws = trial_dir(out, "g1", 1) / "ws"
+        _cargo_build(ws / "engine" / "target")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "_run_trial", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
+    assert not (trial_dir(out, "g1", 1) / "ws" / "engine" / "target").exists()

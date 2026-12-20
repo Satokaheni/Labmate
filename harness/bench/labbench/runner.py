@@ -58,6 +58,33 @@ def trial_dir(out: Path, goal: str, trial: int) -> Path:
     return Path(out) / "trials" / f"{goal}-t{trial}"
 
 
+def _is_cargo_build(path: Path) -> bool:
+    """A real `target` folder that directly holds a regular file CACHEDIR.TAG (Cargo's marker)."""
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        tag = path / "CACHEDIR.TAG"
+        return tag.is_file() and not tag.is_symlink()
+    except OSError:
+        return False
+
+
+def drop_builds(ws: Path) -> None:
+    """Delete every Cargo build folder under `ws`. Symlinks are never followed or deleted, and a
+    deleted build is not walked into. Never raises for a file-system error: a folder that can't be
+    deleted gets one line on stderr."""
+    for root, dirs, _files in os.walk(ws):
+        for name in list(dirs):
+            path = Path(root, name)
+            if name != "target" or not _is_cargo_build(path):
+                continue
+            dirs.remove(name)
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                print(f"could not delete build {path}: {exc}", file=sys.stderr)
+
+
 def render_prompt(template: str, ws: Path) -> str:
     """Substitute the literal {ws} placeholder. Other braces (e.g. LaTeX) are left alone."""
     return template.replace("{ws}", str(ws))
@@ -500,20 +527,24 @@ def run_one(run: Run, goal: str, trial: int, cap_s: float, streak: int = 0) -> t
     rows do not count). A trial that exits 2 records `aborted` in this run's meta and raises
     RunAborted; the caller decides what the streak means.
     """
-    row = _run_trial(
-        run.harness_cmd,
-        run.extra_args,
-        goal,
-        run.cfg[goal],
-        trial,
-        run.out,
-        model=run.model,
-        cap_s=cap_s,
-        plumbing=run.plumbing,
-        run_id=run.run_id,
-        searxng=run.searxng_url,
-        goal_sets=run.cfg[goal].get("sets", []) if run.meta["harness"] == "labmate" else [],
-    )
+    try:
+        row = _run_trial(
+            run.harness_cmd,
+            run.extra_args,
+            goal,
+            run.cfg[goal],
+            trial,
+            run.out,
+            model=run.model,
+            cap_s=cap_s,
+            plumbing=run.plumbing,
+            run_id=run.run_id,
+            searxng=run.searxng_url,
+            goal_sets=run.cfg[goal].get("sets", []) if run.meta["harness"] == "labmate" else [],
+        )
+    finally:
+        # After grading, also on a raise or Ctrl-C: the build is never needed again.
+        drop_builds(trial_dir(run.out, goal, trial) / "ws")
     with (run.out / "results.jsonl").open("a") as fh:
         fh.write(json.dumps(row) + "\n")
     if row["status"] == "search_down":
