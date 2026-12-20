@@ -1,18 +1,24 @@
 // Small pure helpers the store uses: the run defaults from the settings, and the stored-event dedupe.
 import type { Bootstrap } from '../bindings/Bootstrap';
 import type { StartArgs } from '../bindings/StartArgs';
+import type { RunSettings } from './types';
 import type { UiEnvelope } from '../bindings/UiEnvelope';
 
 const MODES: Array<StartArgs['mode']> = ['read-only', 'workspace-write', 'full-access'];
 
 /** The model, budget and mode a send uses when the chat does not say: the saved settings first. */
-export function runDefaults(boot: Bootstrap | null): Pick<StartArgs, 'model' | 'turn_budget' | 'mode'> {
+export function runDefaults(boot: Bootstrap | null): RunSettings {
   const settings = boot?.settings;
   const config = boot?.config.state === 'ready' ? boot.config : undefined;
   const mode = settings?.mode ?? config?.default_mode ?? 'workspace-write';
+  // A saved model that models.toml no longer defines is the config's default, as the engine treats it.
+  const saved = settings?.model ?? null;
+  const model = saved !== null && (!config || config.models.some((m) => m.name === saved)) ? saved : (config?.default_model ?? saved ?? '');
+  // The thinking budget goes out only for a model that takes one; the saved budget itself stays.
+  const canSetBudget = config?.models.find((m) => m.name === model)?.can_set_budget ?? false;
   return {
-    model: settings?.model ?? config?.default_model ?? '',
-    turn_budget: settings?.turn_budget ?? null,
+    model,
+    turn_budget: canSetBudget ? (settings?.turn_budget ?? null) : null,
     mode: (MODES as string[]).includes(mode) ? (mode as StartArgs['mode']) : 'workspace-write',
   };
 }

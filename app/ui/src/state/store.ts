@@ -6,11 +6,11 @@ import type { Api } from '../api/types';
 import type { Settings } from '../bindings/Settings';
 import { createBatcher } from './batcher';
 import { type Core, type Item, type Meta, newMeta } from './core';
-import { errorText } from './helpers';
+import { errorText, runDefaults } from './helpers';
 import { createLoading } from './loading';
 import type { FreshChat, OpenChat, Store, StoreOptions, StoreState } from './model';
 import { createSending } from './sending';
-import { emptyChat, type Chat } from './types';
+import { emptyChat, type Chat, type RunSettings } from './types';
 
 export type { FreshChat, OpenChat, Store, StoreOptions, StoreState } from './model';
 
@@ -95,7 +95,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     refreshList,
   };
 
-  const loading = createLoading(core, (id, text) => void sending.sendTo(id, text, false));
+  const loading = createLoading(core, (id, item) => void sending.sendTo(id, item.text, false, item.run));
   const sending = createSending(core, loading);
   const batcher = createBatcher<Item>(loading.deliver, options.schedule);
 
@@ -198,10 +198,10 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     void saveSettings({ workspace: folder });
   }
 
-  async function sendText(text: string, to: OpenChat = state.open): Promise<void> {
+  async function sendText(text: string, to: OpenChat = state.open, run: RunSettings = runDefaults(state.bootstrap)): Promise<void> {
     if (text.trim() === '') return;
     const at = target(to);
-    if (at) return sending.send(at, text);
+    if (at) return sending.send(at, text, run);
     // Its chat is gone: the text is not sent anywhere unasked, and is not dropped either.
     const token = nextToken++;
     setState({ ...state, fresh: { ...state.fresh, [token]: freshChat(token, state.bootstrap?.settings.workspace ?? '', text) } });
@@ -251,7 +251,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       if (state.open.kind === 'fresh' && state.open.token === token) openNewFresh(f.workspace, { fresh });
       else setState({ ...state, fresh });
     },
-    send: (text, to) => sendText(text, to),
+    send: (text, to, run) => sendText(text, to, run),
     async stop() {
       if (state.open.kind !== 'chat') return;
       const id = state.open.id;
@@ -284,13 +284,13 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       if (state.open.kind === 'fresh') core.patchFresh(state.open.token, (f) => ({ ...f, draft: text }));
       else core.patchChat(state.open.id, (c) => ({ ...c, draft: text }));
     },
-    queueText(text) {
+    queueText(text, run = runDefaults(state.bootstrap)) {
       // A fresh chat has no run to queue behind yet: the text goes as a send does.
       if (state.open.kind === 'fresh') {
-        void sendText(text);
+        void sendText(text, state.open, run);
         return;
       }
-      core.patchChat(state.open.id, (c) => ({ ...c, queue: [...c.queue, text], draft: '' }));
+      core.patchChat(state.open.id, (c) => ({ ...c, queue: [...c.queue, { text, run }], draft: '' }));
     },
     removeQueued(index) {
       if (state.open.kind !== 'chat') return;

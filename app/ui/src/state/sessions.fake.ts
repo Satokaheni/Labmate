@@ -2,12 +2,27 @@
 // the steps that move a run on and deliver its events. It keeps the pump's rules (see sessions.engine.ts).
 import type { Api, OnEvents } from '../api/types';
 import type { UiEnvelope } from '../bindings/UiEnvelope';
+import type { ConfigState } from '../bindings/ConfigState';
 import type { UiEvent } from '../bindings/UiEvent';
 import {
   call, ended, modelCall, reply, started,
   type Base, type Conv, type Kind, type Sink, type Step,
 } from './sessions.world';
 import { seeded } from './testing';
+
+/** The models the fake config defines: `m` takes a thinking budget, `n` does not. `gone` is defined by nothing. */
+export const MODELS = [
+  { name: 'm', provider: 'openai', context_window: 1000, turn_budget: 10, can_set_budget: true },
+  { name: 'n', provider: 'claude_cli', context_window: 1000, turn_budget: 10, can_set_budget: false },
+];
+const READY: ConfigState = { state: 'ready', dir: '/cfg', models: MODELS, default_model: 'm', default_mode: 'workspace-write' };
+
+/** What a message must run with, for the saved settings at the moment Send was pressed. */
+export interface Chosen {
+  model: string;
+  turn_budget: number | null;
+  mode: string;
+}
 
 export function createWorld(seed: number, kind: Kind, trace: boolean) {
   const o = { fail: 0, loadFail: 0, incView: 0, incLive: 0, delFail: 0, ...kind };
@@ -17,6 +32,8 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
   const convs: Record<string, Conv> = {};
   const accepted: string[] = [];
   const bad: string[] = [];
+  /** For each text pressed, what the settings said then. A request for that text must match one of them. */
+  const chosen = new Map<string, Chosen[]>();
   const log: string[] = [];
   const late: Sink[] = [];
   let ids = 0;
@@ -95,7 +112,7 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
   const api: Api = {
     bootstrap: async () => ({
       settings: { config_dir: null, workspace: '/w', model: 'm', turn_budget: null, mode: null, theme: 'system' },
-      config: { state: 'missing' } as never,
+      config: READY,
       conversations: [],
       running: running().map((c) => c.id),
       mac: false,
@@ -103,13 +120,17 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
     }),
     listConversations: async () => [],
     saveSettings: async (settings) => ({
-      settings, config: { state: 'missing' } as never, conversations: [], running: [], mac: false, replay: null,
+      settings, config: READY, conversations: [], running: [], mac: false, replay: null,
     }),
     checkModel: async () => ({ answers: true, detail: '' }),
     sendMessage: (a, on) =>
       new Promise((res, rej) => {
         let c = a.conversation ? convs[a.conversation] : null;
-        L(`  send ${a.conversation ?? 'new'} ${a.goal}`);
+        L(`  send ${a.conversation ?? 'new'} ${a.goal} ${a.mode} ${a.model} ${a.turn_budget}`);
+        const want = chosen.get(a.goal) ?? [];
+        if (!want.some((w) => w.model === a.model && w.mode === a.mode && w.turn_budget === a.turn_budget)) {
+          bad.push(`SETTINGS ${a.goal} went as ${a.mode}/${a.model}/${a.turn_budget}, pressed as ${JSON.stringify(want)}`);
+        }
         if (c?.deleted) {
           ops.push(() => rej('gone'));
           return;
@@ -246,5 +267,5 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
     k.on(batch);
   };
 
-  return { o, rnd, pick, ops, convs, accepted, bad, log, L, begin, api, running, engine, sinks, deliver };
+  return { o, rnd, pick, ops, convs, accepted, bad, log, L, begin, api, running, engine, sinks, deliver, chosen };
 }

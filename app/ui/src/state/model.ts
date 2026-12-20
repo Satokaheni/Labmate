@@ -4,7 +4,7 @@ import type { AnswerChoice } from '../bindings/AnswerChoice';
 import type { Bootstrap } from '../bindings/Bootstrap';
 import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { Settings } from '../bindings/Settings';
-import type { Approval, Chat } from './types';
+import type { Approval, Chat, Queued, RunSettings } from './types';
 
 /** A fresh chat not yet started. It is kept while it has a draft, a send in flight, or an error. */
 export interface FreshChat {
@@ -16,7 +16,7 @@ export interface FreshChat {
   /** True only when the start failed and its text is back in the draft. */
   retry: boolean;
   /** Sends that came while the chat was starting, in order. They move to the chat when it starts. */
-  queue: string[];
+  queue: Queued[];
 }
 
 /** What is on screen: a chat, or a fresh chat (by its token). */
@@ -49,7 +49,7 @@ export interface Store {
   /** Drops a kept fresh chat. A chat with a send in flight is not dropped. */
   discardFresh(token: number): void;
   /** Sends `text` to `to`, or to the open chat. A fresh chat that has become a chat is followed to it. */
-  send(text: string, to?: OpenChat): Promise<void>;
+  send(text: string, to?: OpenChat, run?: RunSettings): Promise<void>;
   /** Never rejects: a failure goes to the open chat's error. */
   stop(): Promise<void>;
   /**
@@ -65,7 +65,8 @@ export interface Store {
   /** Clears the open chat's error. */
   dismissError(): void;
   setDraft(text: string): void;
-  queueText(text: string): void;
+  /** `run` is what the message was sent with; without it, what the settings say now. */
+  queueText(text: string, run?: RunSettings): void;
   removeQueued(index: number): void;
   rename(id: string, title: string): Promise<void>;
   remove(id: string): Promise<void>;

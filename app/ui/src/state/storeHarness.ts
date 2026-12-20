@@ -2,6 +2,7 @@
 // the engine's replies under the test's control.
 import type { Api, OnEvents } from '../api/types';
 import type { Bootstrap } from '../bindings/Bootstrap';
+import type { ModelInfo } from '../bindings/ModelInfo';
 import type { ConversationView } from '../bindings/ConversationView';
 import type { Settings } from '../bindings/Settings';
 import type { StartArgs } from '../bindings/StartArgs';
@@ -28,10 +29,10 @@ export function manualFrames() {
 
 export const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-export function bootstrapWith(running: string[], settings: Partial<Settings> = {}): Bootstrap {
+export function bootstrapWith(running: string[], settings: Partial<Settings> = {}, models: ModelInfo[] = []): Bootstrap {
   return {
     settings: { config_dir: null, workspace: null, model: null, turn_budget: null, mode: null, theme: 'system', ...settings },
-    config: { state: 'ready', dir: '/cfg', models: [], default_model: 'm1', default_mode: 'workspace-write' },
+    config: { state: 'ready', dir: '/cfg', models, default_model: 'm1', default_mode: 'workspace-write' },
     conversations: running.map((id) => ({ id, title: id, workspace: '/w', workspace_exists: true, model: 'm1', updated_at: 0, turns: 0 })),
     running,
     mac: false,
@@ -70,6 +71,8 @@ export interface HarnessOptions {
   holdDelete?: boolean;
   /** What the folder dialog answers. */
   chooseFolder?: () => Promise<string | null>;
+  /** The models the config defines. */
+  models?: ModelInfo[];
 }
 
 export function harness(opts: HarnessOptions = {}) {
@@ -83,7 +86,7 @@ export function harness(opts: HarnessOptions = {}) {
   const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0, attachCalls: 0 };
   let deleteFailures = opts.failDeletes ?? 0;
   const views = opts.views ?? {};
-  const boot = bootstrapWith(opts.running ?? [], opts.settings);
+  const boot = bootstrapWith(opts.running ?? [], opts.settings, opts.models);
   for (const id of opts.listed ?? []) boot.conversations.push({ id, title: id, workspace: '/w', workspace_exists: true, model: 'm1', updated_at: 0, turns: 0 });
   let openFailures = opts.failOpens ?? 0;
   let saveFailures = opts.failFirstSave ? 1 : 0;

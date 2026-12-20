@@ -6,7 +6,7 @@ import { newMeta } from './core';
 import { errorText, freshEvents } from './helpers';
 import { afterRunClosed } from './queue';
 import { apply } from './reducer';
-import { emptyChat } from './types';
+import { emptyChat, type Queued } from './types';
 import { settleChat } from './steps';
 
 export interface Loading {
@@ -26,7 +26,7 @@ export interface Loading {
 /** Text still being written: it has no seq, so it cannot be told apart from what a read already holds. */
 const isStreamed = (e: UiEnvelope) => e.event.type.endsWith('_delta') || e.event.type === 'call_drafted';
 
-export function createLoading(core: Core, sendQueued: (id: string, text: string) => void): Loading {
+export function createLoading(core: Core, sendQueued: (id: string, item: Queued) => void): Loading {
   const { api } = core;
   const wanted = new Set<string>();
   const attachGen = new Map<string, number>();
@@ -45,7 +45,7 @@ export function createLoading(core: Core, sendQueued: (id: string, text: string)
     let chat = apply(before.chats[id] ?? emptyChat(id), events);
     if (keepLine !== null) chat = { ...chat, pending: keepLine };
     const close = [...events].reverse().find((e) => e.event.type === 'run_closed');
-    let next: string | null = null;
+    let next: Queued | null = null;
     if (close) {
       const open = before.open.kind === 'chat' && before.open.id === id;
       const turn = chat.turns.find((t) => t.session === close.session && t.turn === close.turn);

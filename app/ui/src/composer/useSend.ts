@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { Api } from '../api/types';
 import type { Store } from '../state/store';
 import { keyOf } from '../shared/chatKey';
+import { runDefaults } from '../state/helpers';
 import { checkNow } from './modelChecks';
 import { sendable } from './keys';
 import type { Draft } from './useDraft';
@@ -14,8 +15,8 @@ export interface Notice {
   message: string;
 }
 
-export function useSend(args: { api: Api; store: Store; draft: Draft; model: string; canSend: boolean; running: boolean }) {
-  const { api, store, draft, model, canSend, running } = args;
+export function useSend(args: { api: Api; store: Store; draft: Draft; canSend: boolean; running: boolean }) {
+  const { api, store, draft, canSend, running } = args;
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
@@ -25,20 +26,22 @@ export function useSend(args: { api: Api; store: Store; draft: Draft; model: str
     const text = el.value;
     if (!sendable(text)) return;
     const to = store.getState().open;
+    // What the message runs with is fixed here, when Send is pressed, and goes with the text.
+    const run = runDefaults(store.getState().bootstrap);
     if (running) {
-      store.queueText(text);
+      store.queueText(text, run);
       return;
     }
     if (!canSend || checking) return;
     setChecking(true);
-    const result = await checkNow(api, model);
+    const result = await checkNow(api, run.model);
     setChecking(false);
     if (!result.answers) {
       setNotice({ key: keyOf(to), message: result.detail });
       return;
     }
     setNotice(null);
-    await store.send(text, to);
+    await store.send(text, to, run);
   };
 
   return { submit, checking, notice, setNotice };

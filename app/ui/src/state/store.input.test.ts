@@ -35,7 +35,7 @@ describe('send names its chat', () => {
     await settle();
     // The chat is running, so the text waits in its queue: sent to c7, kept, and not sent twice.
     expect(h.sends).toHaveLength(1);
-    expect(h.store.getState().chats.c7.queue).toEqual(['second']);
+    expect(h.store.getState().chats.c7.queue.map((q) => q.text)).toEqual(['second']);
   });
 
   it('a fresh chat that is gone keeps the text in a new chat instead of dropping it', async () => {

@@ -74,7 +74,6 @@ export function Composer() {
     api,
     store,
     draft,
-    model: defaults.model,
     canSend,
     running,
   });
@@ -181,7 +180,7 @@ export function Composer() {
       {banner && (
         <Banner message={banner.message} onRetry={banner.onRetry} retryLabel={banner.retryLabel} action={banner.action} onClose={banner.onClose} />
       )}
-      {queue.length > 0 && <QueueList queue={queue} onRemove={open.kind === 'chat' ? (i) => store.removeQueued(i) : undefined} />}
+      {queue.length > 0 && <QueueList queue={queue} pillMode={defaults.mode} onRemove={open.kind === 'chat' ? (i) => store.removeQueued(i) : undefined} />}
       {approval && (
         <ApprovalCard
           key={approvalKey(approval)}

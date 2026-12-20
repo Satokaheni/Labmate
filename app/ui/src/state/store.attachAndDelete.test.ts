@@ -60,7 +60,7 @@ describe('a message that is sent is not kept in the draft too', () => {
     await first;
     await second;
     await settle();
-    expect(h.store.getState().chats.c7).toMatchObject({ draft: '', queue: ['second'] });
+    expect(h.store.getState().chats.c7).toMatchObject({ draft: '', queue: [expect.objectContaining({ text: 'second' })] });
   });
 
   it('a message sent to a chat that is still loading leaves the draft empty at once', async () => {
@@ -117,7 +117,7 @@ describe('opening a chat that could not be read', () => {
     h.store.queueText('later');
     h.store.setDraft('typing');
     h.store.openChat('c1');
-    expect(h.store.getState().chats.c1).toMatchObject({ queue: ['later'], draft: 'typing' });
+    expect(h.store.getState().chats.c1).toMatchObject({ queue: [expect.objectContaining({ text: 'later' })], draft: 'typing' });
   });
 
   it('text streamed before the read is not put after it, for a run started here', async () => {

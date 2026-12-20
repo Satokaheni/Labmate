@@ -5,7 +5,8 @@
 // checked. The engine keeps the pump's rules: stored events carry a seq, a run's slot is freed before its
 // close is delivered, an attach replays the turn's stored events and then drops deltas until the next
 // model call.
-import { createWorld } from './sessions.fake';
+import { runDefaults } from './helpers';
+import { createWorld, MODELS, type Chosen } from './sessions.fake';
 import { judge } from './sessions.judge';
 import { micro, type Kind } from './sessions.world';
 import { createStore } from './store';
@@ -13,7 +14,7 @@ import type { Chat } from './types';
 
 export async function trial(seed: number, kind: Kind, trace = false): Promise<{ bad: string[]; log: string[] }> {
   const world = createWorld(seed, kind, trace);
-  const { o, pick, ops, convs, accepted, bad, log, L, begin, api, running, engine, sinks, deliver, rnd } = world;
+  const { o, pick, ops, convs, accepted, bad, log, L, begin, api, running, engine, sinks, deliver, rnd, chosen } = world;
   const frames: Array<() => void> = [];
   const typedAll: string[] = [];
   const discarded = new Set<string>();
@@ -44,21 +45,44 @@ export async function trial(seed: number, kind: Kind, trace = false): Promise<{ 
     s.setDraft(c.draft ? `${c.draft} ${t}` : t);
     L(`  typed ${t} in ${JSON.stringify(s.getState().open)}`);
   };
+  /**
+   * What a message pressed now must run with, worked out from the saved settings the way the engine
+   * reads them (a model the config doesn't define is the default; a budget only for a model that takes one).
+   */
+  const settingsNow = (): Chosen => {
+    const saved = s.getState().bootstrap?.settings;
+    const model = MODELS.find((m) => m.name === saved?.model) ? saved!.model! : 'm';
+    const can = MODELS.find((m) => m.name === model)!.can_set_budget;
+    return { model, turn_budget: can ? (saved?.turn_budget ?? null) : null, mode: saved?.mode ?? 'workspace-write' };
+  };
+  const pressed_ = (text: string) => chosen.set(text, [...(chosen.get(text) ?? []), settingsNow()]);
+  const choose = () => {
+    const patch = {
+      mode: ['read-only', 'workspace-write', 'full-access'][pick(3)],
+      model: ['m', 'n', 'gone'][pick(3)],
+      turn_budget: [null, 10, 40][pick(3)],
+    };
+    L(`  settings ${JSON.stringify(patch)}`);
+    void s.saveSettings(patch);
+  };
   const submit = () => {
     const c = cur();
     if (!c.draft) return;
     const open = s.getState().open;
+    pressed_(c.draft);
     if (o.box) {
       // A box that writes every change and sends to the chat that was open when Send was pressed. A model
       // check runs in between: the draft goes on changing, and the box can't send a second time.
       if (pressed) return;
       pressed = true;
       const text = c.draft;
+      // The box reads the settings when Send is pressed and sends them with the text, as Composer does.
+      const run = runDefaults(s.getState().bootstrap);
       L(`  press send in ${JSON.stringify(open)}`);
       ops.push(() => {
         pressed = false;
         L(`  box sends to ${JSON.stringify(open)}`);
-        void s.send(text, open);
+        void s.send(text, open, run);
       });
       return;
     }
@@ -100,6 +124,8 @@ export async function trial(seed: number, kind: Kind, trace = false): Promise<{ 
       const tokens = Object.keys(s.getState().fresh);
       if (tokens.length) s.openFresh(Number(tokens[pick(tokens.length)]));
     }],
+    ['settings', choose],
+    ['settings', choose],
     ['answer', () => {
       const c = cur();
       if (c.approval) void s.answer(c.approval, 'allow_once');

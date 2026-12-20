@@ -2,6 +2,7 @@
 // stored by the app.
 import type { CallView } from '../bindings/CallView';
 import type { Facts } from '../bindings/Facts';
+import type { StartArgs } from '../bindings/StartArgs';
 
 /**
  * drafting: the model is writing the call. waiting: the reply lists it, it has not started.
@@ -62,6 +63,15 @@ export interface Approval {
   covers: string | null;
 }
 
+/** What a message runs with. Fixed when Send is pressed, and kept with the text from then on. */
+export type RunSettings = Pick<StartArgs, 'model' | 'turn_budget' | 'mode'>;
+
+/** A message waiting behind a run, with what it was sent with. */
+export interface Queued {
+  text: string;
+  run: RunSettings;
+}
+
 export interface Chat {
   id: string;
   turns: Turn[];
@@ -69,7 +79,7 @@ export interface Chat {
   approval?: Approval;
   running: boolean;
   unread: boolean;
-  queue: string[];
+  queue: Queued[];
   draft: string;
   /** The message just sent, shown until its turn starts. */
   pending: string | null;

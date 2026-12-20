@@ -152,7 +152,7 @@ describe('the chat column does not draw again while typing', () => {
     const base: Chat = { id: 'c1', turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null, retry: false, blockedReason: null };
     const { rerender } = render(<Column chat={base} />);
     expect(drawn.count).toBe(1);
-    rerender(<Column chat={{ ...base, draft: 'typing', queue: ['later'], error: 'x', retry: true, unread: true }} />);
+    rerender(<Column chat={{ ...base, draft: 'typing', queue: [{ text: 'later', run: { model: 'm', turn_budget: null, mode: 'workspace-write' } }], error: 'x', retry: true, unread: true }} />);
     expect(drawn.count).toBe(1);
     rerender(<Column chat={{ ...base, running: true }} />);
     expect(drawn.count).toBe(2);

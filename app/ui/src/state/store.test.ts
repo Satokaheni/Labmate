@@ -78,7 +78,7 @@ describe('sending in a fresh chat', () => {
     await settle();
     // The first run is going, so the second waits in the queue instead of starting a second run.
     expect(h.sends).toHaveLength(1);
-    expect(h.store.getState().chats.c9).toMatchObject({ running: true, queue: ['second'] });
+    expect(h.store.getState().chats.c9).toMatchObject({ running: true, queue: [expect.objectContaining({ text: 'second' })] });
     h.sends[0].onEvents([ev('c9', turnStarted('first'), { session: 's9' }), ev('c9', ended('done'), { session: 's9' })]);
     h.sends[0].onEvents([ev('c9', { type: 'run_closed', saved: true }, { session: 's9' })]);
     h.frames.run();
@@ -135,7 +135,8 @@ describe('sending in an open chat', () => {
   });
 
   it('sends with the settings model, mode and turn budget', async () => {
-    const h = harness({ running: [], views: { c1: viewOf('c1') }, settings: { model: 'big-model', mode: 'read-only', turn_budget: 12 } });
+    const h = harness({ running: [], views: { c1: viewOf('c1') }, settings: { model: 'big-model', mode: 'read-only', turn_budget: 12 },
+      models: [{ name: 'big-model', provider: 'openai', context_window: 1000, turn_budget: 10, can_set_budget: true }] });
     await h.store.start();
     h.store.openChat('c1');
     await settle();
@@ -287,7 +288,7 @@ describe('when a run closes', () => {
     await settle();
     expect(h.sends).toHaveLength(1);
     expect(h.sends[0].args).toMatchObject({ conversation: 'c1', goal: 'a' });
-    expect(h.store.getState().chats.c1.queue).toEqual(['b']);
+    expect(h.store.getState().chats.c1.queue.map((q) => q.text)).toEqual(['b']);
   });
 
   it('a turn that did not end done gathers the queue above the draft and sends nothing', async () => {
@@ -321,7 +322,7 @@ describe('the draft, the queue, settings and the list', () => {
     h.store.queueText('b');
     h.store.queueText('c');
     h.store.removeQueued(1);
-    expect(h.store.getState().chats.c1.queue).toEqual(['a', 'c']);
+    expect(h.store.getState().chats.c1.queue.map((q) => q.text)).toEqual(['a', 'c']);
   });
 
   it('merges a settings patch into the saved settings', async () => {

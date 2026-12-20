@@ -29,6 +29,28 @@
   white-space: nowrap;
 }
 
+.queueMode {
+  align-items: center;
+  color: var(--text-3);
+  display: inline-flex;
+  flex: none;
+  font-size: var(--text-meta);
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.queueMode[data-mode='full-access'] {
+  color: var(--warn);
+}
+
+.modeDot {
+  background: var(--warn);
+  border-radius: 50%;
+  display: inline-block;
+  height: 7px;
+  width: 7px;
+}
+
 .close {
   background: none;
   border: 0;
