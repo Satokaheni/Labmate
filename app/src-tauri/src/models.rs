@@ -12,16 +12,22 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::error::setup_message;
-use crate::settings::Settings;
+use crate::settings::{Settings, config_folder_with};
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[ts(tag = "state", rename_all = "snake_case")]
 pub enum ConfigState {
-    /// The folder has no `harness.toml`.
-    Missing { path: String },
-    /// The config does not load. The message is a plain sentence; it never quotes a file line.
-    Invalid { message: String },
+    /// The folder has no `harness.toml`. `from_env`: `LABMATE_CONFIG` chose it, which wins over
+    /// the folder picked in the app.
+    Missing { path: String, from_env: bool },
+    /// The config in `path` does not load. The message is a plain sentence; it never quotes a
+    /// file line.
+    Invalid {
+        path: String,
+        message: String,
+        from_env: bool,
+    },
     Ready {
         dir: String,
         models: Vec<ModelInfo>,
@@ -44,14 +50,25 @@ pub struct ModelInfo {
     pub can_set_budget: bool,
 }
 
+/// The state of the config folder these settings and `LABMATE_CONFIG` (`env`) pick. An empty
+/// variable is not set.
+pub fn config_state_with(env: Option<std::ffi::OsString>, s: &Settings) -> ConfigState {
+    let from_env = env.as_ref().is_some_and(|v| !v.is_empty());
+    config_state(&config_folder_with(env, s), s, from_env)
+}
+
 /// The config folder's state, given the settings (which pick the default model and mode).
-pub fn config_state(dir: &Path, s: &Settings) -> ConfigState {
+/// `from_env`: the folder was chosen by `LABMATE_CONFIG`.
+pub fn config_state(dir: &Path, s: &Settings, from_env: bool) -> ConfigState {
+    let path = dir.display().to_string();
     if !dir.join("harness.toml").is_file() {
-        return ConfigState::Missing {
-            path: dir.display().to_string(),
-        };
+        return ConfigState::Missing { path, from_env };
     }
-    let invalid = |message: String| ConfigState::Invalid { message };
+    let invalid = |message: String| ConfigState::Invalid {
+        path: path.clone(),
+        message,
+        from_env,
+    };
     let cfg = match load_harness(dir) {
         Ok(cfg) => cfg,
         Err(e) => return invalid(setup_message(&e.to_string())),
@@ -153,7 +170,7 @@ mod tests {
     }
 
     fn ready(dir: &Path, s: &Settings) -> (Vec<ModelInfo>, String, String) {
-        match config_state(dir, s) {
+        match config_state(dir, s, false) {
             ConfigState::Ready {
                 models,
                 default_model,
@@ -167,11 +184,12 @@ mod tests {
     #[test]
     fn a_folder_without_harness_toml_is_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let state = config_state(dir.path(), &Settings::default());
+        let state = config_state(dir.path(), &Settings::default(), false);
         assert_eq!(
             state,
             ConfigState::Missing {
-                path: dir.path().display().to_string()
+                path: dir.path().display().to_string(),
+                from_env: false
             }
         );
     }
@@ -256,8 +274,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         copy_shipped_config(dir.path());
         fs::remove_file(dir.path().join("prompts/cite_sources.md")).unwrap();
-        match config_state(dir.path(), &Settings::default()) {
-            ConfigState::Invalid { message } => {
+        match config_state(dir.path(), &Settings::default(), false) {
+            ConfigState::Invalid { message, .. } => {
                 assert!(message.contains("prompt_rules"), "{message}");
                 assert!(!message.contains("cite_sources.md"), "{message}");
             }
@@ -271,8 +289,8 @@ mod tests {
         copy_shipped_config(dir.path());
         let broken = "[m]\nprovider = \"openai\"\nbase_url = \"http://x/v1\"\nauth = { api_key = \"sk-SECRET-KEY\" \n";
         fs::write(dir.path().join("models.toml"), broken).unwrap();
-        match config_state(dir.path(), &Settings::default()) {
-            ConfigState::Invalid { message } => {
+        match config_state(dir.path(), &Settings::default(), false) {
+            ConfigState::Invalid { message, .. } => {
                 assert!(
                     message.starts_with("models.toml has a mistake at line 4"),
                     "{message}"
@@ -292,9 +310,11 @@ mod tests {
         copy_shipped_config(dir.path());
         fs::write(dir.path().join("models.toml"), "").unwrap();
         assert_eq!(
-            config_state(dir.path(), &Settings::default()),
+            config_state(dir.path(), &Settings::default(), false),
             ConfigState::Invalid {
-                message: "models.toml defines no models.".into()
+                path: dir.path().display().to_string(),
+                message: "models.toml defines no models.".into(),
+                from_env: false
             }
         );
     }
@@ -313,8 +333,8 @@ mod tests {
             ),
         )
         .unwrap();
-        match config_state(dir.path(), &Settings::default()) {
-            ConfigState::Invalid { message } => {
+        match config_state(dir.path(), &Settings::default(), false) {
+            ConfigState::Invalid { message, .. } => {
                 assert_eq!(
                     message,
                     "harness.toml's default_model names a model that models.toml doesn't define."
