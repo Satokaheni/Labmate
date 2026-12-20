@@ -28,6 +28,7 @@ impl Pump {
             self.take(RunEvent::Stored(stored));
         }
         self.keep_hole(hole);
+        self.resend_lost();
     }
 
     /// Feeds the stored events after `last_seq` through the mapper, in order. `lost` is true when
@@ -52,6 +53,7 @@ impl Pump {
                         self.take(RunEvent::Stored(stored));
                     }
                     self.keep_hole(hole);
+                    self.resend_lost();
                     return;
                 }
                 Err(e) => return self.owe(e),
@@ -79,6 +81,7 @@ impl Pump {
                 }
                 self.feed(&session, &timeline.events, i64::MAX);
                 self.keep_hole(hole);
+                self.resend_lost();
             }
             Err(e) => self.owe(e),
         }

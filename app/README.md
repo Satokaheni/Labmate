@@ -248,6 +248,15 @@ It opens the file read-only and takes one session from it. `--workspace-as`
 replaces the run's folder in every string. Read the result before you commit it:
 the rest of the text stays as it was.
 
+## Known limits
+
+- A search (`grep`, `glob`, `find_symbol`) that is stopped goes on inside the app until it
+  ends. Stop and quitting no longer wait for it.
+- A turn running in another process (the `labmate` command) counts as unsaved until it
+  ends: the store can't tell it from one that was cut off.
+- `nohup` doesn't protect the app from a closing terminal: the app installs its own SIGHUP
+  handler, which replaces the ignored one. Two signals within a second count as one.
+
 ## Checks
 
 `app/check.sh` runs every check, from any folder, and stops at the first failure.
