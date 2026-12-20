@@ -411,6 +411,14 @@ def test_create_dry_run_lists_four_gpus_in_order_and_calls_nothing(fake):
     assert not (fake.state / "pod.id").exists()
 
 
+def test_create_tries_only_the_gpus_named_in_the_environment(fake):
+    env = dict(fake.env, BENCH_POD_GPUS="NVIDIA A40,NVIDIA RTX A6000")
+    result = run([POD / "create_pod.sh", "--dry-run", "3"], env=env)
+    assert result.returncode == 0, result.stderr
+    assert re.findall(r'--gpu-id "([^"]+)"', result.stdout) == ["NVIDIA A40", "NVIDIA RTX A6000"]
+    assert fake.calls() == []
+
+
 def test_create_rejects_missing_hours(fake):
     result = run([POD / "create_pod.sh"], env=fake.env)
     assert result.returncode != 0

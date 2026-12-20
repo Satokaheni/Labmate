@@ -26,6 +26,8 @@ NAME=labmate-bench
 IMAGE="runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404"
 DISK_GB=120
 GPUS=("NVIDIA L40" "NVIDIA RTX A6000" "NVIDIA L40S" "NVIDIA RTX 6000 Ada Generation")
+# BENCH_POD_GPUS="NVIDIA A40,NVIDIA RTX A6000" replaces the list, so a run stays inside its quote.
+if [ -n "${BENCH_POD_GPUS:-}" ]; then IFS=, read -r -a GPUS <<< "$BENCH_POD_GPUS"; fi
 
 DRY=0
 if [ "${1:-}" = "--dry-run" ]; then DRY=1; shift; fi
