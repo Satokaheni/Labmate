@@ -932,3 +932,64 @@ def test_build_is_deleted_when_the_trial_is_interrupted(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
     assert not (trial_dir(out, "g1", 1) / "ws" / "engine" / "target").exists()
+
+
+def test_ctrl_c_during_the_delete_keeps_the_graded_row(tmp_path, monkeypatch):
+    out = tmp_path / "r"
+
+    def interrupted(ws):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "drop_builds", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_trials(harness=STUB_GOOD, goals=["g1"], trials=1, out=out)
+    assert len(load_results(out)) == 1
+
+
+def test_drop_builds_leaves_a_workspace_that_is_a_link_alone(tmp_path):
+    real = tmp_path / "real"
+    _cargo_build(real / "target")
+    ws = tmp_path / "ws"
+    ws.symlink_to(real, target_is_directory=True)
+    runner.drop_builds(ws)
+    assert (real / "target" / "CACHEDIR.TAG").exists()
+
+
+def test_drop_builds_leaves_a_trial_folder_that_is_a_link_alone(tmp_path):
+    real = tmp_path / "real"
+    _cargo_build(real / "ws" / "engine" / "target")
+    trial = tmp_path / "trial"
+    trial.symlink_to(real, target_is_directory=True)
+    runner.drop_builds(trial / "ws")
+    assert (real / "ws" / "engine" / "target" / "CACHEDIR.TAG").exists()
+
+
+def test_drop_builds_does_not_follow_a_link_inside_ws(tmp_path):
+    outside = tmp_path / "elsewhere"
+    _cargo_build(outside / "target")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "engine").symlink_to(outside, target_is_directory=True)
+    runner.drop_builds(ws)
+    assert (outside / "target" / "CACHEDIR.TAG").exists()
+
+
+def test_drop_builds_keeps_a_marked_folder_with_another_name(tmp_path):
+    ws = tmp_path / "ws"
+    _cargo_build(ws / ".cache")
+    runner.drop_builds(ws)
+    assert (ws / ".cache" / "CACHEDIR.TAG").exists()
+
+
+def test_drop_builds_reports_an_unreadable_folder_and_does_not_raise(tmp_path, capsys):
+    ws = tmp_path / "ws"
+    locked = ws / "locked"
+    locked.mkdir(parents=True)
+    locked.chmod(0o000)
+    try:
+        runner.drop_builds(ws)
+    finally:
+        locked.chmod(0o755)
+    err = capsys.readouterr().err
+    assert str(locked) in err
+    assert err.count("\n") == 1

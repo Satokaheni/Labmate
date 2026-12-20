@@ -73,7 +73,16 @@ def drop_builds(ws: Path) -> None:
     """Delete every Cargo build folder under `ws`. Symlinks are never followed or deleted, and a
     deleted build is not walked into. Never raises for a file-system error: a folder that can't be
     deleted gets one line on stderr."""
-    for root, dirs, _files in os.walk(ws):
+    try:
+        if ws.is_symlink() or ws.parent.is_symlink() or not ws.is_dir():
+            return
+    except OSError:
+        return
+
+    def report(err: OSError) -> None:
+        print(f"could not read {err.filename or ws}: {err}", file=sys.stderr)
+
+    for root, dirs, _files in os.walk(ws, onerror=report):
         for name in list(dirs):
             path = Path(root, name)
             if name != "target" or not _is_cargo_build(path):
@@ -542,11 +551,12 @@ def run_one(run: Run, goal: str, trial: int, cap_s: float, streak: int = 0) -> t
             searxng=run.searxng_url,
             goal_sets=run.cfg[goal].get("sets", []) if run.meta["harness"] == "labmate" else [],
         )
+        # The row is saved before the delete, so a slow or interrupted delete cannot lose it.
+        with (run.out / "results.jsonl").open("a") as fh:
+            fh.write(json.dumps(row) + "\n")
     finally:
         # After grading, also on a raise or Ctrl-C: the build is never needed again.
         drop_builds(trial_dir(run.out, goal, trial) / "ws")
-    with (run.out / "results.jsonl").open("a") as fh:
-        fh.write(json.dumps(row) + "\n")
     if row["status"] == "search_down":
         return row, streak
     if row["exit"] == 2:
