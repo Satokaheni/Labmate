@@ -7,7 +7,7 @@
   list-style: none;
   margin: 0 auto;
   padding: 0;
-  width: min(712px, calc(100% - 48px));
+  width: min(var(--column-width), calc(100% - 48px));
 }
 
 .queueRow {
@@ -77,7 +77,7 @@
   gap: 10px;
   margin: 0 auto;
   padding: 6px 8px 6px 12px;
-  width: min(712px, calc(100% - 48px));
+  width: min(var(--column-width), calc(100% - 48px));
 }
 
 .bannerText {
@@ -103,7 +103,7 @@
   box-shadow: var(--shadow-soft);
   margin: 0 auto;
   padding: 12px 14px 10px;
-  width: min(712px, calc(100% - 48px));
+  width: min(var(--column-width), calc(100% - 48px));
 }
 
 .kind {
