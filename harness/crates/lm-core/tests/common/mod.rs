@@ -79,7 +79,7 @@ impl FakeModel {
         self
     }
     /// Streams each reply as deltas, as a live model would: `Reasoning`, then `Text`, then one
-    /// `ToolCallStart` per tool call, all before the response returns.
+    /// `ToolCallStart` per tool call, each followed by its arguments in two `ToolCallArgs`, all before the response returns.
     pub fn with_deltas(self) -> Self {
         self.0.lock().unwrap().deltas = true;
         self
@@ -135,6 +135,15 @@ impl ModelClient for FakeModel {
                     index,
                     name: c.name.clone(),
                 });
+                // The call's arguments, in two pieces as a stream would send them.
+                let text = c.arguments.to_string();
+                let (a, b) = text.split_at(text.len() / 2);
+                for fragment in [a, b].into_iter().filter(|f| !f.is_empty()) {
+                    on_delta(Delta::ToolCallArgs {
+                        index,
+                        fragment: fragment.into(),
+                    });
+                }
             }
         }
         next.unwrap_or_else(|| Err(ModelError::Config("fake script exhausted".into())))

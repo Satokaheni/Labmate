@@ -79,7 +79,9 @@ pub struct RunResult {
     pub conversation: Option<ConversationId>,
     pub stats: RunStats,
     /// True only when the turn's history was saved to the conversation. False for a turn that
-    /// lost a race with another writer, and for a turn with no conversation.
+    /// lost a race with another writer, one the store couldn't save (a write failed), and one
+    /// with no conversation. A turn cut off before it ended is never saved either, but it has no
+    /// result to say so: its session stays `running` or `interrupted` in the store.
     pub saved: bool,
 }
 
@@ -893,6 +895,15 @@ impl Agent {
                                     deadline_hit = true;
                                     let _ = tokio::time::timeout(TOOL_GRACE, &mut fut).await;
                                     ToolOutput::err("interrupted: the run deadline passed")
+                                }
+                                // A stop gets the same grace: a tool that never looks at its
+                                // cancel (a search over a huge folder) can't hold it forever. One
+                                // that cleans up still finishes, and its output is kept.
+                                _ = child.cancelled() => {
+                                    match tokio::time::timeout(TOOL_GRACE, &mut fut).await {
+                                        Ok(out) => out,
+                                        Err(_) => ToolOutput::err("interrupted: the run was cancelled"),
+                                    }
                                 }
                             }
                         }

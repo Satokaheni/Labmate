@@ -48,8 +48,6 @@ pub struct AnswerStream {
     key: String,
     /// The string being read: a key, the answer, or a value skipped over.
     string: Str,
-    /// Scratch for the decoded text of a skipped string, which nothing reads.
-    skipped: String,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -102,11 +100,11 @@ impl AnswerStream {
                 c if c.is_whitespace() => {}
                 _ => self.state = State::Done,
             },
-            State::Key => {
-                if self.string.feed(c, &mut self.key) == Flow::End {
-                    self.state = State::Colon;
-                }
-            }
+            State::Key => match self.string.feed(c, &mut self.key) {
+                Flow::End => self.state = State::Colon,
+                Flow::Bad => self.state = State::Done,
+                Flow::Go => {}
+            },
             State::Colon => match c {
                 ':' => self.state = State::Value,
                 c if c.is_whitespace() => {}
@@ -133,7 +131,8 @@ impl AnswerStream {
             }
             State::Skip { .. } => self.skip(c),
             State::Answer => {
-                if self.string.feed(c, out) == Flow::End {
+                // A closing quote, or text that isn't JSON: either way the answer is over.
+                if self.string.feed(c, out) != Flow::Go {
                     self.state = State::Done;
                 }
             }
@@ -147,21 +146,22 @@ impl AnswerStream {
             return;
         };
         if string {
-            // The skipped text is not kept: the buffer only saves reallocating per character.
-            let flow = self.string.feed(c, &mut self.skipped);
-            self.skipped.clear();
-            if flow == Flow::End {
-                self.state = State::Skip {
-                    depth,
-                    string: false,
-                };
+            // The skipped text is decoded to be checked, and dropped.
+            match self.string.feed(c, &mut String::new()) {
+                Flow::Go => {}
+                Flow::End => {
+                    self.state = State::Skip {
+                        depth,
+                        string: false,
+                    }
+                }
+                Flow::Bad => self.state = State::Done,
             }
             return;
         }
         match c {
             '"' => {
                 self.string = Str::default();
-                self.skipped.clear();
                 self.state = State::Skip {
                     depth,
                     string: true,
@@ -187,11 +187,13 @@ impl AnswerStream {
     }
 }
 
-/// Whether the string being read has ended.
+/// Whether the string being read has ended, or the text turned out not to be JSON.
 #[derive(Debug, PartialEq, Eq)]
 enum Flow {
     Go,
     End,
+    /// The text is not valid JSON: nothing more can be read from it.
+    Bad,
 }
 
 /// Decodes the inside of one JSON string, a character at a time. A surrogate pair may be split
@@ -216,12 +218,12 @@ enum Escape {
 }
 
 impl Str {
-    /// Decodes `c` into `out`. `End` at the closing quote, or at text that is not valid JSON.
+    /// Decodes `c` into `out`. `End` at the closing quote, `Bad` at text that is not valid JSON.
     fn feed(&mut self, c: char, out: &mut String) -> Flow {
         match self.escape {
             Escape::Hex { left, value } => {
                 let Some(d) = c.to_digit(16) else {
-                    return Flow::End;
+                    return Flow::Bad;
                 };
                 let value = value * 16 + d;
                 if left > 1 {
@@ -250,7 +252,7 @@ impl Str {
                         self.escape = Escape::Hex { left: 4, value: 0 };
                         return Flow::Go;
                     }
-                    _ => return Flow::End,
+                    _ => return Flow::Bad,
                 };
                 self.flush_high(out);
                 out.push(decoded);
