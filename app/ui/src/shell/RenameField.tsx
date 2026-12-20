@@ -8,13 +8,15 @@ import { errorText } from '../state/helpers';
 interface Props {
   id: string;
   title: string;
+  /** A name the engine refused earlier for this chat: the field starts with it. */
+  initial?: string;
   onDone: () => void;
-  onError: (message: string) => void;
+  onError: (message: string, name: string) => void;
 }
 
-export function RenameField({ id, title, onDone, onError }: Props) {
+export function RenameField({ id, title, initial, onDone, onError }: Props) {
   const store = useStore();
-  const [value, setValue] = useState(title);
+  const [value, setValue] = useState(initial ?? title);
   // Set once the field is finished, so the blur that follows Enter or Esc does nothing.
   const finished = useRef(false);
   const field = useRef<HTMLInputElement>(null);
@@ -46,7 +48,7 @@ export function RenameField({ id, title, onDone, onError }: Props) {
       // Refused: the typed name stays in the field, and the reason shows with the header.
       finished.current = false;
       refused.current = name;
-      onError(errorText(e));
+      onError(errorText(e), name);
     }
   };
 

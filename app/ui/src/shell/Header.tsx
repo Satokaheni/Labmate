@@ -51,6 +51,10 @@ export function Header({ narrow, onOpenDrawer, drawerButton }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
   // An error belongs to the chat it came from, and is not shown on another.
   const [failed, setFailed] = useState<{ id: string; message: string } | null>(null);
+  // The name the engine refused for a chat: the field comes back with it, also after leaving the chat.
+  const [refused, setRefused] = useState<{ id: string; name: string } | null>(null);
+  // A rename belongs to the chat it was typed for: another chat is open, so the field is closed.
+  if (renaming !== null && renaming !== id) setRenaming(null);
   const shown = failed !== null && failed.id === id ? failed.message : null;
 
   return (
@@ -71,8 +75,15 @@ export function Header({ narrow, onOpenDrawer, drawerButton }: Props) {
               key={id}
               id={id}
               title={title}
-              onDone={() => setRenaming(null)}
-              onError={(message) => setFailed({ id, message })}
+              initial={refused?.id === id ? refused.name : undefined}
+              onDone={() => {
+                setRenaming(null);
+                setRefused(null);
+              }}
+              onError={(message, name) => {
+                setFailed({ id, message });
+                setRefused({ id, name });
+              }}
             />
           ) : null
         }

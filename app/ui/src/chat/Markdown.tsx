@@ -7,6 +7,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { CodeBlock } from './CodeBlock';
+import { guardUnclosed } from './mathScan';
 import { textOf } from '../shared/text';
 import { mathRules } from './remarkMaths';
 import { unfinishedLinks } from './unfinishedLinks';
@@ -50,7 +51,7 @@ function MarkdownBody({ text, unfinished = false, openFenceAt = null }: { text: 
           rehypePlugins={rehypePlugins}
           components={components}
         >
-          {text}
+          {unfinished ? text : guardUnclosed(text)}
         </ReactMarkdown>
       </OpenFenceAt>
     </div>

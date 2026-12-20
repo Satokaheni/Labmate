@@ -136,6 +136,25 @@ describe('a rename, input and refusal', () => {
   });
 });
 
+describe('a rename refused while leaving', () => {
+  it('does not reopen the field on the old title; the refused name comes back with the field', async () => {
+    const api = await openAlpha({ renameConversation: vi.fn(async () => Promise.reject(new Error('That name is taken.'))) });
+    fireEvent.click(screen.getByRole('button', { name: 'Chat menu' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Chat title' }), { target: { value: 'Taken' } });
+    // ⌘N (Ctrl+N here) while the field is open.
+    fireEvent.keyDown(window, { key: 'n', ctrlKey: true });
+    await waitFor(() => expect(storeOf().getState().open.kind).toBe('fresh'));
+    await waitFor(() => expect(api.renameConversation).toHaveBeenCalledWith('a', 'Taken'));
+    storeOf().openChat('a');
+    expect(await screen.findByText('That name is taken.')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: 'Chat title' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Chat menu' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect((screen.getByRole('textbox', { name: 'Chat title' }) as HTMLInputElement).value).toBe('Taken');
+  });
+});
+
 describe('the menu placement', () => {
   it('the chat menu opens below its button, not above it off the top of the window', async () => {
     await openAlpha();

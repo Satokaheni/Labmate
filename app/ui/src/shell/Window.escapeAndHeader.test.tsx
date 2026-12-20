@@ -82,9 +82,14 @@ describe('I9: an Esc that closes a field, a drawer or a dialog does not stop a l
   it('Esc in the open delete dialog does not stop the run', async () => {
     const api = fakeApi({ list: [info('a', { title: 'Alpha', workspace: '/w' })] });
     await openAlpha(api);
+    // The dialog is open first (Delete is off while a run is going); the run starts under it.
     fireEvent.click(screen.getByRole('button', { name: 'Chat menu' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
     expect(document.querySelector('dialog[open]')).not.toBeNull();
+    await act(async () => {
+      void storeOf().send('go on');
+    });
+    await waitFor(() => expect(storeOf().getState().chats.a.running).toBe(true));
     fireEvent.keyDown(window, { key: 'Escape' });
     fireEvent.keyDown(window, { key: 'Escape' });
     await frame();

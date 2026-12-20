@@ -20,6 +20,10 @@ const TEXT: [string, string][] = [
   ['\\[TODO: rename user_id\\]', '[TODO: rename user_id]'],
   ['\\[see file_name.py\\]', '[see file_name.py]'],
   ['\\[TODO fix this\\]', '[TODO fix this]'],
+  ['\\[user_id\\]', '[user_id]'],
+  ['\\[x86_64\\]', '[x86_64]'],
+  ['\\[C++\\]', '[C++]'],
+  ['\\[<name>\\]', '[<name>]'],
 ];
 
 describe('brackets that are not maths keep their brackets', () => {
@@ -57,4 +61,16 @@ describe('formulas with words in their subscripts are maths', () => {
       expect(shown(`So \\[ ${f} \\] holds.`)).toMatch(/^<p>So ⟦/);
     });
   }
+});
+
+describe('an unclosed \\[ in a finished answer', () => {
+  it('leaves what follows it drawn as what it is', () => {
+    const out = shown('\\[ not closed\n\n- one\n- two\n\n> quoted');
+    expect(out).toContain('<ul>');
+    expect(out).toContain('<blockquote>');
+  });
+  it('also when the list follows on the next line', () => {
+    const out = shown('\\[ not closed\n- one\n- two');
+    expect(out).toContain('<li>');
+  });
 });

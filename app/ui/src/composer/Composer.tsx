@@ -108,6 +108,9 @@ export function Composer() {
   // and when the approval card goes. The rule is in shared/focusBox.ts.
   useEffect(() => {
     focusBox();
+    // What was open for the chat that was left (the + menu, the file picker) closes with it.
+    setPlusOpen(false);
+    closePicker();
   }, [key]);
   const hadCard = useRef(false);
   useEffect(() => {

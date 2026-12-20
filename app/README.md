@@ -59,6 +59,8 @@ Choose a folder to work in, type a goal and press Enter. A chat keeps its folder
 
 - **A message sent during a run waits in a queue.** It goes when the run ends
   `done`. After any other ending it returns to the input box.
+- **Drafts and queued messages are not kept over a quit.** What was typed in a
+  box, and what waits in a queue, is gone when the app closes.
 - **Quitting during a run stops it,** and gives it up to 5 seconds to save.
   Closing the window and ⌘Q ask first. Dock > Quit and logging out don't.
   A signal (`kill`, Ctrl-C in the terminal that started the app, SIGHUP) stops the

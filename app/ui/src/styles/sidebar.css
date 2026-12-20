@@ -14,12 +14,14 @@
   display: flex;
   gap: 6px;
   justify-content: space-between;
-  padding: 2px 0 8px;
+  /* The brand has no padding below it, so the toggle and the name centre on the same line. */
+  padding: 2px 0 18px;
 }
 
 .sidebar[data-rail="true"] .sidebar-head {
   flex-direction: column;
   gap: 10px;
+  padding-bottom: 8px;
   padding-top: 4px;
 }
 
@@ -316,12 +318,6 @@
   background: var(--accent);
   opacity: 0.5;
   outline: none;
-}
-
-/* Fix round 1: the toggle lines up with the name beside it; a long folder name ends in an ellipsis. */
-.sidebar-head .icon-button {
-  position: relative;
-  top: 3px;
 }
 
 .group-label {
