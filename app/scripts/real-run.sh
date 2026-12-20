@@ -4,18 +4,26 @@
 # with default_model = "claude-code-haiku", a temp store, and a temp HOME for the first-launch check.
 # It prints the exact `open` commands and writes the numbered steps, with what should be seen at each.
 #
+# The real run (Step 2) uses the owner's real HOME, so the app may write its own settings.json there.
+# Preparation copies that file, with its hash, or notes that there is none, and takes a listing of
+# ~/.labmate. --clean puts the copy back and checks its hash (or moves away the file the run made),
+# and compares the listing. If any check fails, everything is kept and the script says where.
+#
 # Usage: app/scripts/real-run.sh [--app path/to/Labmate.app] [--dry-run] [--clean]
 #   --dry-run  print what it would create and the commands; create nothing
-#   --clean    remove the scratch folder (only if this script made it)
+#   --clean    undo the owner-data side and remove the scratch folder (only if this script made it)
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP_DIR="$(cd "$HERE/.." && pwd)"
 REPO="$(cd "$APP_DIR/.." && pwd)"
-DIR="${TMPDIR:-/tmp}"
-DIR="${DIR%/}/labmate-real-run"
+TMP_ROOT="${TMPDIR:-/tmp}"
+DIR="${TMP_ROOT%/}/labmate-real-run"
 MARK="$DIR/.labmate-real-run"
 APP="$APP_DIR/src-tauri/target/release/bundle/macos/Labmate.app"
+SETTINGS_DIR="$HOME/Library/Application Support/dev.labmate.app"
+SETTINGS="$SETTINGS_DIR/settings.json"
+LABMATE_HOME="$HOME/.labmate"
 DRY=0
 CLEAN=0
 while [ $# -gt 0 ]; do
@@ -29,13 +37,58 @@ while [ $# -gt 0 ]; do
 done
 APP="${APP%/}"
 
+# shellcheck source=lib-measure.sh
+. "$HERE/lib-measure.sh"
+hash_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+
 if [ "$CLEAN" = 1 ]; then
-  if [ -f "$MARK" ]; then
+  [ -f "$MARK" ] || { echo "nothing to clean: $DIR was not made by this script" >&2; exit 1; }
+  problems=0
+  state="$(cat "$DIR/owner-settings.state" 2>/dev/null)"
+  if [ "$state" = present ]; then
+    want="$(cat "$DIR/owner-settings.sha256")"
+    if [ -e "$SETTINGS" ] && [ "$(hash_of "$SETTINGS")" != "$want" ]; then
+      mv "$SETTINGS" "$DIR/app-written-settings.json"
+      echo "the run changed settings.json; its version is moved into $DIR, removed with it"
+    fi
+    if [ ! -e "$SETTINGS" ]; then
+      cp -p "$DIR/owner-settings.json" "$SETTINGS"
+    fi
+    if [ "$(hash_of "$SETTINGS")" = "$want" ]; then
+      echo "settings.json put back; hash matches"
+    else
+      echo "settings.json hash does NOT match the copy taken at preparation" >&2
+      problems=1
+    fi
+  elif [ "$state" = absent ]; then
+    if [ -e "$SETTINGS" ]; then
+      mv "$SETTINGS" "$DIR/app-written-settings.json"
+      echo "there was no settings.json before the run; the one the run made is moved into $DIR, removed with it"
+    fi
+    if [ -e "$SETTINGS" ]; then
+      echo "settings.json still exists after the move" >&2
+      problems=1
+    else
+      echo "no settings.json, as before the run"
+    fi
+  else
+    echo "no record of the settings state in $DIR; not touching settings.json" >&2
+    problems=1
+  fi
+  listing "$LABMATE_HOME" > "$DIR/owner-labmate-after.txt"
+  if cmp -s "$DIR/owner-labmate-before.txt" "$DIR/owner-labmate-after.txt"; then
+    echo "~/.labmate: listing unchanged"
+  else
+    echo "~/.labmate: listing CHANGED (diff below)" >&2
+    diff "$DIR/owner-labmate-before.txt" "$DIR/owner-labmate-after.txt" >&2
+    problems=1
+  fi
+  if [ "$problems" = 0 ]; then
     rm -rf "$DIR"
     echo "removed $DIR"
     exit 0
   fi
-  echo "nothing to clean: $DIR was not made by this script" >&2
+  echo "a check failed: everything is kept in $DIR (copy of settings: $DIR/owner-settings.json)" >&2
   exit 1
 fi
 
@@ -48,6 +101,8 @@ if [ "$DRY" = 1 ]; then
   echo "  config/     a copy of $CONFIG_SRC with default_model = \"claude-code-haiku\""
   echo "  store/      the temp event store for the real run"
   echo "  home/       an empty HOME for the first-launch check"
+  echo "  owner-settings.*  a copy of $SETTINGS with its hash, or a note that there is none"
+  echo "  owner-labmate-before.txt  a listing of $LABMATE_HOME"
   echo "  STEPS.md    the numbered steps"
   echo "App: $APP"
   exit 0
@@ -65,6 +120,18 @@ fi
 rm -rf "$DIR"
 mkdir -p "$DIR/workspace" "$DIR/store" "$DIR/home"
 : > "$MARK"
+
+# The owner's own state, taken before the real run: settings.json (copied, not moved) and ~/.labmate.
+listing "$LABMATE_HOME" > "$DIR/owner-labmate-before.txt"
+if [ -e "$SETTINGS" ]; then
+  cp -p "$SETTINGS" "$DIR/owner-settings.json"
+  hash_of "$SETTINGS" > "$DIR/owner-settings.sha256"
+  echo present > "$DIR/owner-settings.state"
+  echo "settings.json copied with its hash ($(cat "$DIR/owner-settings.sha256"))"
+else
+  echo absent > "$DIR/owner-settings.state"
+  echo "no settings.json at $SETTINGS; the run's own file, if any, is removed in --clean"
+fi
 
 cat > "$DIR/workspace/stats.py" <<'PY'
 def mean(values):
@@ -99,8 +166,9 @@ GOAL2='Read every file in the workspace and summarise each one at length, in det
 cat > "$DIR/STEPS.md" <<STEPS_END
 # The real run (scratch folder: $DIR)
 
-Everything below uses temp folders; the owner's ~/.labmate is not touched. Close other apps first,
-and check the load with \`uptime\`.
+Everything below uses temp folders, except Step 2, which uses your real HOME so the app's own
+settings.json lives in the usual place. ~/.labmate is not touched by the run. Close other apps
+first, and check the load with \`uptime\`.
 
 Step 0. Check the model's CLI and the shell.
   - In Terminal: \`command -v claude\` should print a path (the headless CLI for claude-code-haiku).
@@ -114,7 +182,7 @@ Step 1. First launch, with an empty HOME (the setup screen).
     The model list then shows claude-code-haiku.
   - Quit with ⌘Q. Expected: a settings.json under "$DIR/home/Library/Application Support/dev.labmate.app/".
 
-Step 2. The real run.
+Step 2. The real run (your real HOME: choosing a folder or a theme writes the app's settings.json).
   - Run:
     open -n --env LABMATE_CONFIG="$DIR/config" --env LABMATE_STORE="$DIR/store/events.db" "$APP"
   - Expected: the window opens on a new chat, not a replay. Choose the folder "$DIR/workspace".
@@ -141,9 +209,11 @@ Step 6. Copy, paste, undo, select all.
   - In the message box type a line, press ⌘A, ⌘C, then ⌘V twice, then ⌘Z.
   - Then the same from the Edit menu. Expected: each does what it says, from the menu and from the keys.
 
-Step 7. Appearance.
-  - Set the Mac to Dark (System Settings > Appearance). Expected: the sidebar keeps the light
-    look the spec gives it on a dark Mac. Describe what you see.
+Step 7. The app's light and dark choice, against the Mac's.
+  - With the Mac on Dark, choose Light in the app. Expected: the sidebar looks light too. Its
+    see-through background follows the app's choice, not the Mac's.
+  - Then with the Mac on Light, choose Dark in the app. Expected: the sidebar looks dark too.
+  - Set the Mac back to what it was. Describe what you see each time.
 
 Step 8. Links.
   - In a chat, a web link opens in the default browser, and the window stays on the app.
@@ -154,7 +224,7 @@ Step 9. Quit with the page focused.
 
 Afterwards: remove the scratch folder with
     $HERE/real-run.sh --clean
-and confirm that ~/.labmate is unchanged.
+It puts your settings.json back (checked by hash) and checks ~/.labmate, and prints both results.
 STEPS_END
 
 echo "Prepared $DIR"

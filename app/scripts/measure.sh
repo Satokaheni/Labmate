@@ -9,8 +9,8 @@
 #
 # The owner's data is checked, not trusted: a listing of ~/.labmate and of the app's settings
 # folder is taken before and after, and the app's settings.json is moved aside for the runs and
-# put back after (checked by hash), as decided in dispatch-10 (decision 1). Only the app this script
-# starts is quit.
+# put back after (checked by hash), as decided in dispatch-10 (decision 1). Only processes this
+# script started, and that are still the bundle's binary, are ever signalled.
 set -u
 LOAD_LIMIT=8
 RUN_TIMEOUT_S=300
@@ -23,6 +23,9 @@ REPO="$(cd "$APP_DIR/.." && pwd)"
 CONFIG_SRC="$REPO/harness/config"
 SETTINGS_DIR="$HOME/Library/Application Support/dev.labmate.app"
 SETTINGS="$SETTINGS_DIR/settings.json"
+
+# shellcheck source=lib-measure.sh
+. "$HERE/lib-measure.sh"
 
 BUNDLE=""
 BUSY=0
@@ -41,14 +44,6 @@ BIN="$BUNDLE/Contents/MacOS/labmate-app"
 
 load1() { uptime | sed -E 's/.*averages?: //' | awk '{print $1}'; }
 too_busy() { awk -v l="$1" 'BEGIN { exit !(l > '"$LOAD_LIMIT"') }'; }
-# A listing of a folder, sorted, with name, size and mtime: enough to see any change to its files.
-listing() {
-  if [ -e "$1" ]; then
-    find "$1" -exec stat -f '%N|%z|%m' {} + 2>/dev/null | sort
-  else
-    echo "absent: $1"
-  fi
-}
 
 if [ "$DRY" = 0 ]; then
   [ -x "$BIN" ] || { echo "no built app at $BUNDLE (expected $BIN). Build it: npm run tauri build -- --bundles app" >&2; exit 1; }
@@ -72,7 +67,6 @@ if too_busy "$LOAD_NOW"; then
 fi
 BUSY_TAG="busy=$BUSY"
 
-TMP=""
 if [ "$DRY" = 1 ]; then
   echo
   echo "DRY RUN: nothing is started or moved. The steps for $BUNDLE:"
@@ -81,7 +75,9 @@ if [ "$DRY" = 1 ]; then
   echo "  3. a temp config (copy of $CONFIG_SRC) and temp store"
   echo "  4. per run: open -n --env LABMATE_REPLAY=<spec>&meter=1 --env LABMATE_CONFIG=<temp> --env LABMATE_STORE=<temp> --env LABMATE_METER_OUT=<temp file> $BUNDLE"
   echo "     gate x$RUNS_GATE: stream&rate=100&history=30 ; info x1: stream&rate=100&history=$RUN_HISTORY_INFO ; launch x5: stream&rate=100&history=30"
-  echo "  5. quit each app it started, put settings.json back, compare the listings"
+  echo "     each run ends with its pid removed from the list of started pids; only pids that are still $BIN are signalled"
+  echo "  5. after the five launches: median launch time (process start to first frame) and median login-shell share"
+  echo "  6. quit each app it started, put settings.json back, compare the listings"
   exit 0
 fi
 
@@ -91,12 +87,11 @@ cp -R "$CONFIG_SRC" "$TMP/config"
 STARTED=()
 MOVED=0
 OWNER_SETTINGS="$TMP/owner-settings.json"
+LAUNCHES=()
+SHELLS=()
 
 restore() {
-  local p
-  for p in "${STARTED[@]:-}"; do
-    [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -TERM "$p" 2>/dev/null
-  done
+  started_terminate "$BIN"
   if [ "$MOVED" = 1 ]; then
     # The app may have written its own settings.json during the runs: keep that copy in the temp folder.
     if [ -e "$SETTINGS" ]; then mv "$SETTINGS" "$TMP/app-written-settings.json"; fi
@@ -140,7 +135,7 @@ if [ -e "$SETTINGS" ]; then
   echo "settings.json moved aside for the runs"
 fi
 
-# The app's pid, from the processes started since `before`. Only that pid is ever quit.
+# The new pid of the app this run started: a pid that was not running before, and is the bundle's binary.
 new_pid() {
   local before="$1" p
   for p in $(pgrep -f "$BIN" 2>/dev/null); do
@@ -149,7 +144,7 @@ new_pid() {
 }
 
 one_run() {
-  local label="$1" spec="$2" out="$TMP/out/$label.json" before pid i load_before load_after verdict env_ok
+  local label="$1" spec="$2" out="$TMP/out/$label.json" before pid i load_before load_after verdict env_ok launch shell
   before="$(pgrep -f "$BIN" 2>/dev/null | tr '\n' ' ')"
   load_before="$(load1)"
   open -n \
@@ -169,20 +164,29 @@ one_run() {
   env_ok="$(ps -Eww -o command= -p "$pid" | tr ' ' '\n' | grep -c '^TERM=' || true)"
   for i in $(seq 1 $((RUN_TIMEOUT_S * 2))); do
     [ -s "$out" ] && break
-    kill -0 "$pid" 2>/dev/null || break
+    pid_is_bundle "$pid" "$BIN" || break
     sleep 0.5
   done
   if [ ! -s "$out" ]; then
     echo "run=$label: no measurement written (see the app's log)" >&2
   fi
-  kill -TERM "$pid" 2>/dev/null
-  for i in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  signal_bundle_pid TERM "$pid" "$BIN"
+  for i in $(seq 1 30); do pid_is_bundle "$pid" "$BIN" || break; sleep 0.5; done
+  # The run is over: its pid is no longer ours to signal, even if the same number comes back later.
+  started_forget "$pid"
   load_after="$(load1)"
   if [ -s "$out" ]; then
     verdict="$(node --experimental-strip-types "$HERE/meter-verdict.mjs" "$out" 2>>"$TMP/verdict-err.log")"
   else
     verdict="pass=FAIL reason=\"no measurement\""
   fi
+  launch="$(printf '%s\n' "$verdict" | sed -n 's/.* launch_ms=\([-0-9.]*\).*/\1/p')"
+  shell="$(printf '%s\n' "$verdict" | sed -n 's/.* shell_ms=\([-0-9.]*\).*/\1/p')"
+  case "$label" in launch-*)
+    [ -n "$launch" ] && LAUNCHES+=("$launch")
+    [ -n "$shell" ] && SHELLS+=("$shell")
+    ;;
+  esac
   echo "run=$label load_before=$load_before load_after=$load_after $BUSY_TAG term_in_env=$env_ok $verdict"
 }
 
@@ -195,3 +199,5 @@ one_run "info-h$RUN_HISTORY_INFO" "stream&rate=100&history=$RUN_HISTORY_INFO" ||
 for i in 1 2 3 4 5; do
   one_run "launch-$i" "stream&rate=100&history=30" || true
 done
+median_or_na() { if [ "$#" -eq 0 ]; then echo n/a; else printf '%s\n' "$@" | median; fi; }
+echo "launch time, process start to first frame, median of ${#LAUNCHES[@]} launches: $(median_or_na "${LAUNCHES[@]+"${LAUNCHES[@]}"}") ms; login-shell share (env_fixed) median: $(median_or_na "${SHELLS[@]+"${SHELLS[@]}"}") ms; values: ${LAUNCHES[*]+${LAUNCHES[*]}}"
