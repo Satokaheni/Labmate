@@ -4,6 +4,7 @@ import { memo } from 'react';
 import type { Approval, Turn } from '../state/types';
 import { Answer } from './Answer';
 import { EndLine, NoEnd } from './EndLine';
+import { TextBoundary } from './TextBoundary';
 import { RunningLine } from './RunningLine';
 import { StepView } from './StepView';
 import { UserBubble } from './UserBubble';
@@ -41,7 +42,9 @@ function TurnViewImpl({ turn, running, approval }: Props) {
         )
       : (
           <div data-row="answer" className={styles.answer}>
-            <Answer text={turn.answer} streaming={running} />
+            <TextBoundary raw={turn.answer} ended={!running}>
+              <Answer text={turn.answer} streaming={running} />
+            </TextBoundary>
           </div>
         )
     : null;

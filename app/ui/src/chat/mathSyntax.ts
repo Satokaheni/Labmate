@@ -3,66 +3,15 @@
 // is read as Markdown:
 //   $…$     Pandoc's rule: no space after the opening dollar, none before the closing one, no digit after it.
 //   \(…\)   always maths, within one paragraph.
-//   \[…\]   display maths over several lines, in lists and quotes too; text when it holds only a number
-//           or ordinary words (`\[1\]`, `\[TODO: rename user_id\]`).
+//   \[…\]   display maths over several lines, in lists and quotes too; text when it reads as notes or
+//           references, not maths (`\[1\]`, `\[TODO: rename user_id\]`; see isProse).
 //   $$…$$   on a line of its own is display maths (remark-math keeps the `$$` block over lines).
 // The shape follows micromark-extension-math: tokens in `text` and `flow`, a lazy-line check per line.
-// Types are the few parts of micromark these constructs touch.
+// Types and codes: mathTypes.ts.
 
-type Code = number | null;
-type State = (code: Code) => State | undefined;
-interface Token {
-  type: string;
-}
-interface Effects {
-  enter(type: string): Token;
-  exit(type: string): Token;
-  consume(code: Code): void;
-  attempt(construct: Construct, ok: State, nok: State): State;
-}
-interface Context {
-  events: [string, Token][];
-  interrupt?: boolean;
-  parser: { lazy: Record<number, boolean> };
-  now(): { line: number };
-}
-interface Construct {
-  name: string;
-  tokenize: (this: Context, effects: Effects, ok: State, nok: State) => State;
-  previous?: (this: Context, code: Code) => boolean;
-  concrete?: boolean;
-  partial?: boolean;
-}
-
-const DOLLAR = 36;
-const BACKSLASH = 92;
-const LPAREN = 40;
-const RPAREN = 41;
-const LBRACKET = 91;
-const RBRACKET = 93;
-
-// Token names, read again by the tree half in remarkMaths.ts.
-export const TEXT = 'labMathText';
-export const FLOW = 'labMathFlow';
-export const VALUE = 'labMathValue';
-export const NEWLINE = 'labMathNewline';
-const MARK = 'labMathMark';
-
-const isEol = (c: Code) => c !== null && c < -2;
-const isSpace = (c: Code) => c === 32 || c === -2 || c === -1;
-const isDigit = (c: Code) => c !== null && c >= 48 && c <= 57;
-const chr = (c: Code) => (c === null || c === -1 ? '' : isEol(c) ? '\n' : c === -2 ? '\t' : String.fromCharCode(c));
-
-/**
- * Whether the inside of `\[…\]` is prose: only a number, or two or more ordinary words (three letters
- * or more, outside LaTeX commands and their braces). `\[1\]` and `\[TODO: rename user_id\]` are text.
- */
-export function isProse(inside: string): boolean {
-  const t = inside.trim();
-  if (/^\d+([.,]\d+)?$/.test(t)) return true;
-  const words = t.replace(/\\[A-Za-z]+(\{[^{}]*\})*/g, ' ').match(/[A-Za-z]{3,}/g) ?? [];
-  return words.length >= 2;
-}
+import { isExhausted, isProse, setExhausted } from './mathScan';
+import type { Code, Construct, State, Token } from './mathTypes';
+import { BACKSLASH, DOLLAR, FLOW, LBRACKET, LPAREN, MARK, NEWLINE, RBRACKET, RPAREN, TEXT, VALUE, chr, isDigit, isEol, isSpace } from './mathTypes';
 
 /** `$…$` inside a paragraph. */
 const dollarText: Construct = {
@@ -87,8 +36,29 @@ const dollarText: Construct = {
       effects.enter(VALUE);
       return body(code);
     }
+    // A line break is a token of its own, never inside a value: the parser needs it so.
+    function lineBreak(code: Code) {
+      effects.exit(VALUE);
+      effects.enter(NEWLINE);
+      effects.consume(code);
+      effects.exit(NEWLINE);
+      last = code;
+      return reopen;
+    }
+    function reopen(code: Code): State | undefined {
+      if (code === null) return nok(code);
+      if (isEol(code)) {
+        effects.enter(NEWLINE);
+        effects.consume(code);
+        effects.exit(NEWLINE);
+        return reopen;
+      }
+      effects.enter(VALUE);
+      return body(code);
+    }
     function body(code: Code): State | undefined {
       if (code === null) return nok(code);
+      if (isEol(code)) return lineBreak(code);
       if (code === DOLLAR) {
         // Pandoc: a dollar inside that cannot close ends the try, so `$2 … $n$` leaves `$n$` for later.
         if (isSpace(last) || isEol(last)) return nok(code);
@@ -103,6 +73,7 @@ const dollarText: Construct = {
     }
     function escaped(code: Code) {
       if (code === null) return nok(code);
+      if (isEol(code)) return lineBreak(code);
       effects.consume(code);
       last = code;
       return body;
@@ -121,11 +92,18 @@ function backslashText(name: string, open: number, close: number, prose: boolean
   return {
     name,
     tokenize(effects, ok, nok) {
+      const self = this;
       let source = '';
       let mark: Token;
       return start;
 
+      // Reaching the end of the text means there is no closing mark after this one.
+      function noClose(code: Code) {
+        setExhausted(self, name);
+        return nok(code);
+      }
       function start(code: Code) {
+        if (isExhausted(self, name)) return nok(code);
         effects.enter(TEXT);
         effects.enter(MARK);
         effects.consume(code);
@@ -138,7 +116,14 @@ function backslashText(name: string, open: number, close: number, prose: boolean
         return between;
       }
       function between(code: Code): State | undefined {
-        if (code === null) return nok(code);
+        if (code === null) return noClose(code);
+        if (isEol(code)) {
+          effects.enter(NEWLINE);
+          effects.consume(code);
+          effects.exit(NEWLINE);
+          source += '\n';
+          return between;
+        }
         if (code === BACKSLASH) {
           mark = effects.enter(MARK);
           effects.consume(code);
@@ -148,8 +133,8 @@ function backslashText(name: string, open: number, close: number, prose: boolean
         return value(code);
       }
       function value(code: Code): State | undefined {
-        if (code === null) return nok(code);
-        if (code === BACKSLASH) {
+        if (code === null) return noClose(code);
+        if (code === BACKSLASH || isEol(code)) {
           effects.exit(VALUE);
           return between(code);
         }
@@ -159,13 +144,19 @@ function backslashText(name: string, open: number, close: number, prose: boolean
       }
       // After a backslash: the closing mark, or an escaped character that stays in the formula.
       function pair(code: Code) {
-        if (code === null) return nok(code);
+        if (code === null) return noClose(code);
         if (code === close) {
           if (source.trim() === '' || (prose && isProse(source))) return nok(code);
           effects.consume(code);
           return done;
         }
         mark.type = VALUE;
+        // A backslash at the end of a line stays in the formula; the break is its own token.
+        if (isEol(code)) {
+          effects.exit(VALUE);
+          source += '\\';
+          return between(code);
+        }
         effects.consume(code);
         source += `\\${chr(code)}`;
         effects.exit(VALUE);
@@ -206,6 +197,7 @@ function flowMath(name: string, dollars: boolean): Construct {
       return start;
 
       function start(code: Code) {
+        if (isExhausted(self, name)) return nok(code);
         effects.enter(FLOW);
         effects.enter(MARK);
         effects.consume(code);
@@ -229,7 +221,10 @@ function flowMath(name: string, dollars: boolean): Construct {
         return between(code);
       }
       function between(code: Code): State | undefined {
-        if (code === null) return nok(code);
+        if (code === null) {
+          if (!dollars) setExhausted(self, name);
+          return nok(code);
+        }
         if (isEol(code)) {
           if (dollars || !lineHasText) return nok(code);
           // Asked only whether it ends a paragraph: the lines to come are not known yet.
@@ -332,3 +327,5 @@ export const mathSyntax = {
     [DOLLAR]: dollarText,
   },
 };
+
+export { FLOW, NEWLINE, TEXT, VALUE };

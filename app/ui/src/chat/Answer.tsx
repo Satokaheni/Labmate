@@ -49,6 +49,7 @@ function Tail({ text }: { text: string }) {
       <>
         {math.before.trim() !== '' && <Markdown text={math.before} unfinished />}
         <div className={styles.openMath}>{math.source}</div>
+        {math.after.trim() !== '' && <Tail text={math.after} />}
       </>
     );
   }

@@ -53,8 +53,24 @@ export const ROWS: [string, string, string][] = [
   // nothing inside a formula is Markdown
   ['stars in $…$', '$a*b*c$', '<p>⟦a*b*c⟧</p>'],
   ['stars in \\(…\\)', '\\(a *b* c\\)', '<p>⟦a *b* c⟧</p>'],
-  ['stars in \\[…\\]', '\\[ a *b* c \\]', '⟦D:a *b* c⟧'],
+  ['stars in \\[…\\]', '\\[ a + *b* c \\]', '⟦D:a + *b* c⟧'],
   ['stars in $$…$$', '$$a*b*c$$', '⟦D:a*b*c⟧'],
   // code is never touched
   ['maths marks in inline code', '`\\(x\\)` and `$a$` and `$$b$$`', '<p><code>\\(x\\)</code> and <code>$a$</code> and <code>$$b$$</code></p>'],
+];
+
+/** Lists that follow their intro line, or are spread out by blank lines: split and drawn the same as the whole text. */
+export const LIST_TEXTS: [string, string][] = [
+  ['intro line, then a loose list with a fence', 'Here are the steps:\n1. First:\n\n   ```bash\n   ls -la\n   ```\n\n2. Second one\n\nDone **now**.'],
+  ['the same, fence four spaces in', 'Here are the steps:\n1. First:\n\n    ```bash\n    ls -la\n    ```\n\n2. Second one\n\nDone **now**.'],
+  ['intro paragraph, list four spaces in', 'Steps:\n\n1. First:\n\n    ```bash\n    ls -la\n    ```\n\n2. Second one\n\nDone **now**.'],
+  ['intro line, loose bullets', 'What I found:\n- one thing\n\n- another thing\n\n- a third\n\nThat is **all**.'],
+  ['bold headings with lists', '**Setup**\n- one\n- two\n\n**Run**\n- three\n\n- four\n\nEnd.'],
+  ['loose list, then text, then bullets', 'Steps:\n\n1. a\n\n2. b\n\nOrdinary text.\n\n- x\n- y\n\nMore.'],
+  ['fence on the marker line', '1. ```bash\n   ls\n   ```\n\n2. next\n\nText **bold**.\n\n```py\nx = 1\n```\n\nEnd.'],
+  ['nested loose list', '- a\n\n  - b\n\n    more\n\n- c\n\nText.'],
+  ['two kinds of list', '1. a\n\n- b\n\n2. c\n\nEnd.'],
+  ['list, then code at the margin', '1. Do this:\n\n```bash\nls\n```\n\n2. Then this.\n\nEnd.'],
+  ['numbers after a list', '1. a\n\n2020 was good.\n\nEnd.'],
+  ['a list that is only a number so far, then more', 'Steps:\n\n1. one\n\n2. two\n\n3. three\n\nDone.'],
 ];

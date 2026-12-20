@@ -5,7 +5,7 @@ import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fixture } from '../state/testing';
 import { Answer } from './Answer';
-import { ROWS } from './maths.fixtures';
+import { LIST_TEXTS, ROWS } from './maths.fixtures';
 import { flat, withApi } from './testing';
 
 afterEach(cleanup);
@@ -106,6 +106,7 @@ describe('every maths text of the review tables, one character at a time', () =>
     ['the stream fixture', streamAnswer && streamAnswer.event.type === 'ended' ? streamAnswer.event.answer : ''],
     ['the mixed text', MIXED],
     ...ROWS.map(([name, md]): [string, string] => [name, md]),
+    ...LIST_TEXTS,
     ['a list with a code block', '1. Run it:\n\n   ```python\n   x = 1\n   y = 2\n   ```\n\n2. Then check it.'],
     ['a list with formulas', '1. Set \\(n\\) first.\n2. Then\n   \\[\n   x = \\frac{1}{n}\n   \\]\n3. Done, with **$5** spent.'],
   ];
