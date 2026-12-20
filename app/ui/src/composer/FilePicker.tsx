@@ -88,7 +88,7 @@ export const FilePicker = forwardRef<PickerHandle, FilePickerProps>(function Fil
 
   if (!open) return null;
   return (
-    <Menu anchor={anchor ?? null} label="Files" role="listbox" focusFirst={false} align={align} onClose={onClose}>
+    <Menu anchor={anchor ?? null} label="Files" role="listbox" focusFirst={false} align={align} cap={320} onClose={onClose}>
       {failed !== null && <p className={styles.note}>{failed}</p>}
       {failed === null && !loading && results.length === 0 && <p className={styles.note}>No matching files</p>}
       {results.map((path, i) => (

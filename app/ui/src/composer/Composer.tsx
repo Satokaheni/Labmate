@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { runDefaults } from '../state/helpers';
-import { useBootstrap, useChat, useChatList, useOpenChat } from '../state/hooks';
+import { useBootstrap, useChat, useChatList, useOpenChat, useSettingsError } from '../state/hooks';
+import { errorText } from '../state/helpers';
 import type { Chat } from '../state/types';
 import { ApprovalCard } from './ApprovalCard';
 import { approvalKey } from './approvalKey';
@@ -60,8 +61,12 @@ export function Composer() {
   const workspace = open.kind === 'chat' ? (listed?.workspace ?? '') : (fresh?.workspace ?? '');
   const blocked = open.kind === 'chat' ? (chat?.blockedReason ?? (listed && !listed.workspace_exists ? BLOCKED_NOTE : null)) : null;
   const folderLocked = open.kind === 'chat' || (fresh?.pending ?? null) !== null;
-  const noModel = defaults.model === '';
-  const canSend = (open.kind === 'chat' ? blocked === null : workspace !== '') && !noModel;
+  // Nothing is claimed about the model or the folder before the start is done.
+  const setup = boot?.config ?? null;
+  const ready = setup?.state === 'ready';
+  const noModel = ready && defaults.model === '';
+  const canSend = ready && (open.kind === 'chat' ? blocked === null : workspace !== '') && !noModel;
+  const settingsError = useSettingsError();
   const key = keyOf(open);
   const draftText = chat?.draft ?? fresh?.draft ?? '';
   const running = chat?.running ?? false;
@@ -91,6 +96,8 @@ export function Composer() {
   const lastCheck = useRef(0);
   const [picker, setPicker] = useState<Picker | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [settingsShut, setSettingsShut] = useState<string | null>(null);
   const { checks, checkOne, checkAll } = useModelChecks();
   const live = useRef({ running, store });
   useEffect(() => {
@@ -133,7 +140,7 @@ export function Composer() {
     if (!el || !picker) return;
     const caret = el.selectionStart;
     // The caret moved before the "@": the word is no longer the one the picker was opened for.
-    if (caret < picker.start || el.value[picker.start] !== '@') {
+    if (caret <= picker.start || el.value[picker.start] !== '@') {
       setPicker(null);
       return;
     }
@@ -153,16 +160,24 @@ export function Composer() {
     const el = draft.textRef.current;
     if (!el) return;
     const at = el.selectionStart;
-    el.setRangeText('@', at, at, 'end');
+    // A space comes first, unless the caret is at the start or after a space: "in@file" is not a mention.
+    const before = el.value.slice(0, at);
+    const lead = before === '' || /\s$/.test(before) ? '' : ' ';
+    el.setRangeText(`${lead}@`, at, at, 'end');
     draft.commit();
-    setPicker({ query: '', start: at });
+    setPicker({ query: '', start: at + lead.length });
     el.focus();
   };
 
   const chooseFolder = async () => {
     setPlusOpen(false);
-    const path = await api.chooseFolder();
-    if (path) store.setWorkspace(path);
+    try {
+      const path = await api.chooseFolder();
+      if (path) store.setWorkspace(path);
+    } catch (e) {
+      setFolderError(errorText(e));
+    }
+    focusBox();
   };
 
   const search = useCallback((query: string) => api.searchFiles(workspace, query), [api, workspace]);
@@ -179,7 +194,12 @@ export function Composer() {
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // An input method's keys are its own: nothing here, not even the picker, may use them.
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    // A held Enter sends nothing and adds no blank line; held arrows reach the picker.
+    if (e.repeat && e.key === 'Enter') {
+      e.preventDefault();
+      return;
+    }
     const el = e.currentTarget;
     if (picker && pickerRef.current?.key(e)) return;
     if (recallKey({ key: e.key, isComposing: false }, el.value) && lastGoal !== '') {
@@ -195,13 +215,21 @@ export function Composer() {
 
   // A notice belongs to the chat it was made for; a store error shows on its own chat too.
   const noticeHere = notice !== null && notice.key === key ? notice : null;
+  const settingsMessage = settingsError !== null && settingsError !== settingsShut ? settingsError : null;
+  const setupMessage = setup?.state === 'invalid' ? setup.message : null;
   const banner = noticeHere
     ? { message: noticeHere.message, onRetry: () => void submit(), onClose: () => setNotice(null) }
     : storeError !== null
       ? { message: storeError, onRetry: storeRetry ? () => void submit() : undefined, onClose: () => store.dismissError() }
-      : blocked
-        ? { message: blocked, onRetry: undefined, onClose: undefined }
-        : null;
+      : settingsMessage !== null
+        ? { message: settingsMessage, onRetry: undefined, onClose: () => setSettingsShut(settingsMessage) }
+        : folderError !== null
+          ? { message: folderError, onRetry: undefined, onClose: () => setFolderError(null) }
+          : blocked
+            ? { message: blocked, onRetry: undefined, onClose: undefined }
+            : setupMessage !== null
+              ? { message: setupMessage, onRetry: undefined, onClose: undefined }
+              : null;
 
   const openModels = () => {
     lastCheck.current = Date.now();
@@ -221,7 +249,7 @@ export function Composer() {
         />
       )}
       <div ref={cardRef} className={styles.card} hidden={approval !== undefined}>
-        {!canSend && open.kind === 'fresh' && workspace === '' && (
+        {ready && !canSend && open.kind === 'fresh' && workspace === '' && (
           <button type="button" className={styles.folder} onClick={() => void chooseFolder()}>
             Choose a folder to work in
           </button>
@@ -266,17 +294,16 @@ export function Composer() {
               ■
             </button>
           )}
-          {(!running || draft.hasText) && (
-            <button
-              type="button"
-              className={styles.send}
-              aria-label="Send"
-              disabled={!draft.hasText || checking || (!running && !canSend)}
-              onClick={() => void submit()}
-            >
-              ↑
-            </button>
-          )}
+          {/* Send keeps its place during a run, so a second click never lands on Stop. */}
+          <button
+            type="button"
+            className={styles.send}
+            aria-label="Send"
+            disabled={!draft.hasText || checking || (!running && !canSend)}
+            onClick={() => void submit()}
+          >
+            ↑
+          </button>
         </div>
       </div>
       <Meters lastCall={lastCall} contextWindow={lastWindow} />

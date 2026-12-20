@@ -103,10 +103,12 @@
   font-size: var(--text-code);
   line-height: var(--leading-code);
   margin: 0;
+  /* The limit is on the text, not the padding: 4px above, and whole lines plus half a line. */
+  box-sizing: content-box;
   max-height: min(calc(12.5 * var(--leading-code)), calc(round(down, 24vh, var(--leading-code)) + var(--leading-code) / 2));
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: 4px 8px;
+  padding: 4px 8px 0;
   white-space: pre-wrap;
 }
 
@@ -176,7 +178,8 @@
 }
 
 .stop {
-  align-self: flex-start;
+  align-self: center;
+  margin: 0 auto 0 0;
   background: none;
   border: 0;
   color: var(--text-3);

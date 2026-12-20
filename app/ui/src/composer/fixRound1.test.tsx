@@ -76,11 +76,18 @@ describe('fix round 1: the card shows what it is', () => {
     expect(screen.getByRole('button', { name: /Always allow/ }).className).not.toContain('buttonPrimary');
   });
 
-  it('says how many lines there are when the command is longer than 12', async () => {
+  it('says how many lines there are when the box really scrolls', async () => {
+    // jsdom has no layout: the box is measured as scrolling.
+    const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    const ch = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 });
     const { send } = await live();
     const command = Array.from({ length: 14 }, (_, i) => `echo ${i + 1}`).join('\n');
     await send(ask2('k1', command));
     expect(screen.getByText('14 lines, scroll to read them all')).toBeTruthy();
+    if (sh) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', sh);
+    if (ch) Object.defineProperty(HTMLElement.prototype, 'clientHeight', ch);
   });
 
   it('shows the warning line when the command has hidden characters', async () => {
@@ -128,10 +135,10 @@ describe('fix round 1: keys and the picker', () => {
     type(el, 'read it');
     fireEvent.click(screen.getByRole('button', { name: 'Add to message' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Mention a file' }));
-    expect(el.value).toBe('read it@');
+    expect(el.value).toBe('read it @');
     const option = await screen.findByRole('option', { name: 'notes/my plan.md' });
     fireEvent.click(option);
-    expect(el.value).toBe('read it@"notes/my plan.md" ');
+    expect(el.value).toBe('read it @"notes/my plan.md" ');
   });
 
   it('a stopped picker leaves no doubled text when the caret moved before the @', async () => {

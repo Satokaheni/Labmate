@@ -5,12 +5,15 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { moveFocus } from './menuFocus';
 import styles from './composer.module.css';
 
-/** Time of the last press on the page; a close that follows one closed by an outside click. */
-let lastPointerAt = 0;
+/**
+ * Whether the last thing the user did on the page was a press outside every menu. A key press after
+ * it (Esc, a letter) means the close was not an outside click.
+ */
+let pressedOutside = false;
 if (typeof document !== 'undefined') {
-  document.addEventListener('pointerdown', () => (lastPointerAt = Date.now()), true);
+  document.addEventListener('pointerdown', (e) => (pressedOutside = !(e.target instanceof Element && e.target.closest('[popover]'))), true);
+  document.addEventListener('keydown', () => (pressedOutside = false), true);
 }
-const OUTSIDE_MS = 150;
 
 /** Room kept between a menu and the window's edges. */
 const EDGE = 8;
@@ -47,10 +50,12 @@ interface MenuProps {
   onClose: () => void;
   /** Where focus goes after a close that was not an outside click. */
   returnFocus?: () => void;
+  /** The most the menu may be tall, in pixels, however much room there is. */
+  cap?: number;
   children: ReactNode;
 }
 
-export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 'right', onClose, returnFocus, children }: MenuProps) {
+export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 'right', onClose, returnFocus, cap, children }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [placed] = useState(() => placeAbove(anchor, align));
   const callbacks = useRef({ onClose, returnFocus });
@@ -75,7 +80,8 @@ export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 
     if (!el) return;
     const onToggle = (e: Event) => {
       if ((e as Event & { newState?: string }).newState !== 'closed') return;
-      const outside = Date.now() - lastPointerAt < OUTSIDE_MS;
+      const outside = pressedOutside;
+      pressedOutside = false;
       callbacks.current.onClose();
       if (!outside) callbacks.current.returnFocus?.();
     };
@@ -102,7 +108,7 @@ export function Menu({ anchor, label, role = 'menu', focusFirst = true, align = 
       role={role}
       aria-label={label}
       className={styles.menu}
-      style={{ bottom: placed.bottom, left: placed.left, right: placed.right, maxHeight: placed.maxHeight }}
+      style={{ bottom: placed.bottom, left: placed.left, right: placed.right, maxHeight: cap ? Math.min(cap, placed.maxHeight) : placed.maxHeight }}
       onKeyDown={onKeyDown}
     >
       {children}

@@ -3,7 +3,7 @@
 // something else cannot approve a command. After a click all three are off until the answer is
 // recorded. What is shown is drawn with hidden characters as marks; the answer still carries the
 // original command.
-import { useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AnswerChoice } from '../bindings/AnswerChoice';
 import type { Approval } from '../state/types';
 import { coversText, toolTitle } from './labels';
@@ -29,6 +29,24 @@ export function ApprovalCard({ approval, onAnswer, onStop }: ApprovalCardProps) 
   const scope = visibleText(coversText(approval.tool, approval.covers));
   const hidden = command.changed || folder.changed || scope.changed;
   const lines = approval.command.split('\n').length;
+  // The note shows whenever the box really scrolls, so a cut is never mistaken for the whole command.
+  const commandRef = useRef<HTMLPreElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  const measure = () => {
+    const el = commandRef.current;
+    setScrolls(el !== null && el.scrollHeight > el.clientHeight + 1);
+  };
+  // Measured after every render, and again on the next frame, since the layout can settle after mount.
+  useLayoutEffect(measure);
+  useEffect(() => {
+    const frame = requestAnimationFrame(measure);
+    window.addEventListener('resize', measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', measure);
+    };
+  });
+  const scrollNote = lines > 1 ? `${lines} lines, scroll to read them all` : 'Scroll to read it all';
 
   const answer = async (choice: AnswerChoice) => {
     if (busy || Date.now() - shownAt < GUARD_MS) return;
@@ -48,15 +66,18 @@ export function ApprovalCard({ approval, onAnswer, onStop }: ApprovalCardProps) 
         Waiting for your approval
       </p>
       <p className={styles.kind}>{toolTitle(approval.tool)}</p>
-      <pre id="approval-command" data-testid="command" className={styles.command}>
+      <pre ref={commandRef} id="approval-command" data-testid="command" className={styles.command}>
         {command.text}
       </pre>
-      {lines > SHOWN_LINES && <p className={styles.hint}>{`${lines} lines, scroll to read them all`}</p>}
+      {scrolls && <p className={styles.hint}>{scrollNote}</p>}
       <p className={styles.folderLine}>
         in <bdi className={styles.isolated}>{folder.text}</bdi>
       </p>
       {hidden && <p className={styles.warnLine}>This command has hidden characters.</p>}
       <div className={styles.answers}>
+        <button type="button" className={styles.stop} onClick={onStop}>
+          Stop the run
+        </button>
         <button type="button" className={styles.button} disabled={busy} onClick={() => answer('reject')}>
           Reject
         </button>
@@ -70,9 +91,6 @@ export function ApprovalCard({ approval, onAnswer, onStop }: ApprovalCardProps) 
           </span>
         </button>
       </div>
-      <button type="button" className={styles.stop} onClick={onStop}>
-        Stop the run
-      </button>
     </div>
   );
 }

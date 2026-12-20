@@ -1,6 +1,19 @@
-// Draws invisible and direction-changing characters as marks, so the approval card shows the
-// command that will run, not one a right-to-left override or a zero-width space makes it look like.
-const HIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFF9-\uFFFB]/g;
+// Draws characters a reader cannot see as marks, so the approval card shows the command that will
+// run. The classes are Unicode's: control, format, the line and paragraph separators, the default
+// ignorable characters (tags, variation selectors, joiners, fillers), every space but the plain
+// one, and the Braille blank. Tab and line feed are left as they are, as are letters and emoji.
+const HIDDEN = new RegExp(
+  [
+    '[\\p{Cc}--[\\t\\n]]',
+    '\\p{Cf}',
+    '\\p{Zl}',
+    '\\p{Zp}',
+    '\\p{Default_Ignorable_Code_Point}',
+    '[\\p{Zs}--[ ]]',
+    '\\u2800',
+  ].join('|'),
+  'gv',
+);
 
 export function visibleText(s: string): { text: string; changed: boolean } {
   let changed = false;
