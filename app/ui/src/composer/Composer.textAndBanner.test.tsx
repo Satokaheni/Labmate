@@ -3,16 +3,13 @@ import './popoverShim';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiProvider } from '../api/context';
-import { StoreProvider, useStore } from '../state/context';
-import type { Store } from '../state/store';
+import { StoreProvider } from '../state/context';
 import { Composer } from './Composer';
 import { boot, fakeApi, info, type MockedApi } from './fakeApi';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
-let store: Store;
-function Grab() { store = useStore(); return null; }
 async function mount(api: MockedApi) {
-  render(<ApiProvider api={api}><StoreProvider><Grab /><Composer /></StoreProvider></ApiProvider>);
+  render(<ApiProvider api={api}><StoreProvider><Composer /></StoreProvider></ApiProvider>);
   await act(async () => {});
   return (await screen.findByRole('textbox', { name: 'Message Labmate' })) as HTMLTextAreaElement;
 }

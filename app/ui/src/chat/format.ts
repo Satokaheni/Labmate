@@ -7,7 +7,9 @@ const EXCERPT_CHARS = 120;
  * and line breaks are left out, and a cut falls between words.
  */
 export function thinkExcerpt(text: string, live: boolean): string {
-  const flat = text.replace(/`/g, '').replace(/\s+/g, ' ').trim();
+  // Only the part that can show is cleaned: a long reasoning is not scanned on every frame.
+  const part = live ? text.slice(-EXCERPT_CHARS * 4) : text.slice(0, EXCERPT_CHARS * 4);
+  const flat = part.replace(/`/g, '').replace(/\s+/g, ' ').trim();
   if (flat.length <= EXCERPT_CHARS) return flat;
   if (live) {
     const tail = flat.slice(-EXCERPT_CHARS);

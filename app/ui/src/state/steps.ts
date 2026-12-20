@@ -59,7 +59,9 @@ function replyTurn(t: Turn, e: Extract<Event, { type: 'model_reply' }>): Turn {
   // A summary call's text is the condensed history, not a reply to the user.
   if (e.summary) return t;
   let steps = dropStreamed(t.steps);
-  if (e.reasoning) steps = [...steps, { kind: 'think', text: e.reasoning, ms: e.elapsed_ms, live: false }];
+  // The call's time is the reasoning's only when nothing else came with it: an answer is most of the time otherwise.
+  const reasoningOnly = !e.text && !e.answer;
+  if (e.reasoning) steps = [...steps, { kind: 'think', text: e.reasoning, ms: reasoningOnly ? e.elapsed_ms : undefined, live: false }];
   if (e.text) steps = [...steps, { kind: 'text', text: e.text, live: false }];
   for (const call of e.calls) {
     if (call.name === FINISH) continue;

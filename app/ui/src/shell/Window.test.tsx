@@ -24,7 +24,7 @@ describe('a window once set up stays up', () => {
     render(<App api={api} />);
     await screen.findByText('Alpha');
     await storeOf().reloadConfig();
-    expect(await screen.findByText('models.toml has a mistake at line 4.')).toBeTruthy();
+    expect(await screen.findByText(/^models.toml has a mistake at line 4\. The file is in /)).toBeTruthy();
     expect(screen.getByRole('complementary', { name: 'Sidebar' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: "Couldn't read its config" })).toBeNull();
     expect(screen.queryByRole('heading', { name: "Labmate couldn't read its config" })).toBeNull();

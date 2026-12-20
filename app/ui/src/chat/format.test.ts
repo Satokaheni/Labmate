@@ -84,3 +84,13 @@ describe('thinkExcerpt', () => {
     expect(e).not.toMatch(/[`\n]/);
   });
 });
+
+describe('thinkExcerpt on very long reasoning', () => {
+  it('gives the same line as before from the start or the end of a huge text', () => {
+    const big = `${'start words '.repeat(5)}${'filler '.repeat(50000)}the last words`;
+    expect(thinkExcerpt(big, false).startsWith('start words start words')).toBe(true);
+    expect(thinkExcerpt(big, false).length).toBeLessThanOrEqual(120);
+    expect(thinkExcerpt(big, true).endsWith('the last words')).toBe(true);
+    expect(thinkExcerpt(big, true).length).toBeLessThanOrEqual(120);
+  });
+});

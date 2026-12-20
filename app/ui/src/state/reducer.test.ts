@@ -72,7 +72,8 @@ describe('streamed steps and the reply that replaces them', () => {
 
     const done = apply(live, [stored(reply({ reasoning: 'ab', text: 'x', elapsed_ms: 2500 }), 2)]);
     expect(turnOf(done).steps).toEqual([
-      { kind: 'think', text: 'ab', ms: 2500, live: false },
+      // The reply also holds text, so its 2.5 s is not the reasoning's alone: no time on the row.
+      { kind: 'think', text: 'ab', live: false },
       { kind: 'text', text: 'x', live: false },
     ]);
   });
