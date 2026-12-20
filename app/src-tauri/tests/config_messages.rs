@@ -485,8 +485,8 @@ async fn check_rows(key: &str, failures: &mut Vec<String>) {
 
 /// The text the screen shows for a row: the bootstrap message, or the start's refusal.
 async fn text_on_screen(r: &Row, ws: &Path, out: &Path, config: &Path) -> Option<String> {
-    match config_state(config, &Settings::default()) {
-        ConfigState::Invalid { message } => return Some(message),
+    match config_state(config, &Settings::default(), false) {
+        ConfigState::Invalid { message, .. } => return Some(message),
         _ if r.shown == Shown::Bootstrap => return None,
         _ => {}
     }
@@ -849,8 +849,8 @@ async fn probe(work: Vec<(&'static str, Case)>) -> Vec<String> {
         std::fs::write(config.join("harness.toml"), &c.harness).unwrap();
         std::fs::write(config.join("models.toml"), &c.models).unwrap();
         let mut shown = Vec::new();
-        match config_state(&config, &Settings::default()) {
-            ConfigState::Invalid { message } => shown.push(message),
+        match config_state(&config, &Settings::default(), false) {
+            ConfigState::Invalid { message, .. } => shown.push(message),
             // Only a config the bootstrap check passes can fail later, on a send. A run that does
             // start is stopped at once.
             _ => {
