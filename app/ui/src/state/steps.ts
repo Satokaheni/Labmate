@@ -121,6 +121,9 @@ export function budgetNote(reason: string): string {
   return reason;
 }
 
+/** The guard rows that say refused or sent back. */
+const isRefusal = (action: string) => action === 'refuse' || action === 'block' || action === 'deny';
+
 function endTurn(t: Turn, e: Extract<Event, { type: 'ended' }>): Turn {
   let steps = settleCalls(dropStreamed(t.steps));
   const last = findLast(steps, (s) => s.kind === 'text');
@@ -136,8 +139,10 @@ function endTurn(t: Turn, e: Extract<Event, { type: 'ended' }>): Turn {
     end: {
       status: e.status,
       elapsedS: e.elapsed_s,
-      toolCalls: e.tool_calls,
-      guardRefusals: e.guard_refusals,
+      // The end line counts what the rows show: the harness's number includes the `finish` call, which
+      // is the answer, and counts refusals the guard rows say in words.
+      toolCalls: Math.max(0, e.tool_calls - (t.finishCalls ?? 0)),
+      guardRefusals: steps.filter((s) => s.kind === 'guard' && isRefusal(s.action)).length,
       tokens: e.tokens,
     },
   };
@@ -160,7 +165,7 @@ export function turnStep(t: Turn, e: Event): Turn {
       if (e.name === FINISH) return { ...t, answering: true };
       return { ...t, steps: [...t.steps, draftRow(e.index, e.name)] };
     case 'tool_started': {
-      if (e.call.name === FINISH) return t;
+      if (e.call.name === FINISH) return { ...t, finishCalls: (t.finishCalls ?? 0) + 1 };
       const row: Step = { kind: 'tool', id: e.id, call: e.call, state: 'running' };
       if (!hasTool(t.steps, e.id)) return { ...t, steps: [...t.steps, row] };
       // The first row still waiting with this id is the one that starts: a repeated id has one row each.

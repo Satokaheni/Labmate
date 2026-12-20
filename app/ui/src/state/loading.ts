@@ -8,6 +8,7 @@ import { afterRunClosed } from './queue';
 import { apply } from './reducer';
 import { emptyChat, type Queued } from './types';
 import { settleChat } from './steps';
+import { withUnsaved } from './unsaved';
 
 export interface Loading {
   applyEvents(id: string, envelopes: UiEnvelope[]): void;
@@ -52,7 +53,8 @@ export function createLoading(core: Core, sendQueued: (id: string, item: Queued)
       chat = { ...chat, unread: chat.unread || !open };
       // Only the latest turn, with nothing newer pending, ends the run; an older close moves nothing.
       if (!chat.running) {
-        const step = afterRunClosed(chat, turn?.end?.status);
+        // A turn the model has no memory of counts as any ending but `done`: what is queued behind it goes back to the draft.
+        const step = afterRunClosed(chat, turn?.saved === false ? undefined : turn?.end?.status);
         chat = { ...chat, queue: step.queue, draft: step.draft };
         next = step.send;
         // The run is over: an attach to it is not kept, so a later reload does not attach to the next run by mistake.
@@ -127,6 +129,7 @@ export function createLoading(core: Core, sendQueued: (id: string, item: Queued)
         const before = core.state().chats[id];
         const waitingLine = before && !before.running ? before.pending : null;
         applyEvents(id, view.events, waitingLine);
+        core.patchChat(id, (c) => withUnsaved(c, view));
         if (m.ownRun) m.streamHold = true;
         const waiting = m.buffer ?? [];
         m.loaded = true;

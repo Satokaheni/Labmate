@@ -4,22 +4,10 @@ import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { FolderGroup } from './order';
 import { ChevronDown } from 'lucide-react';
 import { ChatRow } from './ChatItem';
-import { useSelected } from '../state/hooks';
+import { StateMark } from './StateMark';
+import { useLiveState } from './useLiveState';
 
 const SHOWN = 5;
-
-/** The most telling state among these chats: running beats unread, and neither is null. */
-function useLiveState(ids: string[]): 'running' | 'unread' | null {
-  return useSelected((s) => {
-    let unread = false;
-    for (const id of ids) {
-      const c = s.chats[id];
-      if (c?.running) return 'running';
-      if (c?.unread) unread = true;
-    }
-    return unread ? 'unread' : null;
-  });
-}
 
 interface Props {
   group: FolderGroup;
@@ -51,8 +39,7 @@ export function ChatGroup({ group, expanded, searching, openId, onToggle, onOpen
       <button type="button" className="group-head" aria-expanded={expanded} disabled={searching} title={group.folder} onClick={onToggle}>
         <ChevronDown size={12} aria-hidden="true" />
         <span className="group-label">{group.label}</span>
-        {!expanded && live === 'running' && <span role="status" aria-label="Running" className="spinner" />}
-        {!expanded && live === 'unread' && <span role="img" aria-label="Unread" className="unread-dot" />}
+        {!expanded && <StateMark state={live} />}
       </button>
       {expanded &&
         shown.map((c) => <ChatRow key={c.id} info={c} current={c.id === openId} onOpen={onOpen} />)}

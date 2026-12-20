@@ -2,7 +2,7 @@
 // errors and unread marks) are left out, so typing in the box never draws the chat again.
 import type { Chat } from '../state/types';
 
-const NOT_DRAWN = new Set<keyof Chat>(['draft', 'queue', 'error', 'retry', 'unread']);
+const NOT_DRAWN = new Set<keyof Chat>(['draft', 'queue', 'error', 'retry', 'unread', 'errorUnseen']);
 
 export function sameColumn(a: Chat, b: Chat): boolean {
   const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof Chat)[]);

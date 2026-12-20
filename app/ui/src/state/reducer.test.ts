@@ -217,7 +217,8 @@ describe('ended', () => {
     ]);
     expect(turnOf(chat).answer).toBe('Done.');
     expect(turnOf(chat).steps.filter((s) => s.kind === 'text')).toEqual([]);
-    expect(turnOf(chat).end).toEqual({ status: 'done', elapsedS: 3.5, toolCalls: 4, guardRefusals: 1, tokens: 900 });
+    expect(turnOf(chat).end).toEqual({ status: 'done', elapsedS: 3.5, toolCalls: 4, guardRefusals: 0, tokens: 900 });
+    // The engine's number for refusals is not used: no row here says refused, so none is counted.
   });
 
   it('keeps a last text step that says something else', () => {

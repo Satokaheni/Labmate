@@ -40,13 +40,13 @@ describe('end lines', () => {
   it('reads the done line from a finished run', () => {
     const { container } = renderTurn(chatOf(envelopes(fixture('clean').map((e) => e.event))));
     const end = container.querySelector('[data-row="end"]') as HTMLElement;
-    expect(textOf(end)).toBe('Done in 30s · 7 tool calls · 17.9k tokens');
+    expect(textOf(end)).toBe('Done in 30s · 6 tool calls · 17.9k tokens');
   });
 
   it('counts guard refusals only when there were some', () => {
     const { container } = renderTurn(chatOf(envelopes(fixture('guard').map((e) => e.event))));
     const end = container.querySelector('[data-row="end"]') as HTMLElement;
-    expect(textOf(end)).toBe('Done in 31s · 13 tool calls · 1 guard refusal · 31.7k tokens');
+    expect(textOf(end)).toBe('Done in 31s · 11 tool calls · 1 guard refusal · 31.7k tokens');
   });
 
   it('says tool call in the singular for one', () => {

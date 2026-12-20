@@ -1,21 +1,20 @@
-// One chat's row in the sidebar. `ChatRow` reads the chat's running and unread state from the store.
+// One chat's row in the sidebar. `ChatRow` reads the chat's state from the store.
 import type { ConversationInfo } from '../bindings/ConversationInfo';
-import { useChat } from '../state/hooks';
+import { StateMark } from './StateMark';
+import { useLiveState, type LiveState } from './useLiveState';
 
 interface ItemProps {
   title: string;
   current: boolean;
-  running: boolean;
-  unread: boolean;
+  state: LiveState | null;
   onOpen: () => void;
 }
 
-export function ChatItem({ title, current, running, unread, onOpen }: ItemProps) {
+export function ChatItem({ title, current, state, onOpen }: ItemProps) {
   return (
     <button type="button" data-row="chat" className="chat-item" aria-current={current ? 'page' : undefined} title={title} onClick={onOpen}>
       <span className="chat-title">{title || 'New chat'}</span>
-      {running && <span role="status" aria-label="Running" className="spinner" />}
-      {unread && !running && <span role="img" aria-label="Unread" className="unread-dot" />}
+      <StateMark state={state} />
     </button>
   );
 }
@@ -27,13 +26,12 @@ interface RowProps {
 }
 
 export function ChatRow({ info, current, onOpen }: RowProps) {
-  const chat = useChat(info.id);
+  const state = useLiveState([info.id]);
   return (
     <ChatItem
       title={info.title}
       current={current}
-      running={chat?.running === true}
-      unread={chat?.unread === true}
+      state={state}
       onOpen={() => onOpen(info.id)}
     />
   );

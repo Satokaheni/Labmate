@@ -45,6 +45,8 @@ export interface Turn {
   model: string;
   steps: Step[];
   answer: string;
+  /** `finish` calls the turn started. They are the answer, never a row, but the harness counts them as tool calls. */
+  finishCalls?: number;
   /** A `finish` call is streaming its answer. */
   answering: boolean;
   end?: End;
@@ -79,6 +81,8 @@ export interface Chat {
   approval?: Approval;
   running: boolean;
   unread: boolean;
+  /** An error was set while the user was in another chat, and they haven't opened this one since. */
+  errorUnseen: boolean;
   queue: Queued[];
   draft: string;
   /** The message just sent, shown until its turn starts. */
@@ -92,5 +96,5 @@ export interface Chat {
 }
 
 export function emptyChat(id: string): Chat {
-  return { id, turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null, retry: false, blockedReason: null };
+  return { id, turns: [], running: false, unread: false, errorUnseen: false, queue: [], draft: '', pending: null, error: null, retry: false, blockedReason: null };
 }

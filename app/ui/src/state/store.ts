@@ -3,13 +3,13 @@
 // Loading lives in `loading.ts`, sends in `sending.ts`; this file is the state and the actions the
 // view calls.
 import type { Api } from '../api/types';
-import type { Settings } from '../bindings/Settings';
 import { createBatcher } from './batcher';
 import { type Core, type Item, type Meta, newMeta } from './core';
 import { errorText, runDefaults } from './helpers';
 import { createLoading } from './loading';
 import type { FreshChat, OpenChat, Store, StoreOptions, StoreState } from './model';
 import { createSending } from './sending';
+import { createSettingsSaver } from './settingsSaver';
 import { emptyChat, type Chat, type RunSettings } from './types';
 
 export type { FreshChat, OpenChat, Store, StoreOptions, StoreState } from './model';
@@ -34,15 +34,14 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
   // Chats whose delete the engine has not answered yet: they cannot be opened, and nothing is typed into them.
   const deleting = new Set<string>();
   let startPromise: Promise<void> | null = null;
-  let latestSettings: Settings | null = null;
-  let desiredSettings: Settings | null = null;
-  let savingSettings: Promise<void> | null = null;
 
   const openNow = (): OpenChat => state.open;
   const setState = (next: StoreState) => {
     state = next;
     listeners.forEach((l) => l());
   };
+  const settings = createSettingsSaver(api, () => state, setState);
+  const saveSettings = settings.save;
 
   /**
    * Moves to `next`. The fresh chat being left goes if it is empty; one with a draft, a send in
@@ -70,7 +69,12 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     set: setState,
     patchChat(id, change) {
       if (gone.has(id)) return;
-      setState({ ...state, chats: { ...state.chats, [id]: change(state.chats[id] ?? emptyChat(id)) } });
+      const before = state.chats[id] ?? emptyChat(id);
+      let next = change(before);
+      // An error that comes while the user is elsewhere is marked, so the sidebar can say so.
+      const here = state.open.kind === 'chat' && state.open.id === id;
+      if (next.error !== null && next.error !== before.error && !here) next = { ...next, errorUnseen: true };
+      setState({ ...state, chats: { ...state.chats, [id]: next } });
     },
     patchFresh(token, change) {
       const f = state.fresh[token];
@@ -153,40 +157,12 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     }
   }
 
-  // One save at a time. Settings changed while one is in flight go out after it, as one save.
-  // A save that fails is reported, and a newer change still goes out.
-  async function drainSettings(): Promise<void> {
-    try {
-      while (desiredSettings) {
-        const next = desiredSettings;
-        desiredSettings = null;
-        try {
-          const boot = await api.saveSettings(next);
-          if (!desiredSettings) setState({ ...state, bootstrap: boot, settingsError: null });
-        } catch (e) {
-          setState({ ...state, settingsError: errorText(e) });
-        }
-      }
-    } finally {
-      savingSettings = null;
-    }
-  }
-
   /** The chat a send is meant for: a fresh chat that has become a chat is followed to it, and one that is gone keeps the text in a new one. */
   function target(to: OpenChat): OpenChat | null {
     if (to.kind === 'fresh' && state.fresh[to.token]) return to;
     const id = to.kind === 'chat' ? to.id : adopted.get(to.token);
     // A chat deleted meanwhile is treated like a fresh chat that is gone. One whose delete is still in flight is not: a refused delete would leave the text in two places.
     return id !== undefined && !gone.has(id) ? { kind: 'chat', id } : null;
-  }
-
-  function saveSettings(patch: Partial<Settings>): Promise<void> {
-    const base = latestSettings ?? state.bootstrap?.settings;
-    if (!base) return Promise.resolve();
-    latestSettings = { ...base, ...patch };
-    desiredSettings = latestSettings;
-    savingSettings ??= drainSettings();
-    return savingSettings;
   }
 
   function setWorkspace(folder: string) {
@@ -221,7 +197,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       // A chat that was deleted is not opened: there is nothing to open, and typing into it would be lost.
       if (gone.has(id) || deleting.has(id)) return;
       const chat: Chat | undefined = state.chats[id];
-      const unread = chat ? { ...chat, unread: false } : undefined;
+      const unread = chat ? { ...chat, unread: false, errorUnseen: false } : undefined;
       if (chat?.turns.some((t) => t.incomplete)) {
         // A chat that could not be read is read again from scratch, not patched over.
         // Only the turns and the card are read again: the draft and the queue are the user's, and stay.
@@ -234,7 +210,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     },
     newChat(workspace) {
       // The folder chosen last counts even while its save is still going.
-      const ws = workspace ?? latestSettings?.workspace ?? state.bootstrap?.settings.workspace ?? '';
+      const ws = workspace ?? settings.latest()?.workspace ?? state.bootstrap?.settings.workspace ?? '';
       // An empty fresh chat for this folder is that chat: a second one is not added.
       const existing = Object.values(state.fresh).find((f) => f.workspace === ws && isEmpty(f));
       if (existing) navigate({ kind: 'fresh', token: existing.token });
@@ -275,6 +251,10 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     },
     dismissFolderError() {
       setState({ ...state, folderError: null });
+    },
+    failSend(to, message) {
+      if (to.kind === 'fresh') core.patchFresh(to.token, (f) => ({ ...f, error: message, retry: true }));
+      else core.patchChat(to.id, (c) => ({ ...c, error: message, retry: true }));
     },
     dismissError() {
       if (state.open.kind === 'fresh') core.patchFresh(state.open.token, (f) => ({ ...f, error: null, retry: false }));

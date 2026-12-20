@@ -5,6 +5,9 @@ import { PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
 import { Mark } from '../shell/Mark';
 import { useStore } from '../state/context';
 import { useChatList, useOpenChat } from '../state/hooks';
+import { focusBoxSoon } from '../shared/focusBox';
+import { StateMark } from './StateMark';
+import { useLiveState } from './useLiveState';
 import { ChatGroup } from './ChatGroup';
 import { NotSent } from './NotSent';
 import { Resizer } from './Resizer';
@@ -30,13 +33,17 @@ export interface SidebarProps {
 export function Sidebar({ collapsed, narrow, width, onToggleCollapsed, onWidth, onPick }: SidebarProps) {
   const store = useStore();
   const list = useChatList();
+  const live = useLiveState(null);
   const open = useOpenChat();
   const [query, setQuery] = useState('');
   const [folded, setFolded] = useState<string[]>(readFolded);
   const foldedSet = useMemo(() => new Set(folded), [folded]);
   const searching = query.trim() !== '';
 
-  const newChat = () => store.newChat(newChatFolder(store.getState()) || undefined);
+  const newChat = () => {
+    store.newChat(newChatFolder(store.getState()) || undefined);
+    focusBoxSoon();
+  };
   useNewChatShortcut(newChat);
 
   const groups = useMemo(() => groupChats(searching ? filterChats(list, query) : list), [list, query, searching]);
@@ -52,6 +59,7 @@ export function Sidebar({ collapsed, narrow, width, onToggleCollapsed, onWidth, 
   const openRow = (id: string) => {
     store.openChat(id);
     onPick();
+    focusBoxSoon();
   };
 
   return (
@@ -60,6 +68,7 @@ export function Sidebar({ collapsed, narrow, width, onToggleCollapsed, onWidth, 
         <div className="brand">
           <Mark size={20} />
           {!collapsed && <span>Labmate</span>}
+          {collapsed && <StateMark state={live} />}
         </div>
         {!narrow && (
           <button

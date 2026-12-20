@@ -62,6 +62,8 @@ export interface Store {
   /** Opens the folder dialog; the folder goes to the open fresh chat. A failure is in `folderError`. Never rejects. */
   chooseFolder(): Promise<void>;
   dismissFolderError(): void;
+  /** A send that could not go (the model did not answer): the error, with Retry, on the chat it was sent from. */
+  failSend(to: OpenChat, message: string): void;
   /** Clears the open chat's error. */
   dismissError(): void;
   setDraft(text: string): void;

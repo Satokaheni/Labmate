@@ -149,7 +149,7 @@ describe('the picker and the card', () => {
 
 describe('the chat column does not draw again while typing', () => {
   it('typing into the box leaves the column alone; a change in the chat draws it again', () => {
-    const base: Chat = { id: 'c1', turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null, retry: false, blockedReason: null };
+    const base: Chat = { id: 'c1', turns: [], running: false, unread: false, errorUnseen: false, queue: [], draft: '', pending: null, error: null, retry: false, blockedReason: null };
     const { rerender } = render(<Column chat={base} />);
     expect(drawn.count).toBe(1);
     rerender(<Column chat={{ ...base, draft: 'typing', queue: [{ text: 'later', run: { model: 'm', turn_budget: null, mode: 'workspace-write' } }], error: 'x', retry: true, unread: true }} />);

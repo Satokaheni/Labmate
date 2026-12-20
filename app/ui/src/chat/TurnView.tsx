@@ -8,6 +8,7 @@ import { EndLine, NoEnd } from './EndLine';
 import { TextBoundary } from './TextBoundary';
 import { RunningLine } from './RunningLine';
 import { StepView } from './StepView';
+import { UnsavedTurn } from './UnsavedTurn';
 import { UserBubble } from './UserBubble';
 import rows from './rows.module.css';
 import styles from './TurnView.module.css';
@@ -50,6 +51,7 @@ function TurnViewImpl({ turn, running, approval }: Props) {
     : null;
 
   const end = turn.end ? <EndLine end={turn.end} /> : running ? null : <NoEnd />;
+  const unsaved = !running && turn.saved === false ? <UnsavedTurn cutOff={!turn.end} /> : null;
 
   return (
     <section className={styles.turn}>
@@ -68,12 +70,14 @@ function TurnViewImpl({ turn, running, approval }: Props) {
       {endFirst ? (
         <>
           {end}
+          {unsaved}
           {answer}
         </>
       ) : (
         <>
           {answer}
           {end}
+          {unsaved}
         </>
       )}
     </section>

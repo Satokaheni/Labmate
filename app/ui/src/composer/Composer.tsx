@@ -27,6 +27,7 @@ import { useEscapeStop } from './useEscapeStop';
 import { useMention } from './useMention';
 import { useOpenFresh } from './useOpenFresh';
 import { keyOf } from '../shared/chatKey';
+import { focusBox } from '../shared/focusBox';
 import { useSend } from './useSend';
 import styles from './composer.module.css';
 
@@ -70,12 +71,13 @@ export function Composer() {
   const storeRetry = chat?.retry ?? fresh?.retry ?? false;
 
   const draft = useDraft(key, draftText, store);
-  const { submit, checking, notice, setNotice } = useSend({
+  const { submit, checking } = useSend({
     api,
     store,
     draft,
     canSend,
     running,
+    key,
   });
   const { picker, closePicker, pick, mention: openMention, onInput, search } = useMention(draft, api, workspace);
   const pickerRef = useRef<PickerHandle>(null);
@@ -102,7 +104,16 @@ export function Composer() {
   }, [checkChosen]);
 
   useEscapeStop(running, store);
-  const focusBox = () => draft.textRef.current?.focus();
+  // The box takes the focus when the window is ready (this mounts then), when the open chat changes
+  // and when the approval card goes. The rule is in shared/focusBox.ts.
+  useEffect(() => {
+    focusBox();
+  }, [key]);
+  const hadCard = useRef(false);
+  useEffect(() => {
+    if (hadCard.current && approval === undefined) focusBox();
+    hadCard.current = approval !== undefined;
+  }, [approval]);
 
   const chooseFolder = async () => {
     setPlusOpen(false);
@@ -131,8 +142,6 @@ export function Composer() {
     }
   };
 
-  // A notice belongs to the chat it was made for; a store error shows on its own chat too.
-  const noticeHere = notice !== null && notice.key === key ? notice : null;
   const settingsMessage = settingsError !== null && settingsError !== settingsShut ? settingsError : null;
   const setupMessage = setup?.state === 'invalid' ? setup.message : setup?.state === 'missing' ? 'Labmate has no harness config.' : null;
   const retryConfig = async () => {
@@ -145,7 +154,6 @@ export function Composer() {
   };
   // A chat the engine blocked, in a folder that is still there, can start again in that folder.
   const choice = chooseBanner({
-    notice: noticeHere?.message ?? null,
     storeError,
     storeRetry,
     settingsError: settingsMessage,
@@ -156,7 +164,6 @@ export function Composer() {
     setupMessage,
   });
   const closers = {
-    notice: () => setNotice(null),
     store: () => store.dismissError(),
     settings: () => setSettingsShut(settingsMessage),
     folder: () => store.dismissFolderError(),
@@ -244,7 +251,10 @@ export function Composer() {
             className={styles.send}
             aria-label="Send"
             disabled={!draft.hasText || checking || (!running && !canSend)}
-            onClick={() => void submit()}
+            onClick={() => {
+              void submit();
+              focusBox();
+            }}
           >
             ↑
           </button>

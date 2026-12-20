@@ -1,5 +1,6 @@
 // The title, edited in place. Enter saves, Esc cancels, leaving the field saves; an empty name keeps the
 // old one, and a name the engine refuses is reported and stays in the field to fix.
+import { focusBoxSoon } from '../shared/focusBox';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from '../state/context';
 import { errorText } from '../state/helpers';
@@ -33,12 +34,14 @@ export function RenameField({ id, title, onDone, onError }: Props) {
     if (name === '' || name === title) {
       finished.current = true;
       onDone();
+      focusBoxSoon();
       return;
     }
     finished.current = true;
     try {
       await store.rename(id, name);
       onDone();
+      focusBoxSoon();
     } catch (e) {
       // Refused: the typed name stays in the field, and the reason shows with the header.
       finished.current = false;
@@ -81,6 +84,7 @@ export function RenameField({ id, title, onDone, onError }: Props) {
           e.preventDefault();
           finished.current = true;
           onDone();
+          focusBoxSoon();
         }
       }}
       onBlur={() => void save(true)}
