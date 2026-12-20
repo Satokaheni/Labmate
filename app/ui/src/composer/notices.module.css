@@ -1,0 +1,191 @@
+/* The notices above the box: the queue, the banner and the approval card. */
+
+.queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 0 auto;
+  padding: 0;
+  width: min(712px, calc(100% - 48px));
+}
+
+.queueRow {
+  align-items: center;
+  background: var(--surface);
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius-row);
+  display: flex;
+  gap: 8px;
+  padding: 4px 6px 4px 12px;
+}
+
+.queueText {
+  color: var(--text-2);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.close {
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-3);
+  cursor: pointer;
+  font: inherit;
+  height: 22px;
+  line-height: 1;
+  width: 22px;
+}
+
+.close:hover {
+  background: var(--hover);
+}
+
+.banner {
+  align-items: center;
+  background: var(--surface);
+  border: 0.5px solid var(--err);
+  border-radius: var(--radius-row);
+  color: var(--text);
+  display: flex;
+  gap: 10px;
+  margin: 0 auto;
+  padding: 6px 8px 6px 12px;
+  width: min(712px, calc(100% - 48px));
+}
+
+.bannerText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bannerButton {
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: 999px;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  padding: 3px 10px;
+}
+
+.approval {
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-input);
+  box-shadow: var(--shadow-soft);
+  margin: 0 auto;
+  padding: 12px 14px 10px;
+  width: min(712px, calc(100% - 48px));
+}
+
+.kind {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  margin: 2px 0 8px;
+}
+
+.approvalTitle {
+  font-weight: 600;
+  margin: 0;
+}
+
+/* Half a line of the cut-off text shows, so the reader sees there is more. */
+.command {
+  background: var(--code);
+  border-radius: var(--radius-row);
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+  margin: 0;
+  /* The limit is on the text, not the padding: 4px above, and whole lines plus half a line. */
+  box-sizing: content-box;
+  max-height: min(calc(12.5 * var(--leading-code)), calc(round(down, 24vh, var(--leading-code)) + var(--leading-code) / 2));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 4px 8px 0;
+  white-space: pre-wrap;
+}
+
+.hint {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  margin: 4px 0 0;
+}
+
+.warnLine {
+  color: var(--warn);
+  font-size: var(--text-meta);
+  margin: 4px 0 0;
+}
+
+.isolated {
+  unicode-bidi: isolate;
+  font-style: normal;
+}
+
+.folderLine {
+  color: var(--text-3);
+  margin: 6px 0 0;
+}
+
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.button,
+.buttonPrimary {
+  align-items: flex-start;
+  border: 0;
+  border-radius: var(--radius-button);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font: inherit;
+  justify-content: center;
+  padding: 6px 12px;
+  text-align: left;
+}
+
+.button {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.buttonPrimary {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.scope {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.button:disabled,
+.buttonPrimary:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.stop {
+  align-self: center;
+  margin: 0 auto 0 0;
+  background: none;
+  border: 0;
+  color: var(--text-3);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  margin-top: 6px;
+  padding: 0;
+}

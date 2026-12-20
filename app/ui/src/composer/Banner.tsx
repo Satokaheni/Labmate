@@ -1,0 +1,27 @@
+// A notice above the box: what failed, in the engine's own words, with Retry where a retry can
+// help and a close button where the notice can be dismissed.
+import styles from './notices.module.css';
+
+interface BannerProps {
+  message: string;
+  onRetry?: () => void;
+  onClose?: () => void;
+}
+
+export function Banner({ message, onRetry, onClose }: BannerProps) {
+  return (
+    <div role="alert" className={styles.banner}>
+      <span className={styles.bannerText}>{message}</span>
+      {onRetry && (
+        <button type="button" className={styles.bannerButton} onClick={onRetry}>
+          Retry
+        </button>
+      )}
+      {onClose && (
+        <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>
+          ×
+        </button>
+      )}
+    </div>
+  );
+}

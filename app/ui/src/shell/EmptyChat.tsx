@@ -1,5 +1,5 @@
-// A new chat before anything is sent: the mark, one line, the folder it works in (a chip to change it),
-// and the input box in the middle.
+// A new chat before anything is sent: the mark, one line, and the folder it works in (a chip to change
+// it). The input box follows right under it, see Shell.
 import { useState } from 'react';
 import { useApi } from '../api/context';
 import { errorText } from '../state/helpers';
@@ -7,7 +7,6 @@ import { useStore } from '../state/context';
 import { folderLabels } from '../sidebar/order';
 import { useOpenFolder } from '../sidebar/useOpenFolder';
 import { Mark } from './Mark';
-import { ComposerSlot } from './ComposerSlot';
 
 export function EmptyChat() {
   const api = useApi();
@@ -34,9 +33,6 @@ export function EmptyChat() {
         {label}
       </button>
       {error && <p role="alert" className="header-error">{error}</p>}
-      <div className="empty-composer">
-        <ComposerSlot />
-      </div>
     </div>
   );
 }

@@ -207,13 +207,28 @@
   opacity: 0.5;
 }
 
+/* The chat or the empty chat, with the input box under it. */
+.centre {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* An empty chat: its lines and the box stand together in the middle. */
+.centre-empty {
+  justify-content: center;
+}
+
+.centre-empty > .frame-body {
+  flex: 0 1 auto;
+}
+
 .empty-chat {
   align-items: center;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  height: 100%;
-  justify-content: center;
   padding: 24px;
   text-align: center;
 }
@@ -234,18 +249,6 @@
   padding: 5px 12px;
 }
 
-.empty-composer {
-  width: min(632px, 95%);
-}
-
-.composer-slot {
-  border: 0.5px dashed var(--border-strong);
-  border-radius: var(--radius-input);
-  color: var(--text-3);
-  margin: 10px auto;
-  padding: 14px;
-  width: min(632px, 95%);
-}
 
 .unsaved-turn {
   color: var(--warn);

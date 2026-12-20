@@ -1,12 +1,12 @@
 // The window once it is set up: the sidebar, and the centre column (header, chat or empty chat, and
 // the input box). The centre has its own error boundary, so a broken chat leaves the sidebar working.
 import { useEffect, useState } from 'react';
-import { ChatView } from '../chat/ChatView';
+import { Composer } from '../composer/Composer';
 import { Sidebar } from '../sidebar/Sidebar';
 import { RAIL_WIDTH, readCollapsed, readWidth, writeCollapsed, writeWidth } from '../sidebar/prefs';
 import { useMediaQuery } from '../sidebar/useMediaQuery';
-import { useChat, useOpenChat } from '../state/hooks';
-import { ComposerSlot } from './ComposerSlot';
+import { useOpenChat } from '../state/hooks';
+import { ChatColumn } from './ChatColumn';
 import { EmptyChat } from './EmptyChat';
 import { ErrorBoundary } from './ErrorBoundary';
 import { Frame } from './Frame';
@@ -14,20 +14,6 @@ import { Header } from './Header';
 
 /** Under 768 px the sidebar is a drawer. */
 const NARROW = '(max-width: 767.98px)';
-
-/** The open chat's column: its turns, and the input box under them. */
-function ChatColumn({ id }: { id: string }) {
-  const chat = useChat(id);
-  if (!chat) return null;
-  return (
-    <>
-      <div className="frame-body">
-        <ChatView key={chat.id} chat={chat} />
-      </div>
-      <ComposerSlot />
-    </>
-  );
-}
 
 export function Shell() {
   const open = useOpenChat();
@@ -84,9 +70,16 @@ export function Shell() {
       <ErrorBoundary resetKey={openKey}>
         <Header narrow={narrow} onOpenDrawer={() => setDrawer(true)} />
       </ErrorBoundary>
-      <ErrorBoundary resetKey={openKey}>
-        {open.kind === 'chat' ? <ChatColumn id={open.id} /> : <div className="frame-body"><EmptyChat /></div>}
-      </ErrorBoundary>
+      {/* One input box for every chat: it stays mounted when a new chat becomes a real one, so the
+          focus and the caret stay where they are. The layout alone moves it to the middle or the foot. */}
+      <main className={open.kind === 'chat' ? 'centre' : 'centre centre-empty'}>
+        <div className="frame-body">
+          <ErrorBoundary resetKey={openKey}>
+            {open.kind === 'chat' ? <ChatColumn id={open.id} /> : <EmptyChat />}
+          </ErrorBoundary>
+        </div>
+        <Composer />
+      </main>
     </Frame>
   );
 }

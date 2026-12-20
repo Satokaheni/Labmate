@@ -17,7 +17,7 @@ describe('an empty chat', () => {
     expect((await screen.findAllByRole('img', { name: 'Labmate' })).length).toBeGreaterThan(0);
     expect(screen.getByText(/Ask about the code in a folder/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'api' })).toBeTruthy();
-    expect(screen.getByText('Message box goes here').closest('.empty-composer')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Message Labmate' }).closest('.centre-empty')).toBeTruthy();
   });
 
   it('picking another folder in the chip sets the folder of the new chat', async () => {
