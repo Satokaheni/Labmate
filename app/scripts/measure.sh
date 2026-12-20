@@ -40,6 +40,8 @@ for arg in "$@"; do
 done
 [ -n "$BUNDLE" ] || { echo "usage: $0 <path/to/Labmate.app> [--busy] [--dry-run]" >&2; exit 2; }
 BUNDLE="${BUNDLE%/}"
+# The full path: a running app is recognised by it, and only a recognised one is ever signalled.
+[ -d "$BUNDLE" ] && BUNDLE="$(cd "$BUNDLE" && pwd)"
 BIN="$BUNDLE/Contents/MacOS/labmate-app"
 
 load1() { uptime | sed -E 's/.*averages?: //' | awk '{print $1}'; }
@@ -144,7 +146,9 @@ new_pid() {
 }
 
 one_run() {
-  local label="$1" spec="$2" out="$TMP/out/$label.json" before pid i load_before load_after verdict env_ok launch shell
+  local label="$1" spec="$2" before pid i load_before load_after verdict env_ok launch shell
+  # A line of its own: the Mac's bash reads $label before the line above has set it.
+  local out="$TMP/out/$label.json"
   before="$(pgrep -f "$BIN" 2>/dev/null | tr '\n' ' ')"
   load_before="$(load1)"
   open -n \
