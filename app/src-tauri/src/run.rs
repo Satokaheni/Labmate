@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use lm_core::agent::Agent;
 use lm_core::conversation::Conversation;
+use lm_core::events::RunEvent;
 use lm_store::SessionId;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -35,6 +36,9 @@ pub(crate) struct Run {
     live: Mutex<Option<Live>>,
     /// Whether the turn's history was saved; set before the slot is freed.
     pub saved: AtomicBool,
+    /// A stored event of this run could not be written, so a view that attaches later can't
+    /// get it from the store.
+    pub lost_writes: AtomicBool,
     /// Becomes true once the slot is freed.
     pub done: watch::Sender<bool>,
 }
@@ -94,6 +98,7 @@ impl Registry {
             approvals,
             live: Mutex::new(None),
             saved: AtomicBool::new(false),
+            lost_writes: AtomicBool::new(false),
             done: watch::channel(false).0,
         });
         state.runs.insert(conversation.to_string(), run.clone());
@@ -155,6 +160,25 @@ impl Drop for Claim {
             run.done.send_replace(true);
         }
     }
+}
+
+/// Watches the agent's events for one whose write to the store failed (no seq), and notes it on
+/// the run. A stream that lagged may have dropped such an event unseen, so it counts too. Ends
+/// when the agent lets go of its stream.
+pub(crate) fn watch_writes(run: Arc<Run>, mut rx: tokio::sync::broadcast::Receiver<RunEvent>) {
+    use tokio::sync::broadcast::error::RecvError;
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(RunEvent::Stored(stored)) if stored.seq.is_none() => {
+                    run.lost_writes.store(true, Ordering::SeqCst);
+                }
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => run.lost_writes.store(true, Ordering::SeqCst),
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
 }
 
 /// Runs the agent's turn and drives the run to its end: frees the slot, and only then lets go of

@@ -46,7 +46,7 @@ describe('a window that has not started', () => {
 describe('a blocked chat', () => {
   it('offers a new chat in its folder, when the engine gave the reason', async () => {
     const api = fakeApi({ list: [info('a', { title: 'Alpha', workspace: '/work/api' })] }, {
-      openConversation: vi.fn(async () => ({ info: info('a', { title: 'Alpha', workspace: '/work/api' }), events: [], blocked_reason: 'The model is not set up.' })),
+      openConversation: vi.fn(async () => ({ info: info('a', { title: 'Alpha', workspace: '/work/api' }), events: [], blocked_reason: 'The model is not set up.', unsaved: [] })),
     });
     render(<App api={api} />);
     fireEvent.click(await screen.findByText('Alpha'));

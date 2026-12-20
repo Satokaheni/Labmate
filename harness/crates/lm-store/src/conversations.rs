@@ -22,6 +22,8 @@ pub struct TurnRow {
     pub status: String,
     /// Seconds since the epoch, as the store records times.
     pub started_at: f64,
+    /// When the turn ended, `None` while it is running or if it was cut off before it ended.
+    pub ended_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,8 +166,8 @@ impl Store {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, turn, goal, status, started_at FROM sessions \
-                 WHERE conversation_id = ?1 ORDER BY turn",
+                "SELECT id, turn, goal, status, started_at, ended_at FROM sessions \
+                 WHERE conversation_id = ?1 ORDER BY turn, started_at, id",
             )
             .map_err(sql("prepare turns"))?;
         let rows = stmt
@@ -176,6 +178,7 @@ impl Store {
                     goal: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
                     status: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     started_at: r.get::<_, Option<f64>>(4)?.unwrap_or_default(),
+                    ended_at: r.get(5)?,
                 })
             })
             .map_err(sql("query turns"))?;
@@ -190,7 +193,7 @@ impl Store {
     ) -> Result<Vec<(SessionId, u32)>, StoreError> {
         let conn = self.lock()?;
         let mut stmt = conn
-            .prepare("SELECT id, turn FROM sessions WHERE conversation_id = ?1 ORDER BY turn")
+            .prepare("SELECT id, turn FROM sessions WHERE conversation_id = ?1 ORDER BY turn, started_at, id")
             .map_err(sql("prepare conversation_sessions"))?;
         let rows = stmt
             .query_map(params![id.0], |r| {

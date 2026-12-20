@@ -57,6 +57,7 @@ export function fakeApi(f: FakeEngine = {}, over: Partial<Api> = {}): Api {
     openLink: vi.fn(async () => {}),
     revealFolder: vi.fn(async () => {}),
     chooseFolder: vi.fn(async () => null),
+    recordMeter: vi.fn(async () => {}),
     ...over,
   };
 }

@@ -64,3 +64,16 @@ fn nothing_comes_after_the_string_closes() {
     assert_eq!(s.push(r#"{"answer":"a"} trailing"#), "a");
     assert_eq!(s.push(r#", "answer":"b""#), "");
 }
+
+#[test]
+fn malformed_text_in_a_skipped_value_ends_it_for_good() {
+    // `\q` is not an escape: nothing more comes out, even though an answer follows.
+    assert_eq!(push_by_char(r#"{"note":"a\qb","answer":"hi"}"#), "");
+    // The same for a bad `\u` escape in the key before the answer.
+    assert_eq!(push_by_char(r#"{"a\u00zz":1,"answer":"hi"}"#), "");
+}
+
+#[test]
+fn malformed_text_in_the_answer_stops_it_where_it_is() {
+    assert_eq!(push_by_char(r#"{"answer":"ab\qcd"}"#), "ab");
+}

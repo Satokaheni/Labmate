@@ -10,4 +10,10 @@ events: Array<UiEnvelope>,
 /**
  * Why the chat can't be continued, when it can't.
  */
-blocked_reason: string | null, };
+blocked_reason: string | null,
+/**
+ * The sessions of turns whose history was not saved, so the model won't remember them: cut
+ * off by a kill or a crash, or the later one of two turns that raced for the same number.
+ * The turn that is running now is never in it. The view draws these as cut off.
+ */
+unsaved: Array<string>, };

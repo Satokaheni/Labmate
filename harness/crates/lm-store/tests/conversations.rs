@@ -278,4 +278,43 @@ fn turns_lists_each_turn_of_one_conversation_by_turn() {
     assert_eq!(turns[1].turn, 2);
     assert_eq!(turns[1].goal, "second goal");
     assert_eq!(turns[1].status, "running");
+    // A turn that hasn't ended has no end time; one that has, ended after it started.
+    assert_eq!(turns[1].ended_at, None);
+    assert!(turns[0].ended_at.unwrap() >= turns[0].started_at);
+}
+
+#[test]
+fn turns_that_share_a_number_come_in_a_fixed_order() {
+    // After a lost race two sessions have the same turn number: the earlier start comes first,
+    // and a tie in start time is broken by id, so the order is the same on every read.
+    let (_d, p) = temp_db();
+    let store = Store::open(&p).unwrap();
+    let c = store.new_conversation("chat", "ws", "m").unwrap();
+    let a = store.new_session(&c, 1, "a", "m", "h").unwrap();
+    let b = store.new_session(&c, 1, "b", "m", "h").unwrap();
+    let conn = rusqlite::Connection::open(&p).unwrap();
+    conn.execute("UPDATE sessions SET started_at = 100.0", [])
+        .unwrap();
+    let mut ids = vec![a.clone(), b.clone()];
+    ids.sort_by(|x, y| x.0.cmp(&y.0));
+    let got: Vec<_> = store
+        .turns(&c)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.session)
+        .collect();
+    assert_eq!(got, ids);
+    // Later start, later place, whatever the ids say.
+    conn.execute(
+        "UPDATE sessions SET started_at = 50.0 WHERE id = ?1",
+        [&ids[1].0],
+    )
+    .unwrap();
+    let got: Vec<_> = store
+        .turns(&c)
+        .unwrap()
+        .into_iter()
+        .map(|t| t.session)
+        .collect();
+    assert_eq!(got, vec![ids[1].clone(), ids[0].clone()]);
 }

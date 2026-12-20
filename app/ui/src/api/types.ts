@@ -5,6 +5,7 @@ import type { AnswerChoice } from '../bindings/AnswerChoice';
 import type { Bootstrap } from '../bindings/Bootstrap';
 import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { ConversationView } from '../bindings/ConversationView';
+import type { Measurement } from '../bindings/Measurement';
 import type { ModelCheck } from '../bindings/ModelCheck';
 import type { Settings } from '../bindings/Settings';
 import type { Started } from '../bindings/Started';
@@ -34,4 +35,6 @@ export interface Api {
   revealFolder(path: string): Promise<void>;
   /** The folder the user picked, or null when they cancelled. */
   chooseFolder(): Promise<string | null>;
+  /** Writes one speed measurement. Only the meter calls it, and only in a replay that has `meter=1`. */
+  recordMeter(measurement: Measurement): Promise<void>;
 }

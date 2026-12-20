@@ -61,6 +61,11 @@ Choose a folder to work in, type a goal and press Enter. A chat keeps its folder
   `done`. After any other ending it returns to the input box.
 - **Quitting during a run stops it,** and gives it up to 5 seconds to save.
   Closing the window and ⌘Q ask first. Dock > Quit and logging out don't.
+  A signal (`kill`, Ctrl-C in the terminal that started the app, SIGHUP) stops the
+  runs and the commands they started, then quits; a second signal quits at once.
+  A force quit (SIGKILL) can't stop a running command, and nothing is saved for
+  that turn: the command goes on running until it ends or you stop it yourself. The
+  chat then shows the turn as cut off, and the model won't remember it.
 
 ## Choosing a config
 
@@ -250,12 +255,14 @@ Run `npm ci` in `app/ui` first.
 2. `cargo clippy`, with warnings as errors
 3. a build of the `labmate` command, which a test compares the app with
 4. `cargo test`
-5. the generated types in `ui/src/bindings` match the commit
-6. `tsc --noEmit`
-7. `vitest run`
-8. `vite build`
+5. the comparison of the app's requests with the command's (`LABMATE_CLI` is set, and
+   a missing command fails it)
+6. the generated types in `ui/src/bindings` match the commit
+7. `tsc --noEmit`
+8. `vitest run`
+9. `vite build`
 
-`cargo test` writes `ui/src/bindings` from the Rust types. If check 5 fails after
+`cargo test` writes `ui/src/bindings` from the Rust types. If check 6 fails after
 you changed one, commit the new files.
 
 ## Where data lives

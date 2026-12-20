@@ -169,7 +169,7 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
         ops.push(() => {
           L(`  load ${id} ${fail ? 'fails' : 'ok'}`);
           if (fail || c.deleted) rej('store busy');
-          else res({ info: {} as never, events: viewOf(c), blocked_reason: null });
+          else res({ info: {} as never, events: viewOf(c), blocked_reason: null, unsaved: [] });
         });
       }),
     attachRun: (id, on) =>
@@ -220,6 +220,7 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
     openLink: async () => {},
     revealFolder: async () => {},
     chooseFolder: async () => null,
+    recordMeter: async () => {},
   };
 
 

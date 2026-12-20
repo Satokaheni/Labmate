@@ -7,6 +7,7 @@ import type { AnswerChoice } from '../bindings/AnswerChoice';
 import type { Bootstrap } from '../bindings/Bootstrap';
 import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { ConversationView } from '../bindings/ConversationView';
+import type { Measurement } from '../bindings/Measurement';
 import type { ModelCheck } from '../bindings/ModelCheck';
 import type { Settings } from '../bindings/Settings';
 import type { Started } from '../bindings/Started';
@@ -41,6 +42,7 @@ export function createTauriApi(): Api {
     searchFiles: (workspace: string, query: string) => invoke<string[]>('search_files', { workspace, query }),
     openLink: (url: string) => invoke<void>('open_link', { url }),
     revealFolder: (path: string) => invoke<void>('reveal_folder', { path }),
+    recordMeter: (measurement: Measurement) => invoke<void>('record_meter', { measurement }),
     async chooseFolder() {
       const picked = await open({ directory: true, multiple: false });
       return typeof picked === 'string' ? picked : null;

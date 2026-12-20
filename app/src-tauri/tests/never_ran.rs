@@ -223,3 +223,44 @@ async fn a_command_cut_off_by_the_run_deadline_has_facts() {
         "{preview}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_that_ignores_the_stop_has_facts() {
+    // `grep` never looks at its cancel. Many links to one big file keep it busy for seconds
+    // without the disk space, so the loop gives up on it after its grace time and writes
+    // "interrupted: the run was cancelled".
+    let fx = setup(
+        &["write_file", "list_dir", "grep"],
+        "",
+        vec![
+            tool(
+                "c1",
+                "grep",
+                json!({"pattern": "(?i)[a-z]+ing\\s+\\d{3}zz"}),
+            ),
+            text("Ok."),
+        ],
+    )
+    .await;
+    let big = fx.ws().join("big.txt");
+    std::fs::write(
+        &big,
+        "the quick brown fox is jumping over 12 lazy dogs\n".repeat(80_000),
+    )
+    .unwrap();
+    for i in 0..1500 {
+        std::fs::hard_link(&big, fx.ws().join(format!("link{i}.txt"))).unwrap();
+    }
+    let sink = Collect::new();
+    let (sessions, id) = start(&fx, PermissionMode::FullAccess, &sink).await;
+    sink.until(|e| matches!(e.event, UiEvent::ToolStarted { .. }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sessions.stop(&id), "the search was still running");
+    check(&sessions, &sink, &id, Want::Ran(json!({}))).await;
+    let preview = done(&sessions.view(&id).unwrap().events)["preview"].clone();
+    assert!(
+        preview.as_str().unwrap().contains("run was cancelled"),
+        "{preview}"
+    );
+}

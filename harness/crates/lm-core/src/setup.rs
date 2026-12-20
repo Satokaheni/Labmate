@@ -34,7 +34,8 @@ pub struct SetupOptions {
     /// The mode when neither `permission` nor `harness.toml` sets one.
     pub default_mode: PermissionMode,
     /// Replaces the model's `turn_budget` for this agent, so the config hash records it. `None`
-    /// keeps the model's own budget. Not allowed for a `claude_cli` model.
+    /// keeps the model's own budget; the callers send `None` for a model that can't take one.
+    /// Setting it on a `claude_cli` model is refused with an error.
     pub turn_budget: Option<u32>,
     /// A saved conversation to continue: a full id, a unique prefix, or `latest`.
     pub resume: Option<String>,

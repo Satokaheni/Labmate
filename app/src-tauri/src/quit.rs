@@ -167,6 +167,32 @@ fn on_exit(app: &AppHandle) {
     app.state::<Quit>().wait_done(STOP_LIMIT);
 }
 
+/// What a signal does here: the same stop as quitting, then the exit.
+struct OnSignal(AppHandle);
+
+impl crate::signals::Stopper for OnSignal {
+    fn stop_then_exit(&self) {
+        match opened(&self.0) {
+            Some(sessions) => begin_stop(&self.0, sessions, true),
+            None => self.0.exit(0),
+        }
+    }
+
+    fn exit_now(&self) {
+        std::process::exit(1);
+    }
+}
+
+/// Starts listening for SIGTERM, SIGINT and SIGHUP. Called from the setup hook.
+pub fn stop_on_signals(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        match crate::signals::listen() {
+            Ok(rx) => crate::signals::react(rx, std::sync::Arc::new(OnSignal(app))).await,
+            Err(e) => eprintln!("could not listen for signals: {e}"),
+        }
+    });
+}
+
 fn ask(app: &AppHandle, sessions: Sessions) {
     let quit = app.state::<Quit>();
     quit.asking.store(true, Ordering::SeqCst);

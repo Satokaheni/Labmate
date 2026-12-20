@@ -64,7 +64,9 @@ pub(crate) fn build_agent(
         turn_budget: a.turn_budget,
         resume,
     })
-    .map_err(|e| from_setup(&e, &shared.store_path))?;
+    .map_err(|e| {
+        budget_error(&e, config_dir).unwrap_or_else(|| from_setup(&e, &shared.store_path))
+    })?;
     let mode = setup.mode;
     let agent = setup.agent;
     let (conversation, conv, is_new) = match a.conversation {
@@ -155,6 +157,15 @@ fn discard(shared: &Shared, conversation: &str) {
     {
         eprintln!("store error: could not remove an unused chat: {e}");
     }
+}
+
+/// The refusal of a thinking budget on a model that can't take one, naming the model when
+/// `models.toml` defines it.
+fn budget_error(e: &lm_core::setup::SetupError, config_dir: &Path) -> Option<AppError> {
+    let defined: Vec<String> = lm_model::config::load_models(&config_dir.join("models.toml"))
+        .map(|m| m.into_keys().collect())
+        .unwrap_or_default();
+    crate::config_message::budget_refusal(&e.to_string(), &defined).map(AppError::Setup)
 }
 
 #[cfg(test)]

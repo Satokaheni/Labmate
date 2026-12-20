@@ -192,6 +192,56 @@ async fn deltas_arrive_before_their_model_response() {
 }
 
 #[tokio::test]
+async fn tool_call_args_arrive_through_subscribe_and_join_to_the_stored_arguments() {
+    let env = Env::new();
+    let model = FakeModel::new(scripted()).with_deltas();
+    let agent = env.agent(model, 10);
+    let mut rx = agent.subscribe();
+    agent.run("goal", env.ws(), CancellationToken::new()).await;
+
+    let items = drain(&mut rx);
+    let mut joined = String::new();
+    let mut first = None;
+    for (i, e) in items.iter().enumerate() {
+        // The first call only: its stored `tool_call` ends it.
+        if stored_of(e).is_some_and(|s| s.kind == EventKind::ToolCall) {
+            break;
+        }
+        if let RunEvent::Delta {
+            delta: Delta::ToolCallArgs { index: 0, fragment },
+            ..
+        } = e
+        {
+            assert!(!fragment.is_empty(), "empty fragments are not sent");
+            first.get_or_insert(i);
+            joined.push_str(fragment);
+        }
+    }
+    let start = items
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                RunEvent::Delta {
+                    delta: Delta::ToolCallStart { index: 0, .. },
+                    ..
+                }
+            )
+        })
+        .expect("a ToolCallStart");
+    assert!(
+        start < first.expect("a ToolCallArgs"),
+        "args come after their start"
+    );
+    let stored = items
+        .iter()
+        .filter_map(stored_of)
+        .find(|s| s.kind == EventKind::ToolCall)
+        .expect("a stored tool_call");
+    assert_eq!(stored.payload["arguments"], Value::String(joined));
+}
+
+#[tokio::test]
 async fn tool_call_start_comes_before_the_stored_tool_call() {
     let env = Env::new();
     let model = FakeModel::new(scripted()).with_deltas();

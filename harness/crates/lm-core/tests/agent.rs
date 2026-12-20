@@ -1,7 +1,9 @@
 mod common;
 
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use common::*;
 use lm_core::agent::{Agent, Status};
@@ -1037,4 +1039,80 @@ async fn a_turn_that_lost_the_race_is_not_saved() {
     assert_eq!(second.status, Status::Done);
     assert!(!second.saved);
     assert_eq!(conv.turns, 1);
+    // The lost turn is in the store, ended, beside the one that won: only the history is missing.
+    let turns = other.turns(&id).unwrap();
+    let lost: Vec<_> = turns
+        .iter()
+        .filter(|t| t.session == second.session)
+        .collect();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].status, "done");
+    assert!(lost[0].ended_at.is_some());
+    assert_eq!(turns.iter().filter(|t| t.turn == 2).count(), 2);
+}
+
+// A cancel ends the wait for a tool after the same grace time the deadline gets.
+
+/// Never looks at its cancel (like a search over a huge folder), or cleans up when cancelled.
+struct Deaf {
+    cleans_up: bool,
+    cleaned: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl Tool for Deaf {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "deaf_tool".into(),
+            description: "deaf".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }
+    }
+    async fn call(&self, _args: serde_json::Value, ctx: &ToolCtx) -> ToolOutput {
+        if self.cleans_up {
+            ctx.cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            self.cleaned.store(true, Ordering::SeqCst);
+            return ToolOutput::err("cancelled, cleaned up");
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        ToolOutput::ok("slept")
+    }
+}
+
+/// Runs one turn that calls the tool, and cancels it 100 ms in. Returns how long the stop took.
+async fn stop_during(cleans_up: bool) -> (Status, Duration, bool) {
+    let env = Env::new();
+    let cleaned = Arc::new(AtomicBool::new(false));
+    let tool = Deaf {
+        cleans_up,
+        cleaned: cleaned.clone(),
+    };
+    let model = FakeModel::new(vec![calls(&[("deaf_tool", "{}")])]);
+    let agent = env.agent_with(model, cfg(5, 600), |r| r.with_tool(Box::new(tool)));
+    let mut conv = Conversation::new(env.ws().to_path_buf(), PermissionMode::FullAccess);
+    let cancel = CancellationToken::new();
+    let c2 = cancel.clone();
+    let canceller = async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        c2.cancel();
+    };
+    let started = Instant::now();
+    let (r, _) = tokio::join!(agent.run_turn(&mut conv, "goal", cancel), canceller);
+    (r.status, started.elapsed(), cleaned.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn a_tool_that_never_looks_at_its_cancel_ends_within_the_grace_time() {
+    let (status, took, _) = stop_during(false).await;
+    assert_eq!(status, Status::Cancelled);
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+}
+
+#[tokio::test]
+async fn a_tool_that_cleans_up_on_cancel_gets_to() {
+    let (status, took, cleaned) = stop_during(true).await;
+    assert_eq!(status, Status::Cancelled);
+    assert!(cleaned, "the tool finished its clean-up");
+    assert!(took < Duration::from_secs(5), "took {took:?}");
 }

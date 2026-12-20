@@ -532,7 +532,12 @@ async fn a_thinking_budget_on_a_claude_cli_model_says_so_by_name_of_the_setting(
     let shown = text_on_screen(&r, &dir.path().join("ws"), &dir.path().join("out"), &config)
         .await
         .expect("the start is refused");
-    assert!(shown.contains("claude_cli"), "{shown}");
+    assert!(
+        shown.starts_with("mock can't take a thinking budget"),
+        "{shown}"
+    );
+    assert!(shown.contains("Choose Default under Thinking"), "{shown}");
+    assert!(!shown.contains("models.toml"), "points at no file: {shown}");
     assert!(!shown.contains('"'), "no quoted name: {shown}");
 }
 
