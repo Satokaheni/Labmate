@@ -94,9 +94,6 @@ struct Pump {
     gap: bool,
     /// Attach: the turn's stored events are fed before going live.
     replay: bool,
-    /// Open questions sent from `Approvals` because they were not in the store. Their stored
-    /// event, if one still arrives, is not sent a second time.
-    resent: HashSet<String>,
     mapper: LiveMapper,
     announce: Option<oneshot::Sender<(String, u32)>>,
     batch: Vec<UiEnvelope>,
@@ -126,7 +123,6 @@ impl Pump {
             mapper: LiveMapper::default(),
             announce: spec.announce,
             replay: spec.replay,
-            resent: HashSet::new(),
             batch: Vec::new(),
             last_sent: None,
         }
@@ -135,7 +131,6 @@ impl Pump {
     async fn run(mut self) {
         if self.replay {
             self.catch_up(false).await;
-            self.resend_lost();
             if !self.flush() {
                 return;
             }
@@ -206,7 +201,7 @@ impl Pump {
         match &event {
             RunEvent::Stored(stored) => {
                 self.arrived = true;
-                if self.is_sent(stored) || self.is_resent(stored) {
+                if self.is_sent(stored) {
                     return;
                 }
                 // While a catch-up is owed, a stored event waits, whether or not it has a seq. A
@@ -240,11 +235,15 @@ impl Pump {
         }
     }
 
-    /// What an attach adds to the replay of the store. An event whose write failed isn't there:
-    /// if the run says one was lost, the view is told it is incomplete, and each question still
-    /// open that the replay didn't show is sent, after the rest, where it belongs.
+    /// What every catch-up that worked adds to the store's rows. An event whose write failed isn't
+    /// there: if the run says one was lost, the view is told it is incomplete, and each question
+    /// still open that this batch doesn't show is sent last, so no earlier event clears its card.
+    /// One may reach the view twice (here and as its stored event); the second replaces the first.
     fn resend_lost(&mut self) {
-        if self.run.lost_writes.load(Ordering::SeqCst) && !self.incomplete_sent {
+        if !self.run.lost_writes.load(Ordering::SeqCst) {
+            return;
+        }
+        if !self.incomplete_sent {
             self.incomplete_sent = true;
             let incomplete = self.own(UiEvent::Incomplete);
             self.batch.push(incomplete);
@@ -266,23 +265,9 @@ impl Pump {
                 "folder": q.folder.display().to_string(),
             });
             let event = crate::ui_event::from_stored(EventKind::Approval, &payload, &q.folder);
-            self.resent.insert(q.call_id);
             let envelope = self.own(event);
             self.batch.push(envelope);
         }
-    }
-
-    /// The stored event of a question that was already sent from `Approvals`.
-    fn is_resent(&mut self, stored: &StoredEvent) -> bool {
-        if stored.kind != EventKind::Approval {
-            return false;
-        }
-        let id = stored.payload["call_id"].as_str().unwrap_or_default();
-        if stored.payload["phase"] == "answer" {
-            self.resent.remove(id);
-            return false;
-        }
-        self.resent.remove(id)
     }
 
     /// A stored event this pump already sent. Events whose write failed have no seq and are

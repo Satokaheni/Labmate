@@ -206,3 +206,68 @@ async fn a_live_run_is_not_unsaved_but_one_left_behind_it_is() {
     sink.until_closed().await;
     assert_eq!(unsaved(&fx, &id), vec![left.0]);
 }
+
+/// A live run waits for an answer while the command line, another process, has a session with the
+/// same turn number. Returns what the view says is unsaved in each state.
+async fn live_beside_another_process(interrupted: bool) -> (Vec<String>, String) {
+    let fx = Fixture::new().await;
+    fx.write_harness(&["write_file", "list_dir", "shell"]);
+    fx.script(vec![
+        text("One."),
+        tool("new", "shell", json!({"command": "echo new"})),
+        text("Done."),
+    ])
+    .await;
+    let id = one_saved_turn(&fx).await;
+    let sessions = fx.sessions();
+    let sink = Collect::new();
+    let started = sessions
+        .start(
+            &fx.config(),
+            args(
+                Some(id.clone()),
+                &fx.ws(),
+                "now",
+                PermissionMode::WorkspaceWrite,
+            ),
+            sink.clone(),
+        )
+        .await
+        .unwrap();
+    sink.until(|e| matches!(&e.event, UiEvent::ApprovalAsked { .. }))
+        .await;
+    // `labmate chat --resume` starts the same turn number in its own session.
+    let store = Store::open(&fx.store()).unwrap();
+    let theirs = store
+        .new_session(&ConversationId(id.clone()), 2, "elsewhere", "mock", "x")
+        .unwrap();
+    drop(store);
+    if interrupted {
+        // And resuming marks this app's session interrupted.
+        let ours = SessionId(started.session.clone());
+        set(
+            &fx,
+            "UPDATE sessions SET status = 'interrupted' WHERE id = ?1",
+            &ours,
+        );
+    }
+    let shown = sessions.view(&id).unwrap().unsaved;
+    sessions
+        .answer(&id, "new", "echo new", ApprovalAnswer::AllowOnce)
+        .await
+        .unwrap();
+    sink.until_closed().await;
+    (shown, theirs.0)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_live_turn_is_never_unsaved_beside_another_process() {
+    let (shown, theirs) = live_beside_another_process(false).await;
+    assert_eq!(shown, vec![theirs], "only the other process's turn");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_live_turn_is_never_unsaved_after_another_process_marked_it_interrupted() {
+    let (shown, theirs) = live_beside_another_process(true).await;
+    assert_eq!(shown, vec![theirs], "only the other process's turn");
+}

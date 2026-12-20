@@ -32,17 +32,14 @@ pub(crate) fn unsaved(turns: &[TurnRow], live: Option<&Run>) -> Vec<String> {
         .collect()
 }
 
-/// The session of the live run: a `running` one at its turn that an earlier attempt didn't leave
-/// behind. A run still being built has no turn yet, so it is the newest `running` session.
+/// The session of the live run: the first one at its turn that an earlier attempt didn't leave
+/// behind and that is still running, or that another process marked interrupted. A run still being
+/// built has none yet.
 fn live_session(turns: &[TurnRow], run: &Run) -> Option<String> {
-    let running = turns.iter().filter(|t| t.status == "running");
-    match run.live() {
-        Some((turn, skip, _agent)) => running
-            .filter(|t| t.turn == turn && !skip.contains(&t.session))
-            .map(|t| t.session.0.clone())
-            .next_back(),
-        None => running
-            .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
-            .map(|t| t.session.0.clone()),
-    }
+    let (turn, skip, _agent) = run.live()?;
+    turns
+        .iter()
+        .filter(|t| matches!(t.status.as_str(), "running" | "interrupted"))
+        .find(|t| t.turn == turn && !skip.contains(&t.session))
+        .map(|t| t.session.0.clone())
 }

@@ -235,3 +235,53 @@ async fn words_dropped_before_a_held_request_stay_hidden_when_the_turn_has_no_se
 async fn words_dropped_before_a_held_request_stay_hidden_when_the_turn_has_a_session() {
     a_reply_that_lost_its_first_words_stays_hidden(true).await;
 }
+
+/// Opens a question on the run's `Approvals`, as the agent does when it waits for an answer.
+async fn open_question(pump: &Pump, id: &str) {
+    use lm_core::permissions::{ApprovalRequest, Approver};
+    let approvals = pump.run.approvals.clone();
+    let req = ApprovalRequest {
+        call_id: id.into(),
+        tool: "shell".into(),
+        command: "x".into(),
+        folder: "/w".into(),
+    };
+    tokio::spawn(async move { approvals.ask(&req).await });
+    tokio::task::yield_now().await;
+    while pump.run.approvals.open_questions().is_empty() {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_question_that_opens_after_the_replay_is_resent_by_the_next_catch_up() {
+    // The attach read the store before the question opened, and its write was lost.
+    let rig = Rig::new(true);
+    rig.event(true, EventKind::Goal, json!({"workspace": "/w"}));
+    let mut pump = rig.pump();
+    pump.run
+        .lost_writes
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    pump.catch_up(false).await;
+    assert_eq!(words(&pump), ["incomplete"]);
+    open_question(&pump, "c1").await;
+    // An event from before the question reaches the view after it would have been sent, and the
+    // view clears the card on it: the catch-up that follows sends the question last.
+    pump.take(rig.event(true, EventKind::ToolCall, json!({})));
+    pump.catch_up(true).await;
+    assert_eq!(words(&pump), ["incomplete", "asked c1"]);
+    // Its stored event, if one still arrives, is not dropped: it is the one the view keeps.
+    pump.take(rig.ask(true, "c1"));
+    assert_eq!(words(&pump), ["incomplete", "asked c1", "asked c1"]);
+}
+
+#[tokio::test]
+async fn nothing_is_resent_when_no_write_was_lost() {
+    let rig = Rig::new(true);
+    rig.event(true, EventKind::Goal, json!({"workspace": "/w"}));
+    let mut pump = rig.pump();
+    pump.catch_up(false).await;
+    open_question(&pump, "c1").await;
+    pump.catch_up(true).await;
+    assert!(words(&pump).is_empty(), "{:?}", words(&pump));
+}
