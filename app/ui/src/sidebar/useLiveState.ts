@@ -14,6 +14,8 @@ export function useLiveState(ids: string[] | null): LiveState | null {
       const mine = c.running && c.approval ? 0 : c.running ? 1 : c.errorUnseen ? 2 : c.unread ? 3 : RANK.length;
       if (mine < best) best = mine;
     }
+    // The rail speaks for the whole sidebar: a new chat that could not be sent counts as an error.
+    if (ids === null && best > 2 && Object.values(s.fresh).some((f) => f.error !== null)) best = 2;
     return RANK[best] ?? null;
   });
 }

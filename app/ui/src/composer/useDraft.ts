@@ -41,7 +41,19 @@ export function useDraft(key: string, draft: string, store: Store): Draft {
       if (textRef.current) grow(textRef.current);
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    // The box's own width changes when the sidebar is dragged, and goes from none to all of it when the approval card goes.
+    const el = textRef.current;
+    let width = -1;
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+      if (!el || el.clientWidth === width) return;
+      width = el.clientWidth;
+      if (width > 0) grow(el);
+    }) : undefined;
+    if (el) observer?.observe(el);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+    };
   }, []);
 
   const commit = () => {

@@ -117,6 +117,14 @@ describe('keys, picker, menus', () => {
 
     expect(el.value).not.toContain('prod.env');
   });
+  it('R80 a macOS screenshot name goes into the box as it is, in quotes', async () => {
+    const shot = 'Screenshot 2026-12-19 at 8.41.02\u202FPM.png';
+    const el = await mount(fakeApi({ searchFiles: vi.fn(async () => [shot]) }));
+    type(el, 'look at @Screen');
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBe(1));
+    fireEvent.click(screen.getByRole('option'));
+    expect(el.value).toBe(`look at @"${shot}" `);
+  });
   it('J25 + Mention a file: a keyboard user lands in the list, or in the box', async () => {
     const api = fakeApi();
     const el = await mount(api);

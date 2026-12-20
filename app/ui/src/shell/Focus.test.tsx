@@ -127,3 +127,46 @@ describe('the box does not take the focus', () => {
     expect(document.activeElement).toBe(inside);
   });
 });
+
+describe('the box takes the focus after the last gaps', () => {
+  async function openA() {
+    render(<App api={fakeApi({ list: two(), workspace: '/w' })} />);
+    await screen.findByText('Alpha');
+    fireEvent.click(row('Alpha'), { detail: 1 });
+    await waitFor(() => expect(storeOf().getState().open).toEqual({ kind: 'chat', id: 'a' }));
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+  }
+
+  it('after Cancel and after Delete in the delete dialog', async () => {
+    await openA();
+    for (const name of ['Cancel', 'Delete']) {
+      const menu = screen.getByLabelText('Chat menu');
+      fireEvent.pointerDown(menu);
+      fireEvent.click(menu);
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Delete/ }));
+      const b = await screen.findByRole('button', { name });
+      b.focus();
+      fireEvent.click(b);
+      await waitFor(() => expect(document.activeElement).toBe(box()));
+      if (name === 'Delete') break;
+    }
+  });
+
+  it('after ⌘N from the search field', async () => {
+    await openA();
+    const search = screen.getByRole('searchbox');
+    search.focus();
+    fireEvent.keyDown(search, { key: 'n', ctrlKey: true });
+    await waitFor(() => expect(storeOf().getState().open.kind).toBe('fresh'));
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+  });
+
+  it('after New chat pressed by key', async () => {
+    await openA();
+    const add = screen.getByRole('button', { name: 'New chat' });
+    add.focus();
+    fireEvent.keyDown(add, { key: 'Enter' });
+    fireEvent.click(add, { detail: 0 });
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+  });
+});

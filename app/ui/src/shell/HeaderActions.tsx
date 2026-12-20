@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { errorText } from '../state/helpers';
+import { focusBoxSoon } from '../shared/focusBox';
 import { DeleteDialog } from './DeleteDialog';
 import { HeaderMenu } from './HeaderMenu';
 
@@ -40,7 +41,7 @@ export function HeaderActions({ chat, folder, canReveal, onRename, onError }: Pr
       />
       )}
       {deleting && (
-        <DeleteDialog title={deleting.title} onDelete={() => store.remove(deleting.id)} onClose={() => setDeleting(null)} />
+        <DeleteDialog title={deleting.title} onDelete={() => store.remove(deleting.id)} onClose={() => { setDeleting(null); focusBoxSoon(); }} />
       )}
     </>
   );

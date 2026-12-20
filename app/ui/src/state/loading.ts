@@ -200,7 +200,8 @@ export function createLoading(core: Core, sendQueued: (id: string, item: Queued)
         // What was seen is dropped, so only new sessions and new events are added; the draft, the queue
         // and the scroll position are not touched.
         applyEvents(id, view.events);
-        core.patchChat(id, (c) => withUnsaved({ ...c, blockedReason: view.blocked_reason }, view));
+        // Nothing runs here: a call left open by another process is settled, as after a first read.
+        core.patchChat(id, (c) => settleChat(withUnsaved({ ...c, blockedReason: view.blocked_reason }, view)));
       } catch {
         // The chat shows what it had; the next open or list read tries again.
       } finally {

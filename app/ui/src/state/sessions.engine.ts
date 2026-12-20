@@ -49,8 +49,10 @@ export async function trial(seed: number, kind: Kind, trace = false): Promise<{ 
    * What a message pressed now must run with, worked out from the saved settings the way the engine
    * reads them (a model the config doesn't define is the default; a budget only for a model that takes one).
    */
+  // The choice itself, as the user made it: not what the engine has saved so far.
+  let mine: { model: string | null; turn_budget: number | null; mode: string | null } = { model: 'm', turn_budget: null, mode: null };
   const settingsNow = (): Chosen => {
-    const saved = s.getState().bootstrap?.settings;
+    const saved = mine;
     const known = MODELS.find((m) => m.name === saved?.model);
     const model = known ? known.name : 'm';
     const can = (known ?? MODELS.find((m) => m.name === 'm'))?.can_set_budget ?? false;
@@ -64,6 +66,7 @@ export async function trial(seed: number, kind: Kind, trace = false): Promise<{ 
       turn_budget: [null, 10, 40][pick(3)],
     };
     L(`  settings ${JSON.stringify(patch)}`);
+    mine = { ...mine, ...patch };
     void s.saveSettings(patch);
   };
   const submit = () => {

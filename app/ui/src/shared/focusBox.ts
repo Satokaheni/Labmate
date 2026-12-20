@@ -18,16 +18,17 @@ function movedAway(active: Element): boolean {
   return byKeyboard && active.closest('.sidebar') !== null;
 }
 
-export function focusBox(): void {
+/** `anyway`: the user asked for a new chat, so the box takes the focus from a field or a row too, but not from a dialog. */
+export function focusBox(anyway = false): void {
   const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Labmate"]');
   if (!box || box.disabled || box.closest('[inert]')) return;
   const active = document.activeElement;
   if (active === box) return;
-  if (active && active !== document.body && movedAway(active)) return;
+  if (active && active !== document.body && (anyway ? active.closest('dialog') !== null : movedAway(active))) return;
   box.focus();
 }
 
 /** After the click that changes what is on screen has been drawn. */
-export function focusBoxSoon(): void {
-  setTimeout(focusBox, 0);
+export function focusBoxSoon(anyway = false): void {
+  setTimeout(() => focusBox(anyway), 0);
 }

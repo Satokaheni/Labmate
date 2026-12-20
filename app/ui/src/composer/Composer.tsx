@@ -2,6 +2,7 @@
 // and Send (Stop during a run) on the right. The queue, the notice and the approval card sit around
 // it. The text is the store's draft (`useDraft`); sending is in `useSend`; this file wires them.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { sameConfig } from '../shell/SetupScreen';
 import { configSentence, missingFolder, NEW_CHAT_IN_FOLDER } from '../shell/notices';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
@@ -157,7 +158,7 @@ export function Composer() {
       await store.reloadConfig();
       // Never silent: when the file is still the way it was, the banner says so.
       const next = store.getState().bootstrap?.config;
-      if (next && setup && next.state === setup.state && (next.state === 'ready' || next.path === (setup as { path: string }).path)) setConfigError('Still the same.');
+      if (next && setup && next.state !== 'ready' && sameConfig(next, setup)) setConfigError('Still the same.');
     } catch (e) {
       setConfigError(errorText(e));
     }
@@ -261,7 +262,9 @@ export function Composer() {
             className={styles.send}
             aria-label="Send"
             disabled={!draft.hasText || checking || (!running && !canSend)}
-            onClick={() => {
+            onClick={(e) => {
+              // The second click of a double click on the approval card can land here.
+              if (e.detail > 1) return;
               void submit();
               focusBox();
             }}

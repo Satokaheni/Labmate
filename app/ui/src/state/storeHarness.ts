@@ -71,6 +71,8 @@ export interface HarnessOptions {
   holdDelete?: boolean;
   /** What the folder dialog answers. */
   chooseFolder?: () => Promise<string | null>;
+  /** Every listConversations waits until the test resolves it, with the list as it was when asked. */
+  holdList?: boolean;
   /** The models the config defines. */
   models?: ModelInfo[];
 }
@@ -82,6 +84,7 @@ export function harness(opts: HarnessOptions = {}) {
   const opens: Array<{ id: string; resolve: (v: ConversationView) => void }> = [];
   const saves: Array<{ settings: Settings; resolve: () => void }> = [];
   const attachGates: Array<() => void> = [];
+  const listReads: Array<{ resolve: () => void }> = [];
   const deletes: Array<{ id: string; resolve: () => void; reject: (e: unknown) => void }> = [];
   const calls = { answers: [] as unknown[][], stops: [] as string[], saved: [] as Settings[], deleted: [] as string[], lists: 0, boots: 0, attachCalls: 0, opened: 0 };
   let deleteFailures = opts.failDeletes ?? 0;
@@ -130,11 +133,14 @@ export function harness(opts: HarnessOptions = {}) {
     },
     listConversations: async () => {
       calls.lists++;
-      return boot.conversations;
+      const snapshot = [...boot.conversations];
+      if (!opts.holdList) return boot.conversations;
+      return new Promise<typeof snapshot>((resolve) => listReads.push({ resolve: () => resolve(snapshot) }));
     },
     renameConversation: async () => {},
     deleteConversation: (id) => {
       calls.deleted.push(id);
+      boot.conversations = boot.conversations.filter((c) => c.id !== id);
       if (opts.holdDelete) return new Promise<void>((resolve, reject) => deletes.push({ id, resolve, reject }));
       if (deleteFailures-- > 0) return Promise.reject(new Error('The chat could not be deleted.'));
       return Promise.resolve();
@@ -146,7 +152,7 @@ export function harness(opts: HarnessOptions = {}) {
     recordMeter: async () => {},
   };
   const store: Store = createStore(api, { schedule: frames.schedule });
-  return { store, calls, sends, attaches, opens, saves, frames, attachGates, deletes, boot, opensCount: () => calls.opened };
+  return { store, calls, sends, attaches, opens, saves, frames, attachGates, deletes, listReads, boot, opensCount: () => calls.opened };
 }
 
 export function ev(conversation: string, event: UiEvent, extra: Partial<UiEnvelope> = {}): UiEnvelope {

@@ -23,7 +23,7 @@ export function SetupLayout({ children }: { children: ReactNode }) {
   );
 }
 
-const sameConfig = (a: ConfigState, b: ConfigState): boolean =>
+export const sameConfig = (a: ConfigState, b: ConfigState): boolean =>
   a.state === b.state &&
   (a.state === 'ready' || b.state === 'ready' || (a.path === b.path && (a.state === 'missing' || a.message === (b as { message: string }).message)));
 

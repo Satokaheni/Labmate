@@ -60,6 +60,26 @@ describe('FilePicker', () => {
   });
 });
 
+describe('a name with an unusual space', () => {
+  const shot = 'Screenshot 2026-12-19 at 8.41.02\u202FPM.png';
+  it('is shown with a plain space and inserted as it is', async () => {
+    const { props } = picker({ search: vi.fn(async () => [shot]) });
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBe(1));
+    expect(screen.getByRole('option').textContent).toBe('Screenshot 2026-12-19 at 8.41.02 PM.png');
+    expect(screen.getByRole('option').getAttribute('aria-disabled')).toBeNull();
+    screen.getByRole('option').click();
+    expect(props.onPick).toHaveBeenCalledWith(shot);
+  });
+
+  it('a zero-width character or a bidi mark is still refused, and shown as a mark', async () => {
+    const { props } = picker({ search: vi.fn(async () => ['a\u200Bb.png', 'c\u2066d.png']) });
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBe(2));
+    screen.getAllByRole('option').forEach((o) => o.click());
+    expect(props.onPick).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('option')[0].textContent).toBe('a⟨U+200B⟩b.png');
+  });
+});
+
 describe('names that cannot be read as they are', () => {
   it('shows hidden characters as marks and does not insert such a name or one with a quote', async () => {
     const names = ['evil\u202Egpj.txt', 'say "hi".txt', 'fine.txt'];

@@ -12,7 +12,6 @@ import styles from './notices.module.css';
 
 /** Clicks in this window after the card appears are ignored. */
 export const GUARD_MS = 300;
-/** More lines than this are cut, with half a line showing, and the box says how many there are. */
 
 interface ApprovalCardProps {
   approval: Approval;

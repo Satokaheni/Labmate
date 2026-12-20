@@ -92,3 +92,24 @@ describe('a chat continued somewhere else', () => {
     expect(t.end?.status).toBe('done');
   });
 });
+
+describe('a turn of another process that was cut off, seen on a second read', () => {
+  it('has no call still spinning, as after a first read', async () => {
+    const views: Record<string, ReturnType<typeof viewOf>> = { c1: viewOf('c1', turn(1)) };
+    const h = harness({ views, listed: ['c1'] });
+    h.boot.conversations[0].turns = 1;
+    await h.store.start();
+    h.store.openChat('c1');
+    await settle();
+    const cut = [
+      ev('c1', turnStarted('goal 2'), { session: 's2', turn: 2, seq: 1 }),
+      ev('c1', { type: 'tool_started', id: 'k', call: { id: 'k', name: 'shell', label: 'shell', detail: 'ls', added: null, removed: null, arguments: '{}' } } as never, { session: 's2', turn: 2, seq: 2 }),
+    ];
+    views.c1 = { ...viewOf('c1', [...turn(1), ...cut]), unsaved: ['s2'] };
+    h.boot.conversations[0].turns = 2;
+    await h.store.refreshList();
+    await settle();
+    const t = h.store.getState().chats.c1.turns.find((x) => x.turn === 2)!;
+    expect(t.steps.filter((s) => s.kind === 'tool' && (s.state === 'running' || s.state === 'waiting'))).toEqual([]);
+  });
+});

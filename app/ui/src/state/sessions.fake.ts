@@ -119,9 +119,12 @@ export function createWorld(seed: number, kind: Kind, trace: boolean) {
       replay: null,
     }),
     listConversations: async () => [],
-    saveSettings: async (settings) => ({
-      settings, config: READY, conversations: [], running: [], mac: false, replay: null,
-    }),
+    // A save is one of the pending ops: it lands when the random user's turn comes, so a message can be
+    // pressed while a choice is still on its way.
+    saveSettings: (settings) =>
+      new Promise((resolve) => {
+        ops.push(() => resolve({ settings, config: READY, conversations: [], running: [], mac: false, replay: null }));
+      }),
     checkModel: async () => ({ answers: true, detail: '' }),
     sendMessage: (a, on) =>
       new Promise((res, rej) => {

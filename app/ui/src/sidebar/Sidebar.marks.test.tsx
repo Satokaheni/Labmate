@@ -89,3 +89,21 @@ describe('a chat with an error the user has not seen', () => {
     await waitFor(() => expect(row().querySelector('[aria-label="Has an error you have not seen"]')).toBeNull());
   });
 });
+
+describe('a new chat that could not be sent', () => {
+  it('is on the collapsed rail as an error mark', async () => {
+    render(<App api={fakeApi({ list: [info('c1', { title: 'Quiet' })] })} />);
+    await screen.findAllByText('Quiet');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }));
+    const rail = document.querySelector('.sidebar[data-rail="true"]') as HTMLElement;
+    await act(async () => {
+      storeOf().newChat('/w');
+      const to = storeOf().getState().open;
+      storeOf().setDraft('hello');
+      storeOf().failSend(to, 'Not answering.');
+    });
+    // The open chat is the one that failed, so it is seen; another chat is open when the mark counts.
+    await act(async () => storeOf().openChat('c1'));
+    await waitFor(() => expect(rail.querySelector('[aria-label="Has an error you have not seen"]')).not.toBeNull());
+  });
+});

@@ -43,6 +43,23 @@ describe('a config that goes missing or breaks later', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Still the same.'));
   });
 
+  it('Try again after a different mistake shows the new one, not "Still the same."', async () => {
+    let n = 0;
+    const bad = (line: number) => ({ state: 'invalid', path: PATH, message: `harness.toml has a mistake at line ${line}.`, from_env: false });
+    const api = fakeApi({ bootstrap: async () => boot({ config: (n++ === 0 ? bad(3) : bad(40)) as never }) });
+    render(
+      <ApiProvider api={api}>
+        <StoreProvider>
+          <Composer />
+        </StoreProvider>
+      </ApiProvider>,
+    );
+    await act(async () => {});
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('line 40'));
+    expect(screen.getByRole('alert').textContent).not.toContain('Still the same.');
+  });
+
   it('the model pill says No model while the config is broken', async () => {
     await mount({ state: 'missing', path: PATH, from_env: false });
     expect(await screen.findByRole('button', { name: /No model/ })).toBeTruthy();

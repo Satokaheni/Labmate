@@ -57,6 +57,18 @@ describe('second clicks', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /Remove queued message/ })[0], { detail: 2 });
     expect(screen.getAllByRole('button', { name: /Remove queued message/ })).toHaveLength(1);
   });
+
+  it('the second click of a double click that lands on Send sends nothing', async () => {
+    const { el } = await runningChat();
+    el.value = 'half a thought';
+    fireEvent.input(el);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 2 });
+    await act(async () => {});
+    expect(screen.queryAllByRole('button', { name: /Remove queued message/ })).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 1 });
+    await act(async () => {});
+    expect(screen.getAllByRole('button', { name: /Remove queued message/ })).toHaveLength(1);
+  });
 });
 
 describe('Enter in an empty box', () => {

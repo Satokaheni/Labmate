@@ -7,6 +7,8 @@ import type { StoreState } from './model';
 
 export function createSettingsSaver(api: Api, get: () => StoreState, set: (next: StoreState) => void) {
   let latest: Settings | null = null;
+  /** What the engine last confirmed: a choice that could not be saved goes back to it. */
+  let confirmed: Settings | null = null;
   let desired: Settings | null = null;
   let saving: Promise<void> | null = null;
 
@@ -17,9 +19,13 @@ export function createSettingsSaver(api: Api, get: () => StoreState, set: (next:
         desired = null;
         try {
           const boot = await api.saveSettings(next);
+          confirmed = boot.settings;
           if (!desired) set({ ...get(), bootstrap: boot, settingsError: null });
         } catch (e) {
-          set({ ...get(), settingsError: errorText(e) });
+          const boot = get().bootstrap;
+          // The failed choice is not kept for a later save either, unless a newer one is on its way.
+          if (!desired) latest = null;
+          set({ ...get(), settingsError: errorText(e), bootstrap: boot && confirmed && !desired ? { ...boot, settings: confirmed } : boot });
         }
       }
     } finally {
@@ -31,9 +37,12 @@ export function createSettingsSaver(api: Api, get: () => StoreState, set: (next:
     /** The settings as last chosen, even while their save is still going. */
     latest: () => latest,
     save(patch: Partial<Settings>): Promise<void> {
-      const base = latest ?? get().bootstrap?.settings;
-      if (!base) return Promise.resolve();
-      latest = { ...base, ...patch };
+      const boot = get().bootstrap;
+      if (!boot) return Promise.resolve();
+      confirmed ??= boot.settings;
+      latest = { ...(latest ?? boot.settings), ...patch };
+      // The choice holds from this moment: the pill shows it, and a message sent before the save is back runs with it.
+      set({ ...get(), bootstrap: { ...boot, settings: latest } });
       desired = latest;
       saving ??= drain();
       return saving;

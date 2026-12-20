@@ -107,14 +107,22 @@ export const FilePicker = forwardRef<PickerHandle, FilePickerProps>(function Fil
           title={unsafeName(path) ? 'This name has hidden characters or a quote, so it is not inserted' : undefined}
           onClick={() => !unsafeName(path) && onPick(path)}
         >
-          <span className={styles.mono}>{visibleText(path).text}</span>
+          <span className={styles.mono}>{shownName(path)}</span>
         </button>
       ))}
     </Menu>
   );
 });
 
-/** A name the user cannot read as it is, or that would break the quoting: shown with marks, never inserted. */
+// Never inserted: control, bidi and zero-width characters (they change what the name looks like), and
+// quotes and line breaks (they break the quoting). Other unusual spaces, such as the narrow no-break
+// space in macOS screenshot names, are fine: the list shows them as a plain space.
+const REFUSED = /[\p{Cc}\p{Zl}\p{Zp}\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF"]/u;
 function unsafeName(path: string): boolean {
-  return visibleText(path).changed || /["\r\n]/.test(path);
+  return REFUSED.test(path);
+}
+
+/** What the list shows: unusual spaces as a plain space, anything else invisible as a mark. */
+function shownName(path: string): string {
+  return visibleText(path.replace(/[\p{Zs}]/gu, ' ')).text;
 }

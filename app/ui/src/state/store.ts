@@ -74,6 +74,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       // An error that comes while the user is elsewhere is marked, so the sidebar can say so.
       const here = state.open.kind === 'chat' && state.open.id === id;
       if (next.error !== null && next.error !== before.error && !here) next = { ...next, errorUnseen: true };
+      if (next.error === null && next.errorUnseen) next = { ...next, errorUnseen: false };
       setState({ ...state, chats: { ...state.chats, [id]: next } });
     },
     patchFresh(token, change) {
@@ -103,10 +104,16 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
   const sending = createSending(core, loading);
   const batcher = createBatcher<Item>(loading.deliver, options.schedule);
 
+  let listAsked = 0;
+  let listShown = 0;
   async function refreshList(): Promise<void> {
+    const mine = ++listAsked;
     try {
       // Read the list first: the state may change while it loads, and must not be copied before.
       const list = await api.listConversations();
+      // An older read that comes back late does not undo a newer one (a delete, a rename).
+      if (mine < listShown) return;
+      listShown = mine;
       setState({ ...state, list });
       // The list may know turns a chat does not show (continued in the command line).
       for (const id of Object.keys(state.chats)) void loading.refreshIfStale(id);
@@ -258,8 +265,13 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       setState({ ...state, folderError: null });
     },
     failSend(to, message) {
-      if (to.kind === 'fresh') core.patchFresh(to.token, (f) => ({ ...f, error: message, retry: true }));
-      else core.patchChat(to.id, (c) => ({ ...c, error: message, retry: true }));
+      // A fresh chat that became a chat meanwhile gets the error there. The old error goes first, so the same words again count as news.
+      const at = target(to);
+      if (at?.kind === 'fresh') core.patchFresh(at.token, (f) => ({ ...f, error: message, retry: true }));
+      else if (at) {
+        core.patchChat(at.id, (c) => ({ ...c, error: null }));
+        core.patchChat(at.id, (c) => ({ ...c, error: message, retry: true }));
+      }
     },
     dismissError() {
       if (state.open.kind === 'fresh') core.patchFresh(state.open.token, (f) => ({ ...f, error: null, retry: false }));
