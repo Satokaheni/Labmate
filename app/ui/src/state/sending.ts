@@ -26,13 +26,14 @@ function gather(text: string, queue: string[], draft: string) {
  */
 function withoutText(draft: string, text: string): string {
   const sent = text.trim();
-  const held = draft.trim();
-  if (held === sent) return '';
-  for (let at = held.indexOf(sent); sent !== '' && at >= 0; at = held.indexOf(sent, at + 1)) {
-    const before = held.slice(0, at);
-    const after = held.slice(at + sent.length);
-    if (!(before === '' || before.endsWith('\n\n')) || !(after === '' || /^\s/.test(after))) continue;
-    return [before.trimEnd(), after.trimStart()].filter((part) => part !== '').join('\n\n');
+  if (draft.trim() === sent) return '';
+  for (let at = draft.indexOf(sent); sent !== '' && at >= 0; at = draft.indexOf(sent, at + 1)) {
+    const before = draft.slice(0, at);
+    const after = draft.slice(at + sent.length);
+    if (!(before.trim() === '' || before.endsWith('\n\n')) || !(after === '' || /^\s/.test(after))) continue;
+    // The user may still be typing: the end stays as it is, and only what parts the two texts goes.
+    const rest = after.replace(/^(?:[ \t]*\n)+|^[ \t]/, '');
+    return [before.trimEnd(), rest].filter((part) => part !== '').join('\n\n');
   }
   return draft;
 }

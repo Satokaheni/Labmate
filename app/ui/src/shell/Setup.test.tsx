@@ -12,7 +12,7 @@ beforeEach(() => {
   document.documentElement.dataset.platform = 'other';
 });
 
-const missing = { state: 'missing' as const, path: '/Users/z/Library/Application Support/Labmate/harness/config' };
+const missing = { state: 'missing' as const, path: '/Users/z/Library/Application Support/Labmate/harness/config', from_env: false };
 
 describe('the setup screen', () => {
   it('a missing config says where it looked, and offers to choose a folder', async () => {
@@ -42,7 +42,7 @@ describe('the setup screen', () => {
   });
 
   it('an invalid config shows the loader\'s message and Try again', async () => {
-    const api = fakeApi({ config: { state: 'invalid', message: 'models.json has no default model.' } });
+    const api = fakeApi({ config: { state: 'invalid', path: '/cfg', message: 'models.json has no default model.', from_env: false } });
     render(<App api={api} />);
     expect(await screen.findByText('models.json has no default model.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));

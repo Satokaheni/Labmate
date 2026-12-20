@@ -63,6 +63,20 @@ describe('send names its chat', () => {
     await sending;
   });
 
+  it.each([
+    ['a space the user has just typed stays', 'go and ', 'and '],
+    ['a line break the user has just typed stays', 'go\n\n- one\n', '- one\n'],
+    ['the first line typed after it keeps its indentation', 'go\n    indented', '    indented'],
+    ['a longer word that begins with it is not cut', 'good morning', 'good morning'],
+  ])('%s', async (_, draft, left) => {
+    const h = harness();
+    await h.store.start();
+    h.store.setDraft(draft);
+    void h.store.send('go');
+    await settle();
+    expect(Object.values(h.store.getState().fresh)[0].draft).toBe(left);
+  });
+
   it('text that came back above the draft, and text typed below it, both stay when the middle is sent', async () => {
     const h = harness({ listed: ['c1'], views: { c1: viewOf('c1') } });
     await h.store.start();
