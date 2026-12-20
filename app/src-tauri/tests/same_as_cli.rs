@@ -1,19 +1,37 @@
 //! The app runs the same engine as the `labmate` command line: given the same goal, model, config
 //! and folder, both send the same first request, byte for byte, and store the same config hash.
-//! The model is a mock server that records what it is sent. The CLI is the built binary.
+//! The model is a mock server that records what it is sent. The CLI is the built binary: its path
+//! is in `LABMATE_CLI` (`app/check.sh` sets it), else `harness/target/debug/labmate`. A missing
+//! binary fails these tests, never skips them, and they are `#[ignore]`d so a plain `cargo test`
+//! without a built binary doesn't run them: `check.sh` runs them by name.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use common::{Collect, Fixture, args, text};
+use common::{Collect, Fixture, args, text, tool};
 use lm_core::permissions::PermissionMode;
 use rusqlite::Connection;
+use serde_json::json;
 
-fn cli_binary() -> Option<PathBuf> {
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harness/target/debug/labmate");
-    bin.is_file().then_some(bin)
+fn cli_binary() -> PathBuf {
+    cli_binary_at(std::env::var_os("LABMATE_CLI"))
+}
+
+/// The binary at `named` (the value of `LABMATE_CLI`), else the harness's debug build. A binary
+/// that isn't there is a failure with the reason, not a skip.
+fn cli_binary_at(named: Option<std::ffi::OsString>) -> PathBuf {
+    let bin = named.map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../harness/target/debug/labmate"),
+        PathBuf::from,
+    );
+    assert!(
+        bin.is_file(),
+        "the labmate binary isn't at {}",
+        bin.display()
+    );
+    bin
 }
 
 /// What differs between two runs of the same thing, and is named here so nothing else may:
@@ -35,6 +53,33 @@ fn without_times(v: &mut serde_json::Value) {
 fn dump(store: &Path) -> Vec<String> {
     let db = Connection::open(store).unwrap();
     let mut out = Vec::new();
+    // The chat itself: its title, folder, model, how many turns it has and the history it saved.
+    let chats: Vec<(String, String, String, String, i64, Option<String>)> = db
+        .prepare("SELECT id, title, workspace, model, turns, history FROM conversations")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(chats.len(), 1, "one chat in each store");
+    for (id, title, folder, model, turns, history) in chats {
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&history.expect("the chat saved its history")).unwrap();
+        without_times(&mut saved);
+        let saved = saved.to_string().replace(&id, "<conversation>");
+        out.push(format!(
+            "chat title={title} folder={folder} model={model} turns={turns} history={saved}"
+        ));
+    }
     let mut q = db
         .prepare("SELECT id, conversation_id, turn, goal, model, config_hash, status FROM sessions ORDER BY turn")
         .unwrap();
@@ -84,7 +129,7 @@ fn cli(bin: &Path, fx: &Fixture, store: &Path, command: &str, goals: &[&str], ex
     if command == "run" {
         cmd.arg(goals[0]);
     }
-    cmd.args(["--permission", "full-access", "--model", "mock"])
+    cmd.args(["--permission", "full-access"])
         .arg("--config")
         .arg(fx.config())
         .arg("--store")
@@ -116,17 +161,15 @@ async fn app(fx: &Fixture, goals: &[&str]) {
     let mut conversation = None;
     for goal in goals {
         let sink = Collect::new();
+        let mut start = args(
+            conversation.clone(),
+            &fx.ws(),
+            goal,
+            PermissionMode::FullAccess,
+        );
+        start.model = MODEL.into();
         let started = sessions
-            .start(
-                &fx.config(),
-                args(
-                    conversation.clone(),
-                    &fx.ws(),
-                    goal,
-                    PermissionMode::FullAccess,
-                ),
-                sink.clone(),
-            )
+            .start(&fx.config(), start, sink.clone())
             .await
             .unwrap();
         sink.until_closed().await;
@@ -134,71 +177,139 @@ async fn app(fx: &Fixture, goals: &[&str]) {
     }
 }
 
-async fn fixture() -> Fixture {
-    let fx = Fixture::new().await;
-    fx.write_harness(&["write_file", "list_dir", "shell"]);
-    fx.script(vec![text("Done.")]).await;
-    fx
+const SHIPPED: &str = "../../harness/config";
+const MODEL: &str = "qwen38-27b";
+
+/// The shipped config, with every model's address pointing at the mock server: all its tools,
+/// prompt rules, guards and sampler values, as a measurement would use them.
+fn use_shipped_config(fx: &Fixture) {
+    fn copy(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let to = dst.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join(SHIPPED),
+        &fx.config(),
+    );
+    let models = fx.config().join("models.toml");
+    let text = std::fs::read_to_string(&models).unwrap();
+    let url = format!("{}/v1", fx.server.uri());
+    assert!(text.contains("http://127.0.0.1:18000/v1"));
+    std::fs::write(models, text.replace("http://127.0.0.1:18000/v1", &url)).unwrap();
+}
+
+/// The model's replies for the goals: the first turn calls a tool, then answers; later turns
+/// answer. A tool result and a saved tool call are then compared too.
+fn replies(turns: usize) -> Vec<wiremock::ResponseTemplate> {
+    let write = tool(
+        "c1",
+        "write_file",
+        json!({"path": "out.txt", "content": "hello"}),
+    );
+    let mut replies = vec![write, text("Wrote it.")];
+    replies.extend((1..turns).map(|_| text("Done.")));
+    replies
+}
+
+/// Empties the workspace, so the second side starts from the same folder as the first.
+fn reset(ws: &Path) {
+    for entry in std::fs::read_dir(ws).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).unwrap();
+        } else {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 }
 
 /// Runs the CLI, then the app, against one mock server. Returns each side's requests and store.
 async fn both(
-    bin: &Path,
     command: &str,
     goals: &[&str],
     extra: &[&str],
 ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
-    let fx = fixture().await;
+    let bin = cli_binary();
+    let fx = Fixture::new().await;
+    use_shipped_config(&fx);
+    fx.script(replies(goals.len())).await;
     let cli_store = fx.dir.path().join("cli.db");
-    cli(bin, &fx, &cli_store, command, goals, extra);
+    let mut extra = extra.to_vec();
+    extra.extend(["--model", MODEL]);
+    cli(&bin, &fx, &cli_store, command, goals, &extra);
     let from_cli = fx.requests().await;
+    assert!(
+        fx.ws().join("out.txt").is_file(),
+        "the tool ran on the CLI side"
+    );
+    reset(&fx.ws());
+    // A new script starts the replies again, and clears the requests recorded so far.
+    fx.script(replies(goals.len())).await;
     app(&fx, goals).await;
-    let from_app = fx.requests().await[from_cli.len()..].to_vec();
+    assert!(
+        fx.ws().join("out.txt").is_file(),
+        "the tool ran on the app side"
+    );
+    let from_app = fx.requests().await;
     (from_cli, from_app, dump(&cli_store), dump(&fx.store()))
 }
 
-fn skip_note() {
-    eprintln!(
-        "SKIPPED: the labmate binary is not built; run `cargo build -p lm-cli` in harness/ (check.sh does)"
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the built labmate binary: set LABMATE_CLI or run with --ignored after cargo build -p lm-cli"]
+async fn the_first_turn_is_the_same_as_labmate_run() {
+    let (cli_req, app_req, cli_store, app_store) = both("run", &["Say hi"], &[]).await;
+    assert_eq!(cli_req.len(), 2, "the tool call, then the answer");
+    assert_eq!(cli_req, app_req, "every request, byte for byte");
+    assert_eq!(cli_store, app_store);
+    assert!(
+        cli_store.iter().any(|l| l.contains("tool_result")),
+        "{cli_store:?}"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_first_turn_is_the_same_as_labmate_run() {
-    let Some(bin) = cli_binary() else {
-        return skip_note();
-    };
-    let (cli_req, app_req, cli_store, app_store) = both(&bin, "run", &["Say hi"], &[]).await;
-    assert_eq!(cli_req.len(), 1);
-    assert_eq!(cli_req[0], app_req[0], "the first request, byte for byte");
-    assert_eq!(cli_store, app_store);
-    assert!(cli_store[0].contains("hash="), "{cli_store:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the built labmate binary: set LABMATE_CLI or run with --ignored after cargo build -p lm-cli"]
 async fn two_turns_in_one_conversation_are_the_same_as_labmate_chat() {
-    let Some(bin) = cli_binary() else {
-        return skip_note();
-    };
     let goals = ["Say hi", "Now say bye"];
-    let (cli_req, app_req, cli_store, app_store) = both(&bin, "chat", &goals, &[]).await;
-    assert_eq!(cli_req.len(), 2);
-    assert_eq!(cli_req, app_req, "both requests, byte for byte");
+    let (cli_req, app_req, cli_store, app_store) = both("chat", &goals, &[]).await;
+    assert_eq!(
+        cli_req.len(),
+        3,
+        "turn one makes two requests, turn two one"
+    );
+    assert_eq!(cli_req, app_req, "every request, byte for byte");
     assert_eq!(cli_store, app_store);
-    let hashes: Vec<&String> = cli_store
+    let sessions = cli_store
         .iter()
         .filter(|l| l.starts_with("session"))
-        .collect();
-    assert_eq!(hashes.len(), 2, "{cli_store:?}");
+        .count();
+    assert_eq!(sessions, 2, "{cli_store:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the built labmate binary: set LABMATE_CLI or run with --ignored after cargo build -p lm-cli"]
 async fn a_changed_setting_is_seen_by_the_comparison() {
     // The comparison must be able to fail: one setting changed on the CLI side only.
-    let Some(bin) = cli_binary() else {
-        return skip_note();
-    };
     let extra = ["--set", "guards.citations=false"];
-    let (_, _, cli_store, app_store) = both(&bin, "run", &["Say hi"], &extra).await;
-    assert_ne!(cli_store[0], app_store[0], "the config hash differs");
+    let (_, _, cli_store, app_store) = both("run", &["Say hi"], &extra).await;
+    let hash = |dump: &[String]| dump.iter().find(|l| l.starts_with("session")).cloned();
+    assert_ne!(
+        hash(&cli_store),
+        hash(&app_store),
+        "the config hash differs"
+    );
+}
+
+#[test]
+fn a_missing_binary_fails_instead_of_skipping() {
+    let result = std::panic::catch_unwind(|| cli_binary_at(Some("/no/such/labmate".into())));
+    assert!(result.is_err());
 }

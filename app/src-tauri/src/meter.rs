@@ -1,7 +1,9 @@
 //! The speed meter's engine half. The view measures frames; this writes one measurement to the
 //! file named by `LABMATE_METER_OUT`, and nowhere else. It exists only when `LABMATE_REPLAY` has
 //! `meter=1`: without it the command is an error that says so. The app also records when its
-//! process started and puts that in the file, so launch to first frame is a subtraction.
+//! process started, as the first thing `main` does, and again once `env_path::fix` has run (the
+//! login shell can take seconds). Both go in the file, so launch to first frame is a subtraction
+//! and the shell's share of it can be seen.
 
 use std::ffi::OsString;
 use std::sync::OnceLock;
@@ -56,8 +58,17 @@ pub fn enabled(replay: Option<&str>) -> bool {
     replay.is_some_and(|r| r.split('&').any(|part| part == "meter=1"))
 }
 
-/// Checks the measurement and writes it, with the process start, to the named file.
-pub fn write(env: &MeterEnv, m: &Measurement, process_started_ms: f64) -> Result<(), String> {
+/// The two marks taken at start-up, in Unix milliseconds.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Starts {
+    /// The first thing `main` does.
+    pub process_ms: f64,
+    /// Right after `env_path::fix`, which may wait for the login shell.
+    pub env_fixed_ms: Option<f64>,
+}
+
+/// Checks the measurement and writes it, with the start-up marks, to the named file.
+pub fn write(env: &MeterEnv, m: &Measurement, starts: Starts) -> Result<(), String> {
     if !enabled(env.replay.as_deref()) {
         return Err(NOT_AVAILABLE.into());
     }
@@ -74,7 +85,8 @@ pub fn write(env: &MeterEnv, m: &Measurement, process_started_ms: f64) -> Result
         "focused": m.focused,
         "first_frame_at_ms": m.first_frame_at_ms,
         "answer_complete_at_ms": m.answer_complete_at_ms,
-        "process_started_ms": process_started_ms,
+        "process_started_ms": starts.process_ms,
+        "env_fixed_ms": starts.env_fixed_ms,
     });
     std::fs::write(out, format!("{body}\n")).map_err(|e| {
         eprintln!(
@@ -106,6 +118,7 @@ fn check(m: &Measurement) -> Result<(), String> {
 }
 
 static PROCESS_START: OnceLock<f64> = OnceLock::new();
+static ENV_FIXED: OnceLock<f64> = OnceLock::new();
 
 fn now_ms() -> f64 {
     SystemTime::now()
@@ -113,13 +126,21 @@ fn now_ms() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
-/// Records the process start (Unix milliseconds) at the first call and returns it. Called as
-/// early as the app can in `run`.
+/// Records the process start (Unix milliseconds) at the first call and returns it. `main` calls it
+/// first of all, and `run` again; the first call wins.
 pub fn mark_process_start() -> f64 {
     *PROCESS_START.get_or_init(now_ms)
 }
 
-/// The recorded process start, if `mark_process_start` has run.
-pub fn process_started_ms() -> Option<f64> {
-    PROCESS_START.get().copied()
+/// Records the time after `env_path::fix`, at the first call, and returns it.
+pub fn mark_env_fixed() -> f64 {
+    *ENV_FIXED.get_or_init(now_ms)
+}
+
+/// The marks taken so far. The process start is marked now if nothing has marked it.
+pub fn starts() -> Starts {
+    Starts {
+        process_ms: mark_process_start(),
+        env_fixed_ms: ENV_FIXED.get().copied(),
+    }
 }

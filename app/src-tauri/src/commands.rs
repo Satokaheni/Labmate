@@ -219,6 +219,14 @@ pub async fn reveal_folder(engine: State<'_, Engine>, path: String) -> Result<()
     blocking(move || crate::links::reveal_folder(&sessions, &path)).await
 }
 
+/// Writes one speed measurement to the file `LABMATE_METER_OUT` names. Only when
+/// `LABMATE_REPLAY` has `meter=1`; otherwise it is an error that says so.
+#[tauri::command]
+pub async fn record_meter(measurement: Measurement) -> Result<(), String> {
+    let env = MeterEnv::from_process();
+    blocking(move || meter::write(&env, &measurement, meter::starts())).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,16 +261,4 @@ mod tests {
             ApprovalAnswer::Reject
         );
     }
-}
-
-/// Writes one speed measurement to the file `LABMATE_METER_OUT` names. Only when
-/// `LABMATE_REPLAY` has `meter=1`; otherwise it is an error that says so.
-#[tauri::command]
-pub async fn record_meter(measurement: Measurement) -> Result<(), String> {
-    let env = MeterEnv::from_process();
-    blocking(move || {
-        let started = meter::process_started_ms().unwrap_or_else(meter::mark_process_start);
-        meter::write(&env, &measurement, started)
-    })
-    .await
 }
