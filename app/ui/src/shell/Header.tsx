@@ -49,6 +49,7 @@ export function Header({ narrow, onOpenDrawer, drawerButton }: Props) {
   const shown = failed !== null && failed.id === id ? failed.message : null;
 
   return (
+    <>
     <header className="frame-header" data-tauri-drag-region>
       {narrow && (
         <button ref={drawerButton} type="button" className="icon-button" aria-label="Show chats" onClick={onOpenDrawer}>
@@ -71,14 +72,6 @@ export function Header({ narrow, onOpenDrawer, drawerButton }: Props) {
           ) : null
         }
       />
-      {shown !== null && (
-        <div role="alert" className="header-error-bar">
-          <span>{shown}</span>
-          <button type="button" className="icon-button" aria-label="Close" onClick={() => setFailed(null)}>
-            ×
-          </button>
-        </div>
-      )}
       <HeaderActions
         chat={isChat ? { id, title, canDelete } : null}
         folder={folder}
@@ -90,5 +83,14 @@ export function Header({ narrow, onOpenDrawer, drawerButton }: Props) {
         onError={(message) => setFailed(message === null ? null : { id, message })}
       />
     </header>
+      {shown !== null && (
+        <div role="alert" className="header-error-bar">
+          <span>{shown}</span>
+          <button type="button" className="icon-button" aria-label="Close" onClick={() => setFailed(null)}>
+            ×
+          </button>
+        </div>
+      )}
+    </>
   );
 }

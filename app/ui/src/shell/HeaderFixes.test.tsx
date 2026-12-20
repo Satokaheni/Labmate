@@ -43,7 +43,7 @@ describe('a header error belongs to its chat', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Chat menu' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Show in Finder' }));
     const alert = await screen.findByText('Finder could not open that folder.');
-    expect(alert.closest('header')).not.toBeNull();
+    expect(alert.closest('header')).toBeNull();
     expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
     fireEvent.click(screen.getByText('Beta'));
     await waitFor(() => expect(storeOf().getState().open).toEqual({ kind: 'chat', id: 'b' }));

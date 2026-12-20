@@ -62,7 +62,7 @@ describe('a chat whose folder is gone', () => {
 });
 
 describe('the search field', () => {
-  it('Esc clears a search and the drawer, when open, closes too', async () => {
+  it('Esc clears a search and leaves the drawer open (m2: one Esc, one action)', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('767.98'), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
     try {
       render(<App api={fakeApi({ list: seven() })} />);
@@ -71,7 +71,7 @@ describe('the search field', () => {
       fireEvent.change(field, { target: { value: 'Chat' } });
       fireEvent.keyDown(field, { key: 'Escape' });
       expect((field as HTMLInputElement).value).toBe('');
-      expect(document.querySelector('.frame')?.getAttribute('data-drawer')).toBe('closed');
+      expect(document.querySelector('.frame')?.getAttribute('data-drawer')).toBe('open');
     } finally {
       vi.unstubAllGlobals();
     }

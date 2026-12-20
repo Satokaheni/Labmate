@@ -42,7 +42,10 @@ export function Shell() {
   useEffect(() => {
     if (!drawer) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDrawer(false);
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        setDrawer(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

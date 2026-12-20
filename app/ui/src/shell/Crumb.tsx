@@ -20,7 +20,7 @@ export function Crumb({ folder, folderLabel, editor, title }: Props) {
           <span aria-hidden="true">/</span>
         </>
       )}
-      {editor ?? <span className="crumb-title">{title}</span>}
+      {editor ?? <span className="crumb-title" title={title}>{title}</span>}
     </nav>
   );
 }

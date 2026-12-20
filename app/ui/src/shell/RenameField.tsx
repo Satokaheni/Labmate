@@ -52,7 +52,18 @@ export function RenameField({ id, title, onDone, onError }: Props) {
   useLayoutEffect(() => {
     saveLater.current = save;
   });
-  useEffect(() => () => void saveLater.current(true), []);
+  // A real unmount (the chat is left) saves the name. React's StrictMode unmounts and remounts once in
+  // development, so the save waits a microtask and does nothing when the field is back.
+  const here = useRef(false);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+      queueMicrotask(() => {
+        if (!here.current) void saveLater.current(true);
+      });
+    };
+  }, []);
 
   return (
     <input
@@ -66,6 +77,8 @@ export function RenameField({ id, title, onDone, onError }: Props) {
         if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') void save();
         if (e.key === 'Escape') {
+          // Handled here: the window's Esc does not count it toward a stop.
+          e.preventDefault();
           finished.current = true;
           onDone();
         }

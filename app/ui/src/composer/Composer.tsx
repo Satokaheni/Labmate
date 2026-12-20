@@ -2,7 +2,7 @@
 // and Send (Stop during a run) on the right. The queue, the notice and the approval card sit around
 // it. The text is the store's draft (`useDraft`); sending is in `useSend`; this file wires them.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { NEW_CHAT_IN_FOLDER } from '../shell/notices';
+import { missingFolder, NEW_CHAT_IN_FOLDER } from '../shell/notices';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
 import { runDefaults } from '../state/helpers';
@@ -32,11 +32,11 @@ interface Picker {
 }
 
 const WINDOW_CHECK_MS = 10_000;
-const BLOCKED_NOTE = "This chat's folder is gone, so it can be read but not continued.";
 const NO_MODEL_NOTE = 'No model is ready to use, so nothing can be sent. Choose one in the model menu.';
 
 /** Whether a menu or the picker is open: an Esc then closes it, and does not count toward a stop. */
 function menuIsOpen(): boolean {
+  if (document.querySelector('dialog[open], .frame[data-drawer="open"]')) return true;
   return Array.from(document.querySelectorAll('[popover]')).some((el) => {
     try {
       return el.matches(':popover-open');
@@ -60,7 +60,7 @@ export function Composer() {
   const models = boot?.config.state === 'ready' ? boot.config.models : [];
   const selected = models.find((m) => m.name === defaults.model);
   const workspace = open.kind === 'chat' ? (listed?.workspace ?? '') : (fresh?.workspace ?? '');
-  const blocked = open.kind === 'chat' ? (chat?.blockedReason ?? (listed && !listed.workspace_exists ? BLOCKED_NOTE : null)) : null;
+  const blocked = open.kind === 'chat' ? (chat?.blockedReason ?? (listed && !listed.workspace_exists ? missingFolder(listed.workspace) : null)) : null;
   const folderLocked = open.kind === 'chat' || (fresh?.pending ?? null) !== null;
   // Nothing is claimed about the model or the folder before the start is done.
   const setup = boot?.config ?? null;

@@ -13,7 +13,7 @@ import { ThemeSwitch } from './ThemeSwitch';
 import { filterChats, groupChats } from './order';
 import { readFolded, writeFolded } from './prefs';
 import { isMacPlatform, useNewChatShortcut } from './shortcut';
-import { openFolder } from './openFolder';
+import { newChatFolder } from './openFolder';
 
 export interface SidebarProps {
   /** The rail: only the mark, New chat and the toggle. */
@@ -36,7 +36,7 @@ export function Sidebar({ collapsed, narrow, width, onToggleCollapsed, onWidth, 
   const foldedSet = useMemo(() => new Set(folded), [folded]);
   const searching = query.trim() !== '';
 
-  const newChat = () => store.newChat(openFolder(store.getState()) || undefined);
+  const newChat = () => store.newChat(newChatFolder(store.getState()) || undefined);
   useNewChatShortcut(newChat);
 
   const groups = useMemo(() => groupChats(searching ? filterChats(list, query) : list), [list, query, searching]);

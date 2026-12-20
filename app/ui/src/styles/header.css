@@ -1,19 +1,24 @@
-/* Fix round 1. The header wraps, so its error bar can take the whole width under the title. */
+/* The header is one row at every width: the title takes the spare width and ends in an ellipsis. The
+   error is a row of its own under the header. */
 .frame-header {
   align-items: center;
   display: flex;
-  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.frame-header > .crumb {
+  flex: 1 1 auto;
 }
 
 .header-error-bar {
   align-items: center;
+  border-bottom: 0.5px solid var(--border);
   color: var(--err);
   display: flex;
-  flex-basis: 100%;
+  flex: none;
   font-size: var(--text-meta);
   gap: 8px;
-  order: 1;
-  padding: 4px 0;
+  padding: 6px 20px;
 }
 
 .header-error-bar span {
