@@ -1,51 +1,56 @@
+// The window. Before the store has started, or while the harness config is missing, the window is the
+// start-up or setup screen; once set up it is the sidebar and the centre column.
+import { useEffect } from 'react';
 import type { Api } from './api/types';
 import { ApiProvider } from './api/context';
-import { StoreProvider } from './state/context';
-import { useStore } from './state/context';
-import { useChat, useOpenChat, useStartError } from './state/hooks';
-import { ChatView } from './chat/ChatView';
-import { Frame } from './shell/Frame';
-import { Mark } from './shell/Mark';
+import { StoreProvider, useStore } from './state/context';
+import { useBootstrap, useStartError } from './state/hooks';
+import { Shell } from './shell/Shell';
+import { SetupLayout, SetupScreen } from './shell/SetupScreen';
+import { applyTheme, type Theme } from './shell/theme';
+import './styles/sidebar.css';
+import './styles/shell.css';
 
-/** Says why the store could not start, with a way to try again. The window is up either way. */
+const THEMES: Theme[] = ['system', 'light', 'dark'];
+
+/** Says why the store could not start, with a way to try again. */
 export function StartNotice() {
   const store = useStore();
   const error = useStartError();
   if (error === null) return null;
   return (
-    <div role="alert" className="start-notice">
-      <p>Labmate could not start: {error}</p>
-      <button type="button" onClick={() => void store.start()}>
-        Try again
-      </button>
-    </div>
+    <SetupLayout>
+      <div role="alert" className="start-notice">
+        <p className="setup-text">Labmate could not start: {error}</p>
+        <div className="setup-actions">
+          <button type="button" className="primary-button" onClick={() => void store.start()}>
+            Try again
+          </button>
+        </div>
+      </div>
+    </SetupLayout>
   );
 }
 
-/** The chat on screen. A fresh chat, not yet started, has no column yet. */
-function OpenChatView() {
-  const open = useOpenChat();
-  const chat = useChat(open.kind === 'chat' ? open.id : '');
-  if (open.kind !== 'chat' || !chat) return null;
-  // A key per chat: another chat starts at its own bottom, not at the old one's scroll position.
-  return <ChatView key={chat.id} chat={chat} />;
+function Window() {
+  const error = useStartError();
+  const boot = useBootstrap();
+  const saved = boot?.settings.theme;
+
+  useEffect(() => {
+    if (saved !== undefined) applyTheme(THEMES.find((t) => t === saved) ?? 'system');
+  }, [saved]);
+
+  if (error !== null) return <StartNotice />;
+  if (boot && boot.config.state !== 'ready') return <SetupScreen config={boot.config} />;
+  return <Shell />;
 }
 
 export function App({ api }: { api: Api }) {
   return (
     <ApiProvider api={api}>
       <StoreProvider>
-        <StartNotice />
-        <Frame
-          sidebar={
-            <div className="brand">
-              <Mark size={20} />
-              <span>Labmate</span>
-            </div>
-          }
-        >
-          <OpenChatView />
-        </Frame>
+        <Window />
       </StoreProvider>
     </ApiProvider>
   );

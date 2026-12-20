@@ -1,26 +1,34 @@
-import type { ReactNode } from 'react';
+// The window's layout: the sidebar beside the centre column. A narrow window turns the sidebar into
+// a drawer over the centre. The sidebar's top strip is kept clear for the traffic lights.
+import type { CSSProperties, ReactNode } from 'react';
 
 interface FrameProps {
   sidebar: ReactNode;
-  header?: ReactNode;
+  /** The sidebar's width in px (the rail's when collapsed). */
+  sidebarWidth: number;
+  collapsed: boolean;
+  narrow: boolean;
+  drawerOpen: boolean;
+  onCloseDrawer: () => void;
   children?: ReactNode;
 }
 
-// The window's three-part shell: a sidebar beside a header over the centre.
-// The header is a drag region, so the window can be moved by it.
-export function Frame({ sidebar, header, children }: FrameProps) {
+export function Frame({ sidebar, sidebarWidth, collapsed, narrow, drawerOpen, onCloseDrawer, children }: FrameProps) {
+  const style = { '--sidebar-width': `${sidebarWidth}px` } as CSSProperties;
   return (
-    <div className="frame">
-      <aside className="frame-sidebar">
+    <div
+      className="frame"
+      style={style}
+      data-narrow={narrow ? 'true' : 'false'}
+      data-collapsed={collapsed ? 'true' : 'false'}
+      data-drawer={drawerOpen ? 'open' : 'closed'}
+    >
+      <aside className="frame-sidebar" aria-label="Sidebar">
         <div className="frame-titlebar" data-tauri-drag-region />
         {sidebar}
       </aside>
-      <div className="frame-main">
-        <header className="frame-header" data-tauri-drag-region>
-          {header}
-        </header>
-        <main className="frame-body">{children}</main>
-      </div>
+      {narrow && drawerOpen && <div className="frame-scrim" aria-hidden="true" onClick={onCloseDrawer} />}
+      <div className="frame-main">{children}</div>
     </div>
   );
 }

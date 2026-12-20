@@ -24,6 +24,10 @@
   --ok: light-dark(#22a55a, #3cc474);
   --warn: light-dark(#d98a06, #f0a73a);
   --err: light-dark(#d93636, #f06060);
+  /* Behind a drawer or a dialog. */
+  --scrim: light-dark(rgba(16, 18, 21, 0.28), rgba(0, 0, 0, 0.5));
+  /* Text on the accent colour. */
+  --on-accent: light-dark(#ffffff, #141517);
 
   --shadow-soft: 0 3px 10px light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.3));
 

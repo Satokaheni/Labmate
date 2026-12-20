@@ -1,0 +1,321 @@
+/* The window's centre, the header and its menu, the dialogs, the empty chat and the setup screen. */
+
+.frame-sidebar {
+  position: relative;
+}
+
+.frame-scrim {
+  background: var(--scrim);
+  inset: 0;
+  position: fixed;
+  z-index: 19;
+}
+
+.frame[data-narrow="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.frame[data-narrow="true"] .frame-sidebar {
+  background: var(--sidebar);
+  bottom: 0;
+  left: 0;
+  position: fixed;
+  top: 0;
+  transform: translateX(-100%);
+  transition: transform var(--motion-base) var(--ease-out);
+  width: var(--sidebar-width);
+  z-index: 20;
+}
+
+.frame[data-narrow="true"][data-drawer="open"] .frame-sidebar {
+  box-shadow: var(--shadow-soft);
+  transform: none;
+}
+
+.frame-header {
+  gap: 10px;
+  min-width: 0;
+}
+
+.crumb {
+  align-items: center;
+  color: var(--text-3);
+  display: flex;
+  font-size: var(--text-row);
+  gap: 8px;
+  min-width: 0;
+}
+
+.crumb-folder {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crumb-title {
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-error {
+  color: var(--err);
+  font-size: var(--text-meta);
+}
+
+.icon-button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text-2);
+  cursor: pointer;
+  display: grid;
+  height: 28px;
+  place-items: center;
+  width: 28px;
+  flex: none;
+}
+
+.icon-button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.menu {
+  margin-left: auto;
+  position: relative;
+}
+
+.menu-list {
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  padding: 4px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 10;
+}
+
+.menu-list button {
+  align-items: center;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: var(--text-row);
+  gap: 12px;
+  justify-content: space-between;
+  padding: 7px 10px;
+  text-align: left;
+}
+
+.menu-list button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.menu-list button:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+.menu-list small {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+}
+
+.rename-field {
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-row);
+  min-width: 0;
+  padding: 2px 8px;
+  width: min(320px, 60%);
+}
+
+.delete-dialog {
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-soft);
+  color: var(--text);
+  max-width: 360px;
+  padding: 20px;
+}
+
+.delete-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.dialog-text {
+  margin: 0 0 16px;
+}
+
+.dialog-actions,
+.setup-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.primary-button,
+.secondary-button,
+.danger-button {
+  border-radius: var(--radius-button);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-row);
+  padding: 6px 14px;
+}
+
+.primary-button {
+  background: var(--accent);
+  border: 0;
+  color: var(--on-accent);
+  font-weight: 500;
+}
+
+.secondary-button {
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  color: var(--text);
+}
+
+.danger-button {
+  background: var(--surface);
+  border: 0.5px solid var(--err);
+  color: var(--err);
+}
+
+.danger-button:disabled,
+.secondary-button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.empty-chat {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.empty-line {
+  color: var(--text-2);
+  margin: 0;
+}
+
+.folder-chip {
+  background: var(--surface);
+  border: 0.5px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 12px;
+}
+
+.empty-composer {
+  width: min(632px, 95%);
+}
+
+.composer-slot {
+  border: 0.5px dashed var(--border-strong);
+  border-radius: var(--radius-input);
+  color: var(--text-3);
+  margin: 10px auto;
+  padding: 14px;
+  width: min(632px, 95%);
+}
+
+.unsaved-turn {
+  color: var(--warn);
+  font-size: var(--text-meta);
+  margin: 6px 0 0;
+}
+
+.boundary {
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 24px;
+}
+
+.boundary-title {
+  color: var(--err);
+  margin: 0;
+}
+
+.boundary-detail {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.setup {
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.setup-titlebar {
+  display: none;
+  height: 0;
+}
+
+[data-platform="macos"] .setup-titlebar {
+  display: block;
+  height: 36px;
+}
+
+.setup-body {
+  align-items: center;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  justify-content: center;
+  margin: 0 auto;
+  max-width: 480px;
+  padding: 24px;
+  text-align: center;
+}
+
+.setup-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 8px 0 0;
+}
+
+.setup-text {
+  color: var(--text-2);
+  margin: 0;
+}
+
+.setup-text code {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  overflow-wrap: anywhere;
+}

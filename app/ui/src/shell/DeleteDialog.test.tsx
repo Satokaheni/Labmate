@@ -1,0 +1,40 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DeleteDialog } from './DeleteDialog';
+
+afterEach(cleanup);
+
+describe('the delete dialog', () => {
+  it('asks in the app\'s own words, naming the chat and saying it is final', () => {
+    render(<DeleteDialog title="Fix average()" onDelete={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByText('Delete "Fix average()"? Its messages and trace are removed for good.')).toBeTruthy();
+  });
+
+  it('Cancel closes without deleting', () => {
+    const onDelete = vi.fn();
+    const onClose = vi.fn();
+    render(<DeleteDialog title="x" onDelete={onDelete} onClose={onClose} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onDelete).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('Delete deletes, then closes', async () => {
+    const onDelete = vi.fn(async () => {});
+    const onClose = vi.fn();
+    render(<DeleteDialog title="x" onDelete={onDelete} onClose={onClose} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('a delete the store refuses shows its sentence and stays open', async () => {
+    const onClose = vi.fn();
+    const refusal = "This chat has a run or a send in flight, so it can't be deleted yet.";
+    render(<DeleteDialog title="x" onDelete={async () => Promise.reject(new Error(refusal))} onClose={onClose} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText(refusal)).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
