@@ -44,3 +44,15 @@ describe('a turn with a text that cannot be drawn', () => {
     expect(container.querySelectorAll('[data-row="unreadable"]').length).toBe(1);
   });
 });
+
+describe('a turn that cannot be drawn at all', () => {
+  it('leaves the other turns of the chat on screen', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { ChatView } = await import('./ChatView');
+    const chat = chatOf(fixture('clean'));
+    const broken = { ...chat.turns[0], steps: null as never };
+    const view = withApi(<ChatView chat={{ ...chat, turns: [chat.turns[0], { ...broken, session: 'x', turn: 99 }, { ...chat.turns[0], session: 'y', turn: 100 }] }} />);
+    expect(view.container.querySelectorAll('[data-row="end"]').length).toBe(2);
+    expect(screen.getByText("This turn couldn't be drawn")).toBeTruthy();
+  });
+});

@@ -127,6 +127,9 @@
   margin: 0;
   /* The limit is on the text, not the padding: 4px above, and whole lines plus half a line. */
   box-sizing: content-box;
+  /* Right-to-left letters stay where they are typed: the command is read in the order it runs. */
+  direction: ltr;
+  unicode-bidi: bidi-override;
   max-height: min(calc(12.5 * var(--leading-code)), calc(round(down, 24vh, var(--leading-code)) + var(--leading-code) / 2));
   overflow: auto;
   overflow-wrap: anywhere;

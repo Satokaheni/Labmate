@@ -39,10 +39,14 @@ export function ApprovalCard({ approval, onAnswer, onStop }: ApprovalCardProps) 
   useLayoutEffect(measure);
   useEffect(() => {
     const frame = requestAnimationFrame(measure);
+    // The sidebar can be dragged, which changes the card's width without changing the window's.
+    const observer = typeof ResizeObserver === 'function' && commandRef.current ? new ResizeObserver(measure) : undefined;
+    if (observer && commandRef.current) observer.observe(commandRef.current);
     window.addEventListener('resize', measure);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener('resize', measure);
+      observer?.disconnect();
     };
   });
   const scrollNote = lines > 1 ? `${lines} lines, scroll to read them all` : 'Scroll to read it all';
@@ -74,7 +78,15 @@ export function ApprovalCard({ approval, onAnswer, onStop }: ApprovalCardProps) 
       </p>
       {hidden && <p className={styles.warnLine}>This command has hidden characters.</p>}
       <div className={styles.answers}>
-        <button type="button" className={styles.stop} onClick={onStop}>
+        <button
+          type="button"
+          className={styles.stop}
+          onClick={(e) => {
+            // The card's own guard, and no second click of a double click.
+            if (e.detail > 1 || Date.now() - shownAt < GUARD_MS) return;
+            onStop();
+          }}
+        >
           Stop the run
         </button>
         <button type="button" className={styles.button} disabled={busy} onClick={() => answer('reject')}>

@@ -52,7 +52,6 @@ describe('text and approval', () => {
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
     type(el, 'my follow-up, half typed');
     await act(async () => start.resolve({ conversation: 'c1', session: 's1', turn: 1 })); await frame();
-    console.log('J3 open', JSON.stringify(store.getState().open), 'box:', JSON.stringify(el.value), 'store draft:', JSON.stringify(store.getState().chats.c1?.draft));
     expect(el.value).toBe('my follow-up, half typed');
   });
   it('J5 choosing a folder keeps the text in the box', async () => {
@@ -60,7 +59,6 @@ describe('text and approval', () => {
     const el = await mount(api);
     type(el, 'a long goal'); fireEvent.blur(el);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Choose a folder to work in' })); }); await frame();
-    console.log('J5 box', JSON.stringify(el.value), 'fresh', JSON.stringify(store.getState().fresh));
     expect(el.value).toBe('a long goal');
   });
   it('J6 a queue given back does not repeat text already in the box', async () => {
@@ -69,7 +67,6 @@ describe('text and approval', () => {
     type(el, 'abc'); fireEvent.blur(el);
     type(el, 'abc def');
     await send({ type: 'ended', status: 'cancelled', answer: '', stats: {}, elapsed_s: 1, tool_calls: 0, guard_refusals: 0, tokens: 1 }, { type: 'run_closed', saved: true });
-    console.log('J6 box', JSON.stringify(el.value));
     expect(el.value).toBe('queued one\n\nabc def');
   });
   it('J13 the buttons stay off after the answer until the question is gone', async () => {

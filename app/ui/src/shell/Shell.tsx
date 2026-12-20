@@ -75,6 +75,7 @@ export function Shell() {
       onCloseDrawer={() => setDrawer(false)}
       sidebarRef={sidebarRef}
       sidebar={
+        <ErrorBoundary resetKey="sidebar" fallback={() => <p className="boundary-detail" role="alert">The chat list couldn't be drawn.</p>}>
         <Sidebar
           collapsed={collapsed}
           narrow={narrow}
@@ -88,6 +89,7 @@ export function Shell() {
             if (narrow) setDrawer(false);
           }}
         />
+        </ErrorBoundary>
       }
     >
       <ErrorBoundary resetKey={openKey}>
@@ -101,7 +103,9 @@ export function Shell() {
             {open.kind === 'chat' ? <ChatColumn id={open.id} /> : <EmptyChat />}
           </ErrorBoundary>
         </div>
-        <Composer />
+        <ErrorBoundary resetKey="box" fallback={() => <p className="boundary-detail" role="alert">The input box couldn't be drawn.</p>}>
+          <Composer />
+        </ErrorBoundary>
       </main>
     </Frame>
   );

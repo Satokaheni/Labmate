@@ -1,6 +1,8 @@
 // Labmate's orbit glyph: a tilted ring, a body and an accent dot on the ring.
 // Colours come from tokens.css, so the mark follows the theme.
 
+import { useMediaQuery } from '../sidebar/useMediaQuery';
+
 interface MarkProps {
   size: number;
   spinning?: boolean;
@@ -12,14 +14,10 @@ const RING_TILT = 'rotate(-30 10 10)';
 const DOT_START = 'translate(18.5 10)';
 const ORBIT = 'M0 0 A8.5 4 0 1 0 -17 0 A8.5 4 0 1 0 0 0 Z';
 
-function prefersReducedMotion(): boolean {
-  return typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
 export function Mark({ size, spinning = false }: MarkProps) {
-  const orbit = spinning && !prefersReducedMotion();
+  // Read live: the setting can change while the window is open.
+  const reduced = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const orbit = spinning && !reduced;
   return (
     <svg
       width={size}

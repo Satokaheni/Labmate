@@ -2,6 +2,7 @@
 // amber note, and the refused draft folded under it.
 import { memo, useState } from 'react';
 import type { Step } from '../state/types';
+import { visibleText } from '../shared/visibleText';
 import { guardWords } from './format';
 import rows from './rows.module.css';
 import styles from './GuardRow.module.css';
@@ -18,7 +19,7 @@ function splitLead(message: string): { lead: string; rest: string } {
 
 function GuardRowImpl({ step }: { step: GuardStep }) {
   const [open, setOpen] = useState(false);
-  const { lead, rest } = splitLead(step.message);
+  const { lead, rest } = splitLead(visibleText(step.message).text);
   return (
     <div data-row="guard" className={styles.guard}>
       <div className={rows.line}>

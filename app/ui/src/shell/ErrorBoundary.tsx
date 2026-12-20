@@ -5,6 +5,8 @@ import { CANNOT_DRAW } from './notices';
 
 interface Props {
   resetKey: string;
+  /** What shows in its place; the default is the chat column's full-frame sentence. */
+  fallback?: (error: Error) => ReactNode;
   children: ReactNode;
 }
 
@@ -30,6 +32,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     const { error } = this.state;
+    if (error && this.props.fallback) return this.props.fallback(error);
     if (error) {
       return (
         <div className="frame-body boundary" role="alert">

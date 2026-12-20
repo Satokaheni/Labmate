@@ -29,7 +29,10 @@ export function QueueList({ queue, pillMode, onRemove }: QueueListProps) {
               </span>
             )}
             {onRemove && (
-              <button type="button" className={styles.close} aria-label={`Remove queued message: ${line}`} onClick={() => onRemove(i)}>
+              <button type="button" className={styles.close} aria-label={`Remove queued message: ${line}`} onClick={(e) => {
+                  // Nothing that does something else lands under the second click of a double click.
+                  if (e.detail <= 1) onRemove(i);
+                }}>
                 ×
               </button>
             )}

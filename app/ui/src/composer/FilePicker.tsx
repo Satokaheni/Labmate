@@ -4,6 +4,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { errorText } from '../state/helpers';
 import { Menu } from '../shared/Menu';
+import { visibleText } from '../shared/visibleText';
 import styles from '../shared/menu.module.css';
 
 /** The keys the box hands over while the picker is open. Returns true when the picker used the key. */
@@ -71,7 +72,7 @@ export const FilePicker = forwardRef<PickerHandle, FilePickerProps>(function Fil
           }
           if (results.length === 0) return false;
           e.preventDefault();
-          onPick(results[active]);
+          if (!unsafeName(results[active])) onPick(results[active]);
           return true;
         }
         if (results.length > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -102,11 +103,18 @@ export const FilePicker = forwardRef<PickerHandle, FilePickerProps>(function Fil
             if (el && i === active) el.scrollIntoView?.({ block: 'nearest' });
           }}
           onMouseEnter={() => setActive(i)}
-          onClick={() => onPick(path)}
+          aria-disabled={unsafeName(path) || undefined}
+          title={unsafeName(path) ? 'This name has hidden characters or a quote, so it is not inserted' : undefined}
+          onClick={() => !unsafeName(path) && onPick(path)}
         >
-          <span className={styles.mono}>{path}</span>
+          <span className={styles.mono}>{visibleText(path).text}</span>
         </button>
       ))}
     </Menu>
   );
 });
+
+/** A name the user cannot read as it is, or that would break the quoting: shown with marks, never inserted. */
+function unsafeName(path: string): boolean {
+  return visibleText(path).changed || /["\r\n]/.test(path);
+}

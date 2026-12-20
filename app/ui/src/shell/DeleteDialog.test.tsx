@@ -38,3 +38,11 @@ describe('the delete dialog', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+describe('a title with hidden characters', () => {
+  it('is asked about as it can be read', async () => {
+    const { render, screen } = await import('@testing-library/react');
+    render(<DeleteDialog title={'a\u202Eb'} onDelete={async () => {}} onClose={() => {}} />);
+    expect(screen.getByText(/Delete "a⟨U\+202E⟩b"\?/)).toBeTruthy();
+  });
+});

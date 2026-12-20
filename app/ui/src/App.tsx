@@ -1,6 +1,7 @@
 // The window. Before the store has started, or while the harness config is missing, the window is the
 // start-up or setup screen; once set up it is the sidebar and the centre column.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ErrorBoundary } from './shell/ErrorBoundary';
 import type { Api } from './api/types';
 import { ApiProvider } from './api/context';
 import { StoreProvider, useStore } from './state/context';
@@ -53,12 +54,36 @@ function Window() {
   return <Shell />;
 }
 
+/** The last boundary: whatever nothing else caught. Runs go on in the engine, so the way out is to reload the view. */
+export function RootBoundary({ children }: { children: ReactNode }) {
+  return (
+    <ErrorBoundary
+      resetKey="root"
+      fallback={(error) => (
+        <div className="setup-body" role="alert">
+          <p className="setup-text">Labmate's window hit a problem it could not recover from.</p>
+          <p className="setup-small">{error.message}</p>
+          <div className="setup-actions">
+            <button type="button" className="primary-button" onClick={() => window.location.reload()}>
+              Reload
+            </button>
+          </div>
+        </div>
+      )}
+    >
+      {children}
+    </ErrorBoundary>
+  );
+}
+
 export function App({ api }: { api: Api }) {
   return (
-    <ApiProvider api={api}>
-      <StoreProvider>
-        <Window />
-      </StoreProvider>
-    </ApiProvider>
+    <RootBoundary>
+      <ApiProvider api={api}>
+        <StoreProvider>
+          <Window />
+        </StoreProvider>
+      </ApiProvider>
+    </RootBoundary>
   );
 }

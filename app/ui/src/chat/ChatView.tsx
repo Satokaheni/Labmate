@@ -1,7 +1,9 @@
 // The chat column: every turn of a chat in order. The view follows new content while the reader is at
-// the bottom, and stops when they scroll up or unfold a row. A turn that cannot be drawn shows its raw text.
+// the bottom, and stops when they scroll up or unfold a row. A text that cannot be drawn shows its raw
+// words (TextBoundary); a turn that cannot be drawn at all says so, and the other turns stay.
 import { memo, useLayoutEffect, useRef, type MouseEvent } from 'react';
 import type { Chat } from '../state/types';
+import { ErrorBoundary } from '../shell/ErrorBoundary';
 import { UserBubble } from './UserBubble';
 import { TurnView } from './TurnView';
 import { isUpKey, needsPin, onScrolled, pinnedAt, readerUp, shouldStick, startFollow, stopFollow, type Follow } from './scroll';
@@ -93,7 +95,13 @@ function ChatViewImpl({ chat }: { chat: Chat }) {
           // A send sets `running` before its turn exists: the old turn with no end is not running.
           const running = chat.running && chat.pending === null && i === last && turn.end === undefined;
           return (
-            <TurnView key={`${turn.session}:${turn.turn}`} turn={turn} running={running} approval={running ? chat.approval : undefined} />
+            <ErrorBoundary
+              key={`${turn.session}:${turn.turn}`}
+              resetKey={`${turn.steps?.length}:${turn.answer?.length}:${turn.end ? 'end' : ''}`}
+              fallback={() => <p data-row="unreadable" role="alert">This turn couldn't be drawn</p>}
+            >
+              <TurnView turn={turn} running={running} approval={running ? chat.approval : undefined} />
+            </ErrorBoundary>
           );
         })}
         {chat.pending !== null && (

@@ -5,6 +5,7 @@ import type { CallView } from '../bindings/CallView';
 import type { Step } from '../state/types';
 import { formatCount } from './format';
 import { testWords, toolOutcome, type Outcome } from './toolWords';
+import { visibleText } from '../shared/visibleText';
 import rows from './rows.module.css';
 import styles from './ToolRow.module.css';
 
@@ -56,7 +57,7 @@ function ToolWords({ step, outcome, counts }: { step: ToolStep; outcome: Outcome
 function accessibleName(step: ToolStep, outcome: Outcome, counts: boolean): string {
   const { call, facts } = step;
   const tests = facts ? testWords(facts) : null;
-  const detail = call.detail.trim() === '.' ? 'the workspace' : call.detail;
+  const detail = call.detail.trim() === '.' ? 'the workspace' : visibleText(call.detail).text;
   const edit = counts ? `+${call.added ?? 0} −${call.removed ?? 0}` : '';
   return [outcome.label, detail, edit, outcome.tail ?? (tests?.text ?? ''), outcome.visible ?? outcome.sr]
     .filter((part) => part !== '')
@@ -66,7 +67,7 @@ function accessibleName(step: ToolStep, outcome: Outcome, counts: boolean): stri
 /** A path or command as the engine gives it: the folder itself in words. */
 function Detail({ detail }: { detail: string }) {
   if (detail.trim() === '.') return <span>the workspace</span>;
-  return <code className={rows.code}>{detail}</code>;
+  return <code className={rows.code}>{visibleText(detail).text}</code>;
 }
 
 /** What a row unfolds to: the arguments, the preview, and whether the preview was cut. */

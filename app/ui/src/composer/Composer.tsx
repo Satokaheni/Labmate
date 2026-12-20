@@ -5,9 +5,8 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import { configSentence, missingFolder, NEW_CHAT_IN_FOLDER } from '../shell/notices';
 import { useApi } from '../api/context';
 import { useStore } from '../state/context';
-import { runDefaults } from '../state/helpers';
+import { errorText, runDefaults } from '../state/helpers';
 import { useBootstrap, useChat, useChatList, useFolderError, useOpenChat, useSettingsError } from '../state/hooks';
-import { errorText } from '../state/helpers';
 import menu from '../shared/menu.module.css';
 import type { Chat } from '../state/types';
 import { ApprovalCard } from './ApprovalCard';
@@ -136,9 +135,13 @@ export function Composer() {
       draft.setText(lastGoal);
       return;
     }
-    if (enterKey({ key: e.key, shiftKey: e.shiftKey, isComposing: false, keyCode: e.keyCode }, el.value) === 'send') {
+    const enter = enterKey({ key: e.key, shiftKey: e.shiftKey, isComposing: false, keyCode: e.keyCode }, el.value);
+    if (enter === 'send') {
       e.preventDefault();
       void submit();
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      // Enter in an empty box sends nothing and adds no blank line.
+      e.preventDefault();
     }
   };
 
@@ -244,7 +247,7 @@ export function Composer() {
             onDone={focusBox}
           />
           {running && (
-            <button type="button" className={styles.stopButton} aria-label="Stop" onClick={() => void store.stop()}>
+            <button type="button" className={styles.stopButton} aria-label="Stop" onClick={(e) => e.detail <= 1 && void store.stop()}>
               ■
             </button>
           )}

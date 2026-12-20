@@ -19,12 +19,13 @@ export function thinkExcerpt(text: string, live: boolean): string {
   return space > 0 ? head.slice(0, space) : head;
 }
 
-/** Seconds as `41s`, minutes as `2m 5s`; under a second as `<1s`. */
+/** Seconds as `41s`, minutes as `2m 5s`, an hour or more as `1h 5m`; under a second as `<1s`. */
 export function formatSeconds(seconds: number): string {
   if (seconds < 1) return '<1s';
   const total = Math.round(seconds);
   if (total < 60) return `${total}s`;
-  return `${Math.floor(total / 60)}m ${total % 60}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
 }
 
 /** Tokens as `18.2k` from a thousand up; smaller counts as they are. */

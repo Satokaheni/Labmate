@@ -3,6 +3,12 @@ import { formatSeconds, formatTokens, guardWords, thinkExcerpt, toolCount } from
 import { safeHref } from './links';
 
 describe('formatSeconds', () => {
+  it('reads an hour or more as hours and minutes', () => {
+    expect(formatSeconds(3900)).toBe('1h 5m');
+    expect(formatSeconds(3600)).toBe('1h 0m');
+    expect(formatSeconds(3599)).toBe('59m 59s');
+  });
+
   it('reads seconds, then minutes and seconds', () => {
     expect(formatSeconds(41)).toBe('41s');
     expect(formatSeconds(125)).toBe('2m 5s');

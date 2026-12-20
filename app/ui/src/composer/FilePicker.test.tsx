@@ -59,3 +59,19 @@ describe('FilePicker', () => {
     expect(ref.current?.key(key('Enter'))).toBe(false);
   });
 });
+
+describe('names that cannot be read as they are', () => {
+  it('shows hidden characters as marks and does not insert such a name or one with a quote', async () => {
+    const names = ['evil\u202Egpj.txt', 'say "hi".txt', 'fine.txt'];
+    const { ref, props } = picker({ search: vi.fn(async () => names) });
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBe(3));
+    expect(screen.getAllByRole('option')[0].textContent).toBe('evil⟨U+202E⟩gpj.txt');
+    screen.getAllByRole('option')[0].click();
+    screen.getAllByRole('option')[1].click();
+    expect(props.onPick).not.toHaveBeenCalled();
+    act(() => void ref.current!.key({ key: 'Enter', preventDefault: vi.fn() } as never));
+    expect(props.onPick).not.toHaveBeenCalled();
+    screen.getAllByRole('option')[2].click();
+    expect(props.onPick).toHaveBeenCalledWith('fine.txt');
+  });
+});

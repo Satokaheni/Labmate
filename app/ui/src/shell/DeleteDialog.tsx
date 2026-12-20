@@ -1,6 +1,7 @@
 // Asks before a chat is deleted, in the app's own dialog. A refusal from the store is shown in it.
 import { useEffect, useRef, useState } from 'react';
 import { errorText } from '../state/helpers';
+import { visibleText } from '../shared/visibleText';
 import { deleteQuestion } from './notices';
 
 interface Props {
@@ -38,7 +39,7 @@ export function DeleteDialog({ title, onDelete, onClose }: Props) {
   return (
     <dialog ref={ref} className="delete-dialog" aria-labelledby="delete-title" onCancel={onClose}>
       <p id="delete-title" className="dialog-text">
-        {deleteQuestion(title)}
+        {deleteQuestion(visibleText(title).text)}
       </p>
       {error && (
         <p role="alert" className="header-error">

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalCard } from './ApprovalCard';
 import type { Approval } from '../state/types';
@@ -92,8 +93,37 @@ describe('ApprovalCard', () => {
     expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('Stop the run stops the run from the card', () => {
+  it('Stop the run has the same 300 ms guard, and ignores a second click of a double click', () => {
+    vi.useFakeTimers();
     const { onStop } = card(shell());
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the run' }));
+    expect(onStop).not.toHaveBeenCalled();
+    pastGuard();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the run' }), { detail: 2 });
+    expect(onStop).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the run' }), { detail: 1 });
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a command written right to left is drawn in the order it runs', () => {
+    const css = readFileSync('src/composer/notices.module.css', 'utf8');
+    const rule = /\.command\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(rule).toContain('direction: ltr');
+    expect(rule).toContain('unicode-bidi: bidi-override');
+  });
+
+  it('measures again when the card changes width, not only when the window does', () => {
+    const seen: ResizeObserverCallback[] = [];
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: ResizeObserverCallback) { seen.push(cb); } observe() {} disconnect() {} unobserve() {} });
+    card(shell());
+    expect(seen.length).toBeGreaterThan(0);
+    vi.unstubAllGlobals();
+  });
+
+  it('Stop the run stops the run from the card', () => {
+    vi.useFakeTimers();
+    const { onStop } = card(shell());
+    pastGuard();
     fireEvent.click(screen.getByRole('button', { name: 'Stop the run' }));
     expect(onStop).toHaveBeenCalledTimes(1);
   });
