@@ -227,6 +227,15 @@ describe('approval replay', () => {
     expect(stored.map((e: UiEnvelope) => e.seq)).toEqual(numbered);
   });
 
+  it('a replayed run closes once, though the recording has its own close', async () => {
+    const { api } = clocked('stream&rate=1000');
+    await api.bootstrap();
+    const got: UiEnvelope[] = [];
+    await api.attachRun('conv-stream', (batch) => got.push(...batch));
+    await tick();
+    expect(got.filter((e) => e.event.type === 'run_closed')).toHaveLength(1);
+  });
+
   it('a recorded answer carries the user choice, and no second answer is added', async () => {
     // The blocked recording has its own answer ('once'): the user's choice replaces it.
     const { api } = clocked('blocked&rate=1000');
