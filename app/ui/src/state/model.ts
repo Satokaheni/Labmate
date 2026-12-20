@@ -4,7 +4,7 @@ import type { AnswerChoice } from '../bindings/AnswerChoice';
 import type { Bootstrap } from '../bindings/Bootstrap';
 import type { ConversationInfo } from '../bindings/ConversationInfo';
 import type { Settings } from '../bindings/Settings';
-import type { Chat } from './types';
+import type { Approval, Chat } from './types';
 
 /** A fresh chat not yet started. It is kept while it has a draft, a send in flight, or an error. */
 export interface FreshChat {
@@ -13,6 +13,8 @@ export interface FreshChat {
   draft: string;
   pending: string | null;
   error: string | null;
+  /** True only when the start failed and its text is back in the draft. */
+  retry: boolean;
   /** Sends that came while the chat was starting, in order. They move to the chat when it starts. */
   queue: string[];
 }
@@ -44,9 +46,19 @@ export interface Store {
   openFresh(token: number): void;
   /** Drops a kept fresh chat. A chat with a send in flight is not dropped. */
   discardFresh(token: number): void;
-  send(text: string): Promise<void>;
+  /** Sends `text` to `to`, or to the open chat. A fresh chat that has become a chat is followed to it. */
+  send(text: string, to?: OpenChat): Promise<void>;
+  /** Never rejects: a failure goes to the open chat's error. */
   stop(): Promise<void>;
-  answer(callId: string, answer: AnswerChoice): Promise<void>;
+  /**
+   * Answers the question as it was shown: only the very object now in the open chat's `approval` is
+   * taken, and once. Resolves to false when the answer was not taken.
+   */
+  answer(question: Approval, choice: AnswerChoice): Promise<boolean>;
+  /** The open fresh chat changes its folder in place; nothing once a message was sent. The folder becomes the default. */
+  setWorkspace(folder: string): void;
+  /** Clears the open chat's error. */
+  dismissError(): void;
   setDraft(text: string): void;
   queueText(text: string): void;
   removeQueued(index: number): void;

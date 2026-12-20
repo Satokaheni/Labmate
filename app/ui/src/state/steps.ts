@@ -37,8 +37,14 @@ function toolIndex(steps: Step[], id: string): number {
   return findLast(steps, (s) => s.kind === 'tool' && s.id === id);
 }
 
+/** The row a result belongs to: the first one still running with this id, else the newest. */
+function resultIndex(steps: Step[], id: string): number {
+  const running = steps.findIndex((s) => s.kind === 'tool' && s.id === id && s.state === 'running');
+  return running >= 0 ? running : toolIndex(steps, id);
+}
+
 function withTool(steps: Step[], id: string, change: (row: Extract<Step, { kind: 'tool' }>) => Step): Step[] {
-  const i = toolIndex(steps, id);
+  const i = resultIndex(steps, id);
   if (i < 0) return steps;
   const row = steps[i] as Extract<Step, { kind: 'tool' }>;
   return steps.map((s, j) => (j === i ? change(row) : s));
@@ -77,7 +83,6 @@ function guardStep(t: Turn, e: Extract<Event, { type: 'guard' }>): Turn {
   return { ...t, steps: [...t.steps, { ...row, draft: t.answer }], answer: '', answering: false };
 }
 
-/** Calls that never ran or never finished are shown as skipped once the turn has ended. */
 /**
  * Calls still open when a turn is over: one that never started is `skipped`; one that started and
  * has no result recorded is `unfinished`.

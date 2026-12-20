@@ -3,9 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApiProvider } from '../api/context';
 import { createReplayApi } from '../api/replay';
-import { StoreProvider } from './context';
+import { StoreProvider, useStore } from './context';
 import { useChatList, useFreshChats, useOpenChat } from './hooks';
-import { useStore } from './context';
 import type { Store } from './model';
 import { StartNotice } from '../App';
 

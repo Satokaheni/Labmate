@@ -16,7 +16,7 @@ export type { FreshChat, OpenChat, Store, StoreOptions, StoreState } from './mod
 
 export function createStore(api: Api, options: StoreOptions = {}): Store {
   const isEmpty = (f: FreshChat | undefined) => !f || (f.draft.trim() === '' && f.pending === null && f.error === null);
-  const freshChat = (token: number, workspace: string, draft = ''): FreshChat => ({ token, workspace, draft, pending: null, error: null, queue: [] });
+  const freshChat = (token: number, workspace: string, draft = ''): FreshChat => ({ token, workspace, draft, pending: null, error: null, retry: false, queue: [] });
   let nextToken = 1;
   let state: StoreState = {
     bootstrap: null,
@@ -37,6 +37,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
   let desiredSettings: Settings | null = null;
   let savingSettings: Promise<void> | null = null;
 
+  const openNow = (): OpenChat => state.open;
   const setState = (next: StoreState) => {
     state = next;
     listeners.forEach((l) => l());
@@ -61,6 +62,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     navigate({ kind: 'fresh', token }, { ...patch, fresh: { ...(patch.fresh ?? state.fresh), [token]: freshChat(token, workspace) } });
   }
 
+  const adopted = new Map<number, string>();
   const core: Core = {
     api,
     state: () => state,
@@ -87,6 +89,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       metas.delete(id);
     },
     push: (item: Item) => batcher.push(item),
+    adopted,
     onEvents: (token) => (events) => events.forEach((envelope) => batcher.push({ envelope, token })),
     refreshList,
   };
@@ -118,7 +121,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
           bootstrap: boot,
           list: boot.conversations,
           open: { kind: 'chat', id: boot.running[0] },
-          fresh: typed ? { [typed.token]: typed } : {},
+          fresh: typed ? { [typed.token]: { ...typed, workspace: typed.workspace || (boot.settings.workspace ?? '') } } : {},
         });
       } else {
         // Nothing is running: the first fresh chat is in the default folder, and keeps what was typed.
@@ -139,7 +142,7 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
           try {
             await loading.ensureLive(id);
           } catch (e) {
-            core.patchChat(id, (c) => ({ ...c, error: errorText(e) }));
+            core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false }));
           }
         }),
       );
@@ -168,9 +171,29 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
     }
   }
 
-  async function sendText(text: string): Promise<void> {
+  /** The chat a send is meant for: a fresh chat that has become a chat is followed to it, and one that is gone keeps the text in a new one. */
+  function target(to: OpenChat): OpenChat | null {
+    if (to.kind === 'chat' || state.fresh[to.token]) return to;
+    const id = adopted.get(to.token);
+    return id !== undefined ? { kind: 'chat', id } : null;
+  }
+
+  function saveSettings(patch: Partial<Settings>): Promise<void> {
+    const base = latestSettings ?? state.bootstrap?.settings;
+    if (!base) return Promise.resolve();
+    latestSettings = { ...base, ...patch };
+    desiredSettings = latestSettings;
+    savingSettings ??= drainSettings();
+    return savingSettings;
+  }
+
+  async function sendText(text: string, to: OpenChat = state.open): Promise<void> {
     if (text.trim() === '') return;
-    await sending.send(state.open, text);
+    const at = target(to);
+    if (at) return sending.send(at, text);
+    // Its chat is gone: the text is not sent anywhere unasked, and is not dropped either.
+    const token = nextToken++;
+    setState({ ...state, fresh: { ...state.fresh, [token]: freshChat(token, state.bootstrap?.settings.workspace ?? '', text) } });
   }
 
   return {
@@ -191,12 +214,12 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       if (chat?.turns.some((t) => t.incomplete)) {
         // A chat that could not be read is read again from scratch, not patched over.
         // Only the turns and the card are read again: the draft and the queue are the user's, and stay.
-        navigate({ kind: 'chat', id }, { chats: { ...state.chats, [id]: { ...chat, turns: [], approval: undefined } } });
+        navigate({ kind: 'chat', id }, { chats: { ...state.chats, [id]: { ...unread!, turns: [], approval: undefined } } });
         loading.reload(id);
       } else {
         navigate({ kind: 'chat', id }, { chats: unread ? { ...state.chats, [id]: unread } : state.chats });
       }
-      loading.ensureLive(id).catch((e: unknown) => core.patchChat(id, (c) => ({ ...c, error: errorText(e) })));
+      loading.ensureLive(id).catch((e: unknown) => core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false })));
     },
     newChat(workspace) {
       const ws = workspace ?? state.bootstrap?.settings.workspace ?? '';
@@ -216,11 +239,29 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       if (state.open.kind === 'fresh' && state.open.token === token) openNewFresh(f.workspace, { fresh });
       else setState({ ...state, fresh });
     },
-    send: sendText,
+    send: (text, to) => sendText(text, to),
     async stop() {
-      if (state.open.kind === 'chat') await api.stopRun(state.open.id);
+      if (state.open.kind !== 'chat') return;
+      const id = state.open.id;
+      try {
+        await api.stopRun(id);
+      } catch (e) {
+        core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false }));
+      }
     },
-    answer: (callId, answer) => sending.answer(callId, answer),
+    answer: (question, choice) => sending.answer(question, choice),
+    setWorkspace(folder) {
+      const open = state.open;
+      const f = open.kind === 'fresh' ? state.fresh[open.token] : undefined;
+      // A chat that has sent its first message keeps its folder.
+      if (!f || f.pending !== null) return;
+      core.patchFresh(f.token, (c) => ({ ...c, workspace: folder }));
+      void saveSettings({ workspace: folder });
+    },
+    dismissError() {
+      if (state.open.kind === 'fresh') core.patchFresh(state.open.token, (f) => ({ ...f, error: null, retry: false }));
+      else core.patchChat(state.open.id, (c) => ({ ...c, error: null, retry: false }));
+    },
     setDraft(text) {
       if (state.open.kind === 'fresh') core.patchFresh(state.open.token, (f) => ({ ...f, draft: text }));
       else core.patchChat(state.open.id, (c) => ({ ...c, draft: text }));
@@ -248,11 +289,21 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       if (doomed && (doomed.running || doomed.pending !== null)) throw new Error("This chat has a run or a send in flight, so it can't be deleted yet.");
       deleting.add(id);
       // The user leaves the chat at once: what they type while the delete runs goes to a new fresh chat.
-      if (state.open.kind === 'chat' && state.open.id === id) openNewFresh(state.bootstrap?.settings.workspace ?? '');
+      let leftTo: number | null = null;
+      if (state.open.kind === 'chat' && state.open.id === id) {
+        openNewFresh(state.bootstrap?.settings.workspace ?? '');
+        const now = openNow();
+        leftTo = now.kind === 'fresh' ? now.token : null;
+      }
       try {
         await api.deleteConversation(id);
       } catch (e) {
         deleting.delete(id);
+        // The delete's own menu left with the chat, so the error goes on the chat. The user returns to it
+        // unless they have started typing somewhere else meanwhile.
+        core.patchChat(id, (c) => ({ ...c, error: errorText(e), retry: false }));
+        const here = openNow();
+        if (leftTo !== null && here.kind === 'fresh' && here.token === leftTo && isEmpty(state.fresh[leftTo])) navigate({ kind: 'chat', id });
         throw e;
       }
       deleting.delete(id);
@@ -264,13 +315,6 @@ export function createStore(api: Api, options: StoreOptions = {}): Store {
       await refreshList();
     },
     refreshList,
-    saveSettings(patch) {
-      const base = latestSettings ?? state.bootstrap?.settings;
-      if (!base) return Promise.resolve();
-      latestSettings = { ...base, ...patch };
-      desiredSettings = latestSettings;
-      savingSettings ??= drainSettings();
-      return savingSettings;
-    },
+    saveSettings,
   };
 }

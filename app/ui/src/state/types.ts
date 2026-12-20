@@ -5,7 +5,8 @@ import type { Facts } from '../bindings/Facts';
 
 /**
  * drafting: the model is writing the call. waiting: the reply lists it, it has not started.
- * skipped: the turn ended before it ran.
+ * skipped: the turn ended before it started it. unfinished: it started and the turn ended with no
+ * result recorded for it.
  */
 export type ToolState = 'drafting' | 'waiting' | 'running' | 'ok' | 'error' | 'skipped' | 'unfinished';
 
@@ -74,10 +75,12 @@ export interface Chat {
   pending: string | null;
   /** The last thing that went wrong when sending or answering. */
   error: string | null;
+  /** True only when a send failed and its text is back in the draft: sending again makes sense. */
+  retry: boolean;
   /** Why the view can read this chat but not continue it, when it can't. */
   blockedReason: string | null;
 }
 
 export function emptyChat(id: string): Chat {
-  return { id, turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null, blockedReason: null };
+  return { id, turns: [], running: false, unread: false, queue: [], draft: '', pending: null, error: null, retry: false, blockedReason: null };
 }
